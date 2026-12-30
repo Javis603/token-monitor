@@ -300,31 +300,36 @@ function buildTrayMenuTemplate(options = {}) {
     const translated = typeof options.translate === 'function' ? options.translate(key, params) : '';
     return translated && translated !== key ? translated : translateMessage('en', key, params);
   };
-  const codexAccounts = Array.isArray(state.codexAccounts) ? state.codexAccounts : [];
-  const codexItem = codexAccounts.length >= 2 ? (() => {
+  // One radio submenu per provider whose local login can be switched.
+  const accountItem = (provider, list, activeId, switching, onSwitch) => {
+    const accounts = Array.isArray(list) ? list : [];
+    if (accounts.length < 2) return [];
     const labelFor = (account, index) => {
-      return codexAccountDisplayLabel(account, codexAccounts, {
+      return codexAccountDisplayLabel(account, accounts, {
         maskEmail: state.maskAccountEmails,
         personalWorkspaceLabel: t('settings.codex.personalWorkspace')
-      }) || t('trayMenu.codexAccountFallback', { number: index + 1 });
+      }) || t('trayMenu.accountFallback', { number: index + 1 });
     };
-    const activeIndex = codexAccounts.findIndex((account) => account.id === state.activeCodexAccountId);
-    const label = activeIndex >= 0
-      ? t('trayMenu.codexAccountCurrent', { account: labelFor(codexAccounts[activeIndex], activeIndex) })
-      : t('trayMenu.codexAccount');
-    return {
-      label,
-      submenu: codexAccounts.map((account, index) => ({
+    const activeIndex = accounts.findIndex((account) => account.id === activeId);
+    return [{
+      label: activeIndex >= 0
+        ? `${provider} · ${labelFor(accounts[activeIndex], activeIndex)}`
+        : t('trayMenu.account', { provider }),
+      submenu: accounts.map((account, index) => ({
         label: labelFor(account, index),
         type: 'radio',
-        checked: account.id === state.activeCodexAccountId,
-        enabled: !state.codexSwitching,
+        checked: account.id === activeId,
+        enabled: !switching,
         click: () => {
-          if (account.id !== state.activeCodexAccountId) callback('onSwitchCodexAccount')(account.id);
+          if (account.id !== activeId) onSwitch(account.id);
         }
       }))
-    };
-  })() : null;
+    }];
+  };
+  const accountItems = [
+    ...accountItem('Codex', state.codexAccounts, state.activeCodexAccountId, state.codexSwitching, callback('onSwitchCodexAccount')),
+    ...accountItem('Antigravity CLI', state.antigravityAccounts, state.activeAntigravityAccountId, state.antigravitySwitching, callback('onSwitchAntigravityAccount'))
+  ];
   // Edge dock quick controls. Offered only where the dock itself is supported;
   // mode and edge stay usable while the dock is off so it opens the way the
   // user wants when switched on.
@@ -400,7 +405,7 @@ function buildTrayMenuTemplate(options = {}) {
       click: callback('onOpenDashboard')
     },
     ...(state.recapYear ? [{ label: t('trayMenu.recap', { year: state.recapYear }), click: callback('onOpenRecap') }] : []),
-    ...(codexItem ? [codexItem] : []),
+    ...accountItems,
     { type: 'separator' },
     {
       label: t('trayMenu.trayDisplay'),
@@ -475,6 +480,7 @@ function createTray({
   onSetEdgeDock,
   onSetNotch,
   onSwitchCodexAccount,
+  onSwitchAntigravityAccount,
   onToggle,
   getWindowVisible,
   onMouseDown,
@@ -519,6 +525,7 @@ function createTray({
     },
     onSetNotch,
     onSwitchCodexAccount,
+    onSwitchAntigravityAccount,
     translate: translateMenu
   }));
 

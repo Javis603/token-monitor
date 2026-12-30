@@ -54,7 +54,7 @@ test('production Dock projection removes disabled, missing and master-off views 
   const context = { settings, desktopQuotaStats: s => s, pluginRuntime: { manager: { list: () => { throw new Error('full catalog must not be described on stats push'); }, surfaceCatalog: surface => plugin.status === 'active' ? plugin.views.filter(view => view.surfaces.includes(surface)) : [] } }, createEdgeDockCellBuilder,
     refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {},
     edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, syncProvenanceActive: () => false,
-    codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: '', codexPresentationActiveAccountId: '',
+    accountSwitchCellOptions: () => ({ codexManagedAccounts: [] }),
     desktopLiveRate: { sample: null, history: [] } };
   vm.createContext(context);
   vm.runInContext(source('main.js', 'function createDockProjection(', '\nfunction updateEdgeDockCells('), context);

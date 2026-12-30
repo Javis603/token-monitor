@@ -201,7 +201,7 @@ Abra o app para começar a acompanhar o uso local deste dispositivo, sem configu
 ### Limites, tendências e exportação
 
 - **Detecção de Limites de Ferramentas de IA** — janelas de sessão, diária, semanal, de cobrança e de créditos específicas de cada provedor para Claude Code, Codex, Cursor, OpenRouter, APIs de terceiros, GLM, Kimi e 36+ provedores, incluindo vários perfis do OpenRouter/de terceiros e contas no estilo de saldo (créditos do Claude, saldo pré-pago e histórico de gastos do DeepSeek, saldos de terceiros)
-- **Várias contas e troca do Codex** — acompanhe várias contas por provedor, cada uma com seus próprios limites; uma conta do Codex acompanhada pode ser definida como a conta local ativa com um clique, sem precisar autenticar de novo
+- **Várias contas e troca local** — acompanhe várias contas por provedor, cada uma com seus próprios limites; uma conta do Codex ou do Antigravity CLI acompanhada pode ser definida como a conta local ativa com um clique, sem precisar autenticar de novo
 - **Histórico de cotas** — passe o mouse ou clique em uma conta na tela de Limites ou no Edge Dock para ver a tendência do ciclo atual e o uso medido nos últimos 14 dias; o histórico fica só no computador e nunca é enviado
 - **Proxy de rede** — envie as solicitações de Limites de Ferramentas de IA, de contas e a sincronização de Hub no desktop por um proxy definido em Configurações → Geral
 - **Previsão de reset do Codex** — uma previsão opcional de terceiros abaixo dos limites do Codex, mostrando o horário previsto do reset, o tipo de reset (Regular ou Acumulado) e quando a janela fez o último reset
@@ -352,7 +352,7 @@ O Token Monitor suporta uso de tokens, verificação de limites da conta e detal
 | Estado nativo: em execução/aguardando entrada | Claude Code, Codex, Antigravity | O Antigravity ACP no T3 Code informa apenas os estados em execução e ocioso. |
 | Agrupamento de sessões pai e subagentes | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent; sessões do T3 Code com vínculos verificáveis à sessão pai | O agrupamento do Claude Code é oferecido pelo T3 Code. |
 | Agrupamento de registros de continuação da mesma conversa | Codex; sessões do T3 Code com vínculos verificados à mesma thread | — |
-| Alternar contas locais | Codex | Alterna entre contas adicionadas ao Token Monitor. |
+| Alternar contas locais | Codex, Antigravity CLI | Alterna entre contas adicionadas ao Token Monitor. |
 | Horários de renovação de cota/contagem regressiva | Fontes que informam horários de renovação de cota, por exemplo: Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | Créditos de redefinição de cota disponíveis | Claude Code, Codex | Mostra as redefinições restantes e a expiração; apenas consulta. |
 | Previsão de redefinição de cota | Codex | Previsões opcionais de terceiros do codex-resets.com. |

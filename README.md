@@ -122,7 +122,7 @@ Token usage, AI Tool Limits and session details from the AI coding tools and pro
 
 <table>
 <tr>
-<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="Limits &amp; Quota History"><br><sub><b>Limits &amp; Quota History</b> — multiple accounts side by side, hover for current-cycle pace and 14-day history, and one-click Codex switching</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="Limits &amp; Quota History"><br><sub><b>Limits &amp; Quota History</b> — multiple accounts side by side, hover for current-cycle pace and 14-day history, and one-click Codex and Antigravity CLI switching</sub></td>
 <td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="Session View"><br><sub><b>Sessions</b> — search, sort by tokens, filter by tool, and open per-prompt detail</sub></td>
 </tr>
 </table>
@@ -201,7 +201,7 @@ Launch the app to start tracking this device locally, with no hub setup required
 ### Limits, trends & export
 
 - **AI Tool Limits detection** — provider-specific session, daily, weekly, billing, and credits windows for Claude Code, Codex, Cursor, OpenRouter, third-party APIs, GLM, Kimi, and 36+ providers, including multiple OpenRouter/third-party profiles and balance-style accounts (Claude credits, DeepSeek prepaid balance and spend history, third-party balances)
-- **Multiple accounts & Codex switching** — track several accounts per provider, each with its own limits; a tracked Codex account can be switched as the active local account in one click, without re-authenticating
+- **Multiple accounts & local switching** — track several accounts per provider, each with its own limits; a tracked Codex or Antigravity CLI account can be switched as the active local account in one click, without re-authenticating
 - **Quota history** — hover or click an account in the Limits view or Edge Dock for its current-cycle trend and the last 14 days of measured usage; history is recorded locally and never uploaded
 - **Network proxy** — route AI Tool Limits, account requests, and desktop Hub sync through a proxy set in Settings → General
 - **Codex reset forecast** — an optional third-party forecast below Codex limits, showing the expected reset time, the reset type (Regular or Banked), and when the window last reset
@@ -352,7 +352,7 @@ Token Monitor supports token usage, account-limit checks, and session details se
 | Native running/waiting-for-input status | Claude Code, Codex, Antigravity | Antigravity ACP in T3 Code reports running and idle only. |
 | Parent/subagent grouping | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent; T3 Code sessions with verifiable parent links | Claude Code grouping is available through T3 Code. |
 | Continuation-record grouping for the same conversation | Codex; T3 Code sessions with verified thread links | — |
-| Switch local accounts | Codex | Switches between accounts added in Token Monitor. |
+| Switch local accounts | Codex, Antigravity CLI | Switches between accounts added in Token Monitor. |
 | Quota reset times/countdowns | Sources exposing reset times, e.g. Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | Available quota reset credits/grants | Claude Code, Codex | Shows remaining resets and expiry dates; display only. |
 | Quota reset forecast | Codex | Optional third-party forecasts from codex-resets.com. |

@@ -2540,6 +2540,22 @@ test('an optimistic Codex account selection moves the active rail value before r
   assert.equal(codex.remainingPercent, 70);
 });
 
+test('Antigravity card rows mark the CLI login in use and offer only enabled saved accounts', () => {
+  const row = (accountKey) => provider('antigravity', { accountKey, windows: [{ kind: 'weekly', remainingPercent: 50 }] });
+  const antigravityCli = { activeAccountKey: 'a', accounts: [
+    { id: 'cli-a', accountKey: 'a', enabled: true },
+    { id: 'cli-b', accountKey: 'b', enabled: true },
+    { id: 'cli-c', accountKey: 'c', enabled: false }
+  ] };
+  const items = [{ type: 'limit', provider: 'antigravity' }];
+  const stats = { limits: { providers: ['a', 'b', 'c', 'linked'].map(row) } };
+  const project = (options) => buildEdgeDockCells(stats, { items, localDeviceId: 'here', ...options })[0].accounts;
+  const accounts = project({ antigravityCli });
+  assert.deepEqual(accounts.map((account) => account.active), [true, false, false, false]);
+  assert.deepEqual(accounts.map((account) => account.switchAccountId), ['', 'cli-b', '', '']);
+  assert.ok(project({}).every((account) => !account.active && !account.switchAccountId));
+});
+
 test('codex card rows resolve a switchable managed account, and never the live one', () => {
   const records = [
     provider('codex', { accountKey: 'sha256:a', accountEmail: 'a@example.com' }),
@@ -3521,7 +3537,7 @@ test('full plugin cards expose header actions beside identity while compact rail
     state: () => ({ title: 'Routes', pluginName: 'Author' }),
     mount(...args) { mounts.push(args); }
   };
-  const cardSource = source.slice(source.indexOf('function pluginCard('), source.indexOf('const codexAccountControl =')).trim();
+  const cardSource = source.slice(source.indexOf('function pluginCard('), source.indexOf('function createDockAccountControl(')).trim();
   const card = Function('el', 'pluginHost', `return (${cardSource})`)(el, pluginHost)({ ref: 'demo/routes' });
   const header = card.querySelector('.edge-dock-card-head');
   const slot = mounts[0][3].headerActions;
@@ -3900,7 +3916,7 @@ for (const platform of ['win32', 'darwin']) for (const kind of ['provider', 'sta
       let mounts = 0;
       const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
       const source = dock.slice(dock.indexOf('const cardSwitch ='), dock.indexOf('const bubbleSizeObserver ='));
-      const pluginSource = dock.slice(dock.indexOf('function pluginCard('), dock.indexOf('const codexAccountControl ='));
+      const pluginSource = dock.slice(dock.indexOf('function pluginCard('), dock.indexOf('function createDockAccountControl('));
       const { renderBubble } = Function('deps', `
         const window = { TokenMonitorDomReconcile: { create: () => ({ reconcile: (_previous, next) => next }) }, TokenMonitorCardLayout: deps.cardLayoutApi, TokenMonitorCardSwitch: {
           createCardSwitch: options => deps.cardSwitchApi.createCardSwitch({ ...options,

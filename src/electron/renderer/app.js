@@ -4896,7 +4896,9 @@ const limitWindowsView = window.TokenMonitorLimitWindowsView.createLimitWindowsV
   accountControl: codexAccountControl,
   antigravityAccounts: {
     control: antigravityAccountControl,
-    state: () => legacyAccountOwners.antigravity.cli
+    matchesActive: (provider) => provider.accountKey === legacyAccountOwners.antigravity.cli.activeAccountKey,
+    switchTarget: (provider) => legacyAccountOwners.antigravity.cli.accounts
+      .find((account) => account.enabled && account.accountKey === provider.accountKey)
   },
   codexAccounts: {
     matchesActive: (provider) => codexActiveAccountMatchesProvider(provider),

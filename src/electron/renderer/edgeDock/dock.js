@@ -179,23 +179,27 @@ function pluginCard(cell) {
   return card;
 }
 
-const codexAccountControl = accountControlApi.createAccountControl({
-  providerLabel: 'Codex',
-  document,
-  requestAnimationFrame,
-  translate: t,
-  switchAccount: (accountId) => bridge.switchCodexAccount(accountId),
-  requestRender: () => {
-    if (surface === 'bubble' && state.payload?.cell) renderBubble(state.payload);
-    if (surface === 'notch' && state.payload) notchRenderer.render(state.payload);
-  },
-  onSwitchFailure: (message) => {
-    console.log(`[edge-dock] codex account switch failed: ${message}`);
-  },
-  onPostSwitchError: (error) => {
-    console.log(`[edge-dock] codex post-switch update failed: ${error?.message || error}`);
-  }
-});
+function createDockAccountControl(provider, label) {
+  return accountControlApi.createAccountControl({
+    providerLabel: label,
+    document,
+    requestAnimationFrame,
+    translate: t,
+    switchAccount: (accountId) => bridge.switchAccount(provider, accountId),
+    requestRender: () => {
+      if (surface === 'bubble' && state.payload?.cell) renderBubble(state.payload);
+      if (surface === 'notch' && state.payload) notchRenderer.render(state.payload);
+    },
+    onSwitchFailure: (message) => {
+      console.log(`[edge-dock] ${provider} account switch failed: ${message}`);
+    },
+    onPostSwitchError: (error) => {
+      console.log(`[edge-dock] ${provider} post-switch update failed: ${error?.message || error}`);
+    }
+  });
+}
+const codexAccountControl = createDockAccountControl('codex', 'Codex');
+const antigravityAccountControl = createDockAccountControl('antigravity', 'Antigravity CLI');
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -399,19 +403,19 @@ function displaySeverity(remainingPercent) {
   return 'ok';
 }
 
-// The Codex account the card can switch to, resolved from the cell projection
+// The account the card can switch to, resolved from the cell projection
 // rather than from settings: the dock renderer has none. The shared row asks
 // about the collector record, so the projection is looked up by it.
 const accountSummaries = new WeakMap();
 let cardForecast = null;
 
-const codexAccounts = {
+const projectedAccounts = {
   matchesActive: (provider) => accountSummaries.get(provider)?.active === true,
   switchTarget: (provider) => {
     const id = String(accountSummaries.get(provider)?.switchAccountId || '');
     return id ? { id } : null;
   },
-  canSwitchSystemAccount: () => typeof bridge.switchCodexAccount === 'function'
+  canSwitchSystemAccount: () => typeof bridge.switchAccount === 'function'
 };
 
 // The card's quota rows are the Limits page's quota rows: the same builder,
@@ -678,7 +682,8 @@ function createCardWindowsView(cell = () => state.payload?.cell, forecast = () =
     limitWindowText: limitWindowTextApi.limitWindowText,
     accountIdentity: accountIdentityApi,
     accountControl: codexAccountControl,
-    codexAccounts,
+    codexAccounts: projectedAccounts,
+    antigravityAccounts: { control: antigravityAccountControl, ...projectedAccounts },
     // Probed off the stylesheet the dock borrows, so the card can never disagree
     // with the page about which providers have a mark.
     pluginMark: id => { const module = pluginQuotaMetadata(id); return module ? pluginViewsApi.navigationIcon(document, module, 12) : null; },
@@ -2655,7 +2660,7 @@ function render(payload) {
 
 // Account switching still owns its asynchronous native-control gesture.
 function deferBubbleRender() {
-  return codexAccountControl.deferRender(contentLayer);
+  return [codexAccountControl, antigravityAccountControl].some((control) => control.deferRender(contentLayer));
 }
 
 bridge.onRender(render);
