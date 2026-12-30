@@ -69,7 +69,7 @@ function fixture({ stale = false, stats = true, initial = {}, collapsed = false,
     scheduleMacWidgetSnapshot: record('widget'), captureMacWidgetProducerOwner: noop,
     limitsHistoryController: { refresh: record('history') }, pluginRuntime: { settingsChanged: record('plugins') },
     edgeDockController: { notifyHistoryChanged: record('dockHistory') },
-    settingsForRenderer: record('project'), syncDockSurfaces: record('sync'), repaintDockSurfaces: record('repaint'),
+    syncSystemBinding: record('binding'), settingsForRenderer: record('project'), syncDockSurfaces: record('sync'), repaintDockSurfaces: record('repaint'),
     sendStatsPresentationToRenderer: record('stats')
   });
   const commit = vm.runInContext(helpers.join('\n') + `
@@ -100,7 +100,7 @@ test('a committed Windows idle-release setting checks the already hidden tray', 
   assert.equal(enabled, true);
 });
 
-const push = ['project', 'history', 'sync', 'dockHistory', 'main.settings:push', 'dashboard.settings:push'];
+const push = ['binding', 'project', 'history', 'sync', 'dockHistory', 'main.settings:push', 'dashboard.settings:push'];
 
 test('an ordinary save publishes once and independent account updates still repaint the Dock', () => {
   const { calls, context } = save({ alwaysOnTop: true });

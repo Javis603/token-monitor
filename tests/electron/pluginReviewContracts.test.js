@@ -37,10 +37,11 @@ test('safe-mode relaunch uses synchronous host shutdown even without renderer co
   const events = [];
   const context = vm.createContext({ process: { argv: ['electron', 'app', '--plugins-safe-mode'] }, quitRequested: false, quitInProgress: false,
     app: { relaunch: ({ args }) => events.push(['relaunch', args]), exit: code => events.push(['exit', code]) },
+    widgetInvites: { flushPending() { events.push(['invites']); return false; } },
     stopAll: () => events.push(['host-cleanup']), console });
   vm.runInContext(functionSource('performQuit') + '\n' + functionSource('requestAppQuit'), context);
   vm.runInContext(`(${callback})()`, context);
-  assert.deepEqual(JSON.parse(JSON.stringify(events)), [['relaunch', ['app', '--plugins-safe-mode']], ['host-cleanup'], ['exit', 0]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(events)), [['relaunch', ['app', '--plugins-safe-mode']], ['invites'], ['host-cleanup'], ['exit', 0]]);
 });
 test('actual main plugin persistence rolls back failed consent and does not notify renderers', () => {
   const saved = { pluginsEnabled: true, pluginStates: {}, marker: 'persisted' };

@@ -297,7 +297,8 @@ const HOME_MODULE_OPTIONS = [
   { id: 'session', labelKey: 'home.sessions', viewId: 'session' },
   { id: 'device', labelKey: 'home.devices', viewId: 'device' },
   { id: 'trends', labelKey: 'home.activity', viewId: 'trends' },
-  { id: 'subscriptions', labelKey: 'home.subscriptions', viewId: 'subscriptions' }
+  { id: 'subscriptions', labelKey: 'home.subscriptions', viewId: 'subscriptions' },
+  { id: 'system', labelKey: 'home.system' }
 ];
 const pluginViewsApi = window.TokenMonitorPluginViews;
 const pluginPlacementsApi = window.TokenMonitorPluginPlacements;
@@ -884,10 +885,11 @@ const diagnosticsPanel = window.TokenMonitorDiagnosticsPanel?.createDiagnosticsP
 });
 
 const leaderboardView = window.TokenMonitorLeaderboardView?.createLeaderboardView({
+  isWindowVisible: () => visibleStatsSurface() === 'main',
   document, api: window.tokenMonitor, storage: localStorage, charts: window.TokenMonitorUsageCharts, domApi: window.TokenMonitorDomReconcile,
   els: { panel: els.leaderboardPanel, headline: els.leaderboardTotalPanel, tabs: els.leaderboardScopeTabs, shell: els.shell },
   translate: t, getLocale: currentLocale, formatTokens: value => formatCompact(value), formatFullTokens: formatNumber,
-  formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, currentCurrency),
+  formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, currentCurrency, effectiveCompactTokenUnits, currentLocale),
   toolLabel: id => clientLabels[id] || id, toolColor: id => clientColors[id] || clientColors.default,
   hasToolIcon: id => clientsWithIcon.has(id), monthLabel: compactMonthLabel,
   counters: window.TokenMonitorRowNumberMotion.create({
@@ -7053,6 +7055,20 @@ function syncPeriodMenu() {
   }
 }
 
+async function syncSystemMonitor() {
+  const on = state.settings?.systemMonitorEnabled === true;
+  document.getElementById('monitorShareRow').classList.toggle('hidden', !on);
+  if (!on) {
+    window.SystemMonitor?.stop();
+    return;
+  }
+  await import('./systemMonitor/load.mjs');
+  if (!state.settings.systemMonitorEnabled) return;
+  window.SystemMonitor.start();
+  edgeDockComposer?.render();
+  renderHomeIfVisible();
+}
+
 // Built-in Home modules plus the plugin views the user has placed on Home.
 // Only placed views count as known: an active plugin's other views must not be
 // appended to the order the way a newly shipped built-in module would be.
@@ -7067,7 +7083,8 @@ function homeModuleOptions() {
       extra.push({ id, label: view.title, ref: view.ref, pluginName: plugin.name, icon: view.icon });
     }
   }
-  return [...HOME_MODULE_OPTIONS, ...extra];
+  const modules = [...HOME_MODULE_OPTIONS, ...extra];
+  return state.settings?.systemMonitorEnabled === true ? modules : modules.filter(item => item.id !== 'system');
 }
 
 function homeModuleIds() {
@@ -7506,9 +7523,9 @@ function renderHomeLimitModule() {
   // Low-limit colour is opt-in in every layout; the reading and meter length
   // already show how much is left.
   const highlightLow = state.settings?.showHomeLimitBars === true;
-  function applyWarning(metric, value, remainingPercent) {
+  function applyWarning(metric, value, window) {
     if (!highlightLow) return;
-    const warning = homeOverviewApi.limitWarning(remainingPercent);
+    const warning = homeOverviewApi.limitWarning(homeOverviewApi.limitStatusPercent(window));
     if (warning === 'exhausted') {
       value.classList.add('home-limit-value-critical');
       metric.classList.add('is-exhausted');
@@ -7606,7 +7623,7 @@ function renderHomeLimitModule() {
         value.setAttribute('data-limit-motion-value', String(readingPercent));
         value.setAttribute('data-limit-motion-text', value.textContent);
       }
-      applyWarning(metric, value, remainingPercent);
+      applyWarning(metric, value, window);
       // An untouched window needs no attention, so it steps back.
       if (remainingPercent === 100 && !fixedValue) metric.classList.add('is-untouched');
       let reading = value;
@@ -7616,15 +7633,15 @@ function renderHomeLimitModule() {
         reading.className = 'home-limit-window-value';
         reading.append(value, info);
       }
-      // Money and fixed labels retain a remaining meter; only percentage
-      // labels follow the global used/remaining display preference.
+      // Plugin percentage meters follow the display mode while Home keeps
+      // their balance labels in money.
       const meterPercent = window.showMeter !== false ? remainingPercent : null;
       if (meterPercent != null) {
         // A groove whose fill brightens toward a lit tail. The ghost is the
         // just-used chunk while it drains (limits/homeMotion.js).
         const track = document.createElement('div');
         track.className = 'home-limit-track';
-        const percentUsed = showUsed && !fixedValue;
+        const percentUsed = showUsed && (!fixedValue || window.creditsDisplay === 'percent');
         const fillPercent = Math.max(0, Math.min(100, limitFillPercent(meterPercent, null, percentUsed)));
         track.setAttribute('data-limit-fill', String(fillPercent));
         track.style.setProperty('--home-limit-fill', `${fillPercent}%`);
@@ -7734,7 +7751,7 @@ function renderClassicHomeLimits(module, body, rows, showBars, applyWarning) {
       value.className = 'home-list-value';
       value.textContent = window.value || formatHomeLimitWindowValue(window, showUsed);
       const remainingPercent = optionalFiniteNumber(window.remainingPercent);
-      applyWarning(metric, value, remainingPercent);
+      applyWarning(metric, value, window);
       const info = limitWindowsView.limitDetailInfoNode(window.detailEntries);
       if (info) {
         const right = document.createElement('span');
@@ -7745,10 +7762,9 @@ function renderClassicHomeLimits(module, body, rows, showBars, applyWarning) {
         line.append(label, value);
       }
       metric.append(line);
-      // Money and fixed labels retain a remaining meter; only percentage
-      // labels follow the global used/remaining display preference.
       if (showBars && window.showMeter !== false && remainingPercent != null) {
-        const fillPercent = limitFillPercent(remainingPercent, null, showUsed && !isCreditsWindow(window) && !window.value);
+        const percentUsed = showUsed && (window.creditsDisplay === 'percent' || (!isCreditsWindow(window) && !window.value));
+        const fillPercent = limitFillPercent(remainingPercent, null, percentUsed);
         const tone = window.kind === 'session' || window.kind === 'daily' ? 0.95 : 0.68;
         const meter = limitWindowsView.limitMeterNode(row.color, fillPercent, tone);
         meter.setAttribute('aria-hidden', 'true');
@@ -8479,6 +8495,24 @@ function renderHomeSubscriptionsModule() {
   return widgetSubscriptions.renderHome(subscriptionList(), subscriptionApi.todayString(), count);
 }
 
+// The meter keeps its own element across reconciles and opens the System
+// window, which has no view in the main window.
+function renderHomeSystemModule() {
+  if (!window.SystemMonitor) return null;
+  const { module, body } = homeModuleShell('system', t('home.system'));
+  module.tabIndex = 0;
+  module.setAttribute('role', 'button');
+  const open = () => window.tokenMonitor.openSystemMetric('sysCpu');
+  module.addEventListener('click', open);
+  module.addEventListener('keydown', (event) => {
+    if (event.target !== module || (event.key !== 'Enter' && event.key !== ' ')) return;
+    event.preventDefault();
+    open();
+  });
+  body.append(window.SystemMonitor.meter('home'));
+  return module;
+}
+
 // The panel shows only in its own mode, so no other view has to hide it.
 function syncLeaderboardMode() {
   const active = state.breakdown === 'leaderboard';
@@ -8536,6 +8570,7 @@ function renderHome() {
     let node;
     if (id === 'limits') node = renderHomeLimitModule();
     else if (id === 'subscriptions') node = renderHomeSubscriptionsModule();
+    else if (id === 'system') node = renderHomeSystemModule();
     else if (state.periodLoadingReason && heldTitles[id]) {
       node = homeGhostModule(id, t(heldTitles[id]), id, {
         reason: state.periodLoadingReason,
@@ -8625,7 +8660,9 @@ function setRendererSettings(next) {
   const previousLocale = currentLocale();
   const detailCompactChanged = (state.settings?.detailTokensUseCompactUnits === true) !== (next.detailTokensUseCompactUnits === true);
   const detailUnitsChanged = (state.settings?.compactTokenUnits === 'localized') !== (next.compactTokenUnits === 'localized');
+  const monitorChanged = state.settings?.systemMonitorEnabled !== next.systemMonitorEnabled;
   state.settings = next;
+  if (monitorChanged) void syncSystemMonitor();
   const localeChanged = previousLocale !== currentLocale();
   if (next.periodTabOrder?.length) ensureVisiblePeriod(next.periodTabOrder);
   else if (restoringPeriodTabs && fixedPeriodRangesApi.slotForSelection(state.period) === 'month') {
@@ -9968,6 +10005,7 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
   document.documentElement.classList.toggle('floating-bubble-collapsed-right', side === 'right');
   document.body.classList.toggle('floating-bubble-collapsed-left', side === 'left');
   document.body.classList.toggle('floating-bubble-collapsed-right', side === 'right');
+  if (wasCollapsed !== state.floatingBubble.collapsed) leaderboardView?.visibilityChanged();
   // Suspend an open subscription sheet popover while collapsed to the bubble so
   // its top-layer dialog and scrim never cover the bubble's expand button, and
   // restore it on expansion without disturbing the draft or its write base.
@@ -11515,12 +11553,14 @@ let settingsDomSyncPending = false;
 // checked state is kept in settings so the preference survives the excursion.
 function syncHideAppIconControl(showTrayIcon, trayMode) {
   if (!els.hideAppIconInput) return;
-  // Windows drops the entry through setSkipTaskbar() and macOS through the
-  // accessory activation policy. Electron exposes neither on Linux — the
-  // toggle would save and change nothing — so the row is not offered there,
-  // and starts hidden until appInfo says which platform this is.
+  // Windows drops the entry through setSkipTaskbar(), macOS through the
+  // accessory activation policy, and Linux X11/XWayland through EWMH
+  // _NET_WM_STATE_SKIP_TASKBAR (native Wayland keeps the row hidden). The row
+  // starts hidden until appInfo reports whether this environment supports it.
   const platform = state.appInfo?.platform;
-  const supported = platform === 'win32' || platform === 'darwin';
+  const supported = typeof state.appInfo?.skipTaskbarSupported === 'boolean'
+    ? state.appInfo.skipTaskbarSupported
+    : (platform === 'win32' || platform === 'darwin');
   const applies = supported && showTrayIcon && !trayMode;
   els.hideAppIconInput.checked = applies && state.settings.hideAppIcon === true;
   els.hideAppIconRow?.classList.toggle('hidden', !applies);
@@ -11722,6 +11762,7 @@ function syncSettingsForm() {
   );
   els.swapSettingsRefreshInput.checked = state.settings.settingsInTitlebar === true;
   els.discordRpcInput.checked = Boolean(state.settings.discordRpcEnabled);
+  document.getElementById('systemMonitorInput').checked = state.settings.systemMonitorEnabled === true;
   els.floatingBubbleInput.checked = state.settings.floatingBubbleEnabled === true;
   const floatingBubbleTrigger = state.settings.floatingBubbleTrigger === 'hover' ? 'hover' : 'click';
   for (const input of els.floatingBubbleTriggerInputs || []) input.checked = input.value === floatingBubbleTrigger;
@@ -11822,7 +11863,8 @@ function disabledViewIds() {
 }
 
 function hiddenHomeModuleSet() {
-  return new Set(homeModulePreferencesApi.normalizeHiddenHomeModules(state.settings?.hiddenHomeModules, homeModuleOptions()).split(',').filter(Boolean));
+  return new Set(homeModulePreferencesApi.normalizeHiddenHomeModules(state.settings?.hiddenHomeModules,
+    HOME_MODULE_OPTIONS, state.settings?.systemMonitorEnabled === true).split(',').filter(Boolean));
 }
 
 function hiddenHomeLimitProviderSet() {
@@ -11990,10 +12032,7 @@ function createMainPreferenceRowDrag({ kind, rowSelector, idKey, settingKey, get
         merged = settingsListFilterApi.mergeSubsetOrder(savedOrder, order.filter((id) => shown.includes(id)));
       }
       if (kind === 'homeModule') {
-        const visible = new Set(order);
-        let index = 0;
-        merged = homeModulePreferencesApi.normalizeHomeModuleOrder(state.settings?.homeModuleOrder, HOME_MODULE_OPTIONS)
-          .map((id) => visible.has(id) ? order[index++] : id);
+        merged = mergeHomeOrder(order);
       }
       const value = merged.join(',');
       state.settings = { ...state.settings, [settingKey]: value };
@@ -15366,9 +15405,15 @@ async function onHomeModuleVisibilityToggle(moduleId) {
   renderHomeIfVisible();
 }
 
+// Reorder only visible options, preserving the slots of disabled features and plugins.
+function mergeHomeOrder(order) {
+  const full = homeModulePreferencesApi.normalizeHomeModuleOrder(state.settings?.homeModuleOrder, HOME_MODULE_OPTIONS);
+  return settingsListFilterApi.mergeSubsetOrder(full, order);
+}
+
 async function onHomeModuleMove(moduleId, direction) {
   const next = homeModulePreferencesApi.moveHomeModuleOrder(state.settings?.homeModuleOrder, homeModuleOptions(), moduleId, direction);
-  await saveSettings({ homeModuleOrder: next });
+  await saveSettings({ homeModuleOrder: mergeHomeOrder(next.split(',')).join(',') });
   renderHomeIfVisible();
 }
 
@@ -15376,7 +15421,7 @@ async function onHomeModuleReorder(moduleId, targetIndex) {
   const current = homeModulePreferencesApi.normalizeHomeModuleOrder(state.settings?.homeModuleOrder, homeModuleOptions()).join(',');
   const next = homeModulePreferencesApi.reorderHomeModuleOrder(state.settings?.homeModuleOrder, homeModuleOptions(), moduleId, targetIndex);
   if (next === current) return;
-  await saveSettings({ homeModuleOrder: next });
+  await saveSettings({ homeModuleOrder: mergeHomeOrder(next.split(',')).join(',') });
   renderHomeIfVisible();
 }
 
@@ -15549,7 +15594,6 @@ async function saveSettings(patch, syncContentBase) {
     next = await window.tokenMonitor.updateSettings(syncContentForm?.decoratePatch(patch, syncContentBase) || patch);
   } catch (error) {
     pendingSettingsPatches.delete(patch);
-    syncContentForm?.reportSettingsError(error);
     setSyncContentEditError(patch, error);
     console.error('Could not persist settings:', error);
     try { state.settings = await window.tokenMonitor.getSettings(); } catch (_) {}
@@ -15965,6 +16009,7 @@ async function init() {
   if (!systemUiThemeSeeded) state.systemDarkUi = state.appInfo?.systemDarkUi === true;
   if (els.aboutVersion) els.aboutVersion.textContent = state.appInfo?.version ? `v${state.appInfo.version}` : '—';
   state.settings = await window.tokenMonitor.getSettings();
+  if (state.settings.systemMonitorEnabled === true) void syncSystemMonitor();
   if (state.settings.periodTabOrder?.length) ensureVisiblePeriod(state.settings.periodTabOrder);
   await refreshAccountSlotPanels();
   // Local appearance is sufficient for first reveal. Plugin discovery, sync,
@@ -16851,6 +16896,9 @@ els.swapSettingsRefreshInput.addEventListener('change', () => {
   void saveAppearanceFromControls();
 });
 els.discordRpcInput.addEventListener('change', saveAppearanceFromControls);
+document.getElementById('systemMonitorInput').addEventListener('change', event => {
+  void saveSettings({ systemMonitorEnabled: event.target.checked });
+});
 els.windowBehaviorInput.addEventListener('change', () => saveSettings({ windowBehavior: els.windowBehaviorInput.value }));
 els.keepAboveTaskbarInput?.addEventListener('change', () => saveSettings({ keepAboveTaskbar: els.keepAboveTaskbarInput.checked }));
 els.floatingBubbleInput.addEventListener('change', () => {
@@ -17522,9 +17570,34 @@ const recapInvite = window.TokenMonitorRecapInvite.create({
   cardPicture: recapPicture('recapCardPicture'),
   cardPlay: document.getElementById('recapCardPlay'),
   cardDismiss: document.getElementById('recapCardDismiss'),
-  api: window.tokenMonitor.recap,
+  present(kind) {
+    const board = kind === 'leaderboard';
+    const dialog = document.getElementById('recapInvite');
+    dialog.setAttribute('aria-describedby', board ? 'recapInviteCopy leaderboardInvitePrivacy' : 'recapInviteCopy');
+    for (const root of [dialog, els.recapCard]) {
+      root.classList.toggle('leaderboard-invite', board);
+      for (const label of root.querySelectorAll('[data-recap-key]')) {
+        label.dataset.i18n = board ? label.dataset.leaderboardKey : label.dataset.recapKey;
+        label.textContent = t(label.dataset.i18n);
+      }
+    }
+  },
+  api: {
+    due: window.tokenMonitor.widgetInvite.due,
+    leaderboardShown: window.tokenMonitor.widgetInvite.leaderboardShown,
+    onSettled: window.tokenMonitor.widgetInvite.onSettled,
+    open(kind) {
+      if (kind === 'leaderboard') openViewFromTray('leaderboard');
+      else void window.tokenMonitor.recap.open();
+    },
+    later: window.tokenMonitor.recap.later,
+    seen(kind) {
+      if (kind === 'leaderboard') window.tokenMonitor.widgetInvite.dismissLeaderboard();
+      else window.tokenMonitor.recap.seen();
+    }
+  },
   isClear: () => Boolean(state.stats) && visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !document.querySelector(':modal, :popover-open'),
-  historySource: () => JSON.stringify([state.settings?.hubMode, state.settings?.hubUrl, state.settings?.historyEnabled])
+  historySource: () => JSON.stringify([state.settings?.hubMode, state.settings?.hubUrl, state.settings?.historyEnabled, state.settings?.hiddenViews])
 });
 
 function renderStatsUpdate() {
@@ -17613,6 +17686,7 @@ window.tokenMonitor.onWindowVisibilityPush?.((visible) => {
   if (!visible) windowActivationFocus.cancel();
   if (!visible) hideTrendTooltip();
   state.windowVisible = visible;
+  leaderboardView?.visibilityChanged();
   handleWindowVisibilityChange();
 });
 window.tokenMonitor.onWindowSummoned(() => windowActivationFocus.summon());
@@ -19570,7 +19644,8 @@ function renderCustomPricing() {
   const removeLabel = t('settings.customPricing.remove');
   const emptyLabel = t('settings.customPricing.empty');
   const rows = overrides.map(override => ({ override, meta: customPricingMeta(override) }));
-  const rowsKey = JSON.stringify([rows, pricingBase?.identity, pricingBase?.revisions?.customPricing,
+  const busy = document.getElementById('customPricingSaveButton').disabled;
+  const rowsKey = JSON.stringify([rows, busy, pricingBase?.identity, pricingBase?.revisions?.customPricing,
     editLabel, removeLabel, emptyLabel, t('settings.collection.modelActions')]);
   if (rowsKey === customPricingRowsKey) return;
   customPricingRowsKey = rowsKey;
@@ -19602,17 +19677,31 @@ function renderCustomPricing() {
     main.append(name, meta);
     const menu = window.TokenMonitorModelAliasForm.createModelSettingsMenu(document, {
       label: t('settings.collection.modelActions', { model: ov.modelId }),
+      disabled: busy,
       editLabel,
       removeLabel,
       edit: openEditor,
       remove: async () => {
         const next = customPricingFormApi.removeOverride(overrides, ov.modelId);
-        try { await saveSettings({ customModelPricing: next }, pricingBase); } catch (_) { return; }
-        renderCustomPricing();
+        try { await persistCustomPricing(next, pricingBase); } catch (_) { return; }
       }
     });
     row.append(main, menu);
     listEl.append(row);
+  }
+}
+
+// Both actions replace the whole list. Keep row editing available during a
+// write, but don't submit a second list until settings reflect the first.
+async function persistCustomPricing(entries, base) {
+  const saveButton = document.getElementById('customPricingSaveButton');
+  saveButton.disabled = true;
+  renderCustomPricing();
+  try {
+    await saveSettings({ customModelPricing: entries }, base);
+  } finally {
+    saveButton.disabled = false;
+    renderCustomPricing();
   }
 }
 
@@ -19646,6 +19735,7 @@ function setupCustomPricingUI() {
     [cacheWriteEl, 'cacheWritePerM'], [cacheWrite1hEl, 'cacheWrite1hPerM']
   ];
   let lookupRevision = 0;
+  let draftRevision = 0;
   let pricingEdit = null;
   const editedFields = new Set();
   const hintEl = document.getElementById('customPricingHint');
@@ -19659,6 +19749,7 @@ function setupCustomPricingUI() {
   const selectedModelId = () => (select.value === '__manual__' ? manualInput.value.trim() : select.value);
 
   const resetForm = () => {
+    draftRevision += 1;
     lookupRevision += 1;
     editedFields.clear();
     advanced.open = false;
@@ -19694,6 +19785,8 @@ function setupCustomPricingUI() {
 
   const closeForm = () => {
     // Keep the fields in place while the form collapses.
+    pricingEdit = null;
+    draftRevision += 1;
     lookupRevision += 1;
     help.close();
     customPricingDisclosure.setOpen(false);
@@ -19729,12 +19822,14 @@ function setupCustomPricingUI() {
 
   addButton.addEventListener('click', () => {
     if (saveButton.disabled) return;
-    if (pricingEdit?.adding && !form.classList.contains('hidden')) closeForm();
+    if (pricingEdit?.adding) closeForm();
     else openCustomPricingForm();
   });
   cancelButton.addEventListener('click', closeForm);
+  manualInput.addEventListener('input', () => { draftRevision += 1; });
 
   select.addEventListener('change', async () => {
+    draftRevision += 1;
     const revision = ++lookupRevision;
     editedFields.clear();
     advanced.open = false;
@@ -19780,6 +19875,7 @@ function setupCustomPricingUI() {
     const writeDescription = el === cacheWrite1hEl ? ' customPricingWriteNote' : '';
     el.setAttribute('aria-describedby', 'customPricingRateUnits customPricingCoverageNote customPricingHint customPricingError' + writeDescription);
     el.addEventListener('input', () => {
+      draftRevision += 1;
       editedFields.add(key);
       updateApproximation(el);
     });
@@ -19796,16 +19892,17 @@ function setupCustomPricingUI() {
       showError(t('settings.customPricing.errorNoPrice'));
       return;
     }
-    const next = customPricingFormApi.upsertOverride(pricingEdit?.entries || [], entry);
-    saveButton.disabled = true;
+    const submittedRevision = draftRevision;
+    // Synced edits must submit the collection paired with their opening revision.
+    // Local edits merge into the latest list, including intervening deletions.
+    const entries = syncContentForm?.status()?.enabled?.customPricing ? pricingEdit.entries : state.settings?.customModelPricing;
+    const next = customPricingFormApi.upsertOverride(entries, entry);
     try {
-      await saveSettings({ customModelPricing: next }, pricingEdit?.base);
-      closeForm();
-      renderCustomPricing();
+      await persistCustomPricing(next, pricingEdit.base);
+      if (draftRevision === submittedRevision) closeForm();
     } catch (error) {
+      if (draftRevision !== submittedRevision) return;
       showError(t(window.TokenMonitorSyncContentForm.isConflictError(error) ? 'settings.sync.content.conflict' : 'settings.customPricing.saveFailed'));
-    } finally {
-      saveButton.disabled = false;
     }
   });
 

@@ -86,8 +86,8 @@ test('everything that prices usage first looks for a newer list', async (t) => {
     boards: () => service.tick(),
     upload: () => upload(2000),
     names: () => service.call('GET', '/v1/model-names'),
-    person: () => service.call('GET', '/v1/people/ann'),
-    review: () => service.review('ann')
+    person: () => service.call('GET', '/v1/profiles/1'),
+    review: () => service.review(1)
   })) {
     factor = 3 - factor;
     service.prices.catalog['gpt-6.1-sol'] = times(factor);
@@ -95,6 +95,25 @@ test('everything that prices usage first looks for a newer list', async (t) => {
     await read();
     assert.equal(priceFor(SOL)[1], deployed.models[SOL][1] * factor, name);
   }
+});
+
+test('a delayed history upload does not replace prices already refreshed by another request', async t => {
+  const { service, nextDay, price, priceRev } = await start(t);
+  const key = await service.join(1, 'ann', device('a'));
+  service.prices.catalog['gpt-6.1-sol'] = times(2);
+  await nextDay();
+  let latest;
+  service.interrupt('after', async () => {
+    service.prices.catalog['gpt-6.1-sol'] = times(3);
+    await nextDay();
+    assert.equal(await price(), 3);
+    latest = priceRev();
+  });
+  const older = new Date(Date.parse(START) - 60 * 86_400_000).toISOString().slice(0, 10);
+  const result = await service.upload(key, [{ id: device('a'), days: [day(older, { codex: 1e8 }, { [SOL]: 1e8 })] }]);
+  assert.equal(result.body.changedDays, 1);
+  assert.equal(priceRev(), latest);
+  assert.equal(service.db.sqlite.prepare('SELECT price_rev FROM accounts').get().price_rev, latest);
 });
 
 test('an upload right after a price change does not leave older months at the old price', async (t) => {

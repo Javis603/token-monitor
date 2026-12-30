@@ -304,57 +304,76 @@ function buildTopicNav(article) {
   return headings;
 }
 
-var topicScrollListener = null;
+var stopWatchingTopic;
 function watchTopic(headings) {
-  if (topicScrollListener) window.removeEventListener('scroll', topicScrollListener);
+  if (stopWatchingTopic) stopWatchingTopic();
   var list = document.querySelector('.docs-topic-links');
+  var label = document.querySelector('.docs-menu-topic');
+  if (label) label.textContent = '';
   if (!headings.length || !list) return;
+  var chapters = list.querySelectorAll('.docs-topic-chapter');
+  var links = list.querySelectorAll('a');
+  var currentIndex = -1;
   var pending = false;
-  function mark() {
+
+  function mark(force) {
     pending = false;
-    var current = headings[0].getAttribute('data-anchor');
-    var chapter = current;
-    // A short final section may never reach the heading threshold.
+    // Headings occur in reading order. Read only the positions needed to
+    // locate the current one, even on a long, reflowing reference page.
     var scroller = document.scrollingElement || document.documentElement;
     var atBottom = window.scrollY > 0 && scroller.scrollHeight - window.innerHeight - window.scrollY <= 2;
-    for (var i = 0; i < headings.length; i++) {
-      if (!atBottom && headings[i].getBoundingClientRect().top > 170) break;
-      current = headings[i].getAttribute('data-anchor');
-      if (headings[i].tagName === 'H2') chapter = current;
+    var index = atBottom ? headings.length - 1 : 0;
+    var end = headings.length;
+    while (index + 1 < end) {
+      var mid = Math.floor((index + end) / 2);
+      // 84px page padding + 88px anchor margin. Scroll positions may round
+      // to whole pixels even when the heading lies between pixels.
+      if (Math.round(headings[mid].getBoundingClientRect().top) <= 172) index = mid;
+      else end = mid;
     }
-    list.querySelectorAll('.docs-topic-chapter').forEach(function (item) {
+    if (!force && index === currentIndex) return;
+    if (currentIndex !== index) {
+      if (currentIndex >= 0) links[currentIndex].removeAttribute('aria-current');
+      currentIndex = index;
+      links[index].setAttribute('aria-current', 'location');
+      if (label) label.textContent = headings[index].textContent;
+    }
+
+    var chapterIndex = index;
+    while (chapterIndex > 0 && headings[chapterIndex].tagName !== 'H2') chapterIndex--;
+    var chapter = headings[chapterIndex].getAttribute('data-anchor');
+    chapters.forEach(function (item) {
       var children = item.querySelector('.docs-topic-subsections');
       var active = item.getAttribute('data-chapter') === chapter;
       item.classList.toggle('is-current-chapter', active);
       // Keep a keyboard-focused subsection in the DOM until focus moves away.
       children.hidden = !active && !children.contains(document.activeElement);
     });
-    list.querySelectorAll('a').forEach(function (link) {
-      if (link.getAttribute('href') === '#' + encodeURIComponent(current)) {
-        var changed = link.getAttribute('aria-current') !== 'location';
-        link.setAttribute('aria-current', 'location');
-        if (changed && window.innerWidth > 860) {
-          var sidebar = link.closest('.docs-sidebar');
-          if (!sidebar.contains(document.activeElement)) {
-            var linkBox = link.getBoundingClientRect();
-            var sidebarBox = sidebar.getBoundingClientRect();
-            if (linkBox.top < sidebarBox.top + 34 || linkBox.bottom > sidebarBox.bottom - 24) {
-              sidebar.scrollTop += linkBox.top - sidebarBox.top - sidebar.clientHeight / 3;
-            }
-          }
+    if (window.innerWidth > 860) {
+      var sidebar = list.closest('.docs-sidebar');
+      if (!sidebar.contains(document.activeElement)) {
+        var linkBox = links[index].getBoundingClientRect();
+        var sidebarBox = sidebar.getBoundingClientRect();
+        if (linkBox.top < sidebarBox.top + 34 || linkBox.bottom > sidebarBox.bottom - 24) {
+          sidebar.scrollTop += linkBox.top - sidebarBox.top - sidebar.clientHeight / 3;
         }
-      } else link.removeAttribute('aria-current');
-    });
+      }
+    }
   }
-  topicScrollListener = function () {
+  function onScroll() {
     if (pending) return;
     pending = true;
-    window.requestAnimationFrame(mark);
+    window.requestAnimationFrame(function () { if (list.isConnected) mark(false); });
+  }
+  function refresh() { if (list.isConnected) mark(true); }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', refresh);
+  list.addEventListener('focusout', function () { window.setTimeout(refresh, 0); });
+  stopWatchingTopic = function () {
+    window.removeEventListener('scroll', onScroll);
+    window.removeEventListener('resize', refresh);
   };
-  window.addEventListener('scroll', topicScrollListener, { passive: true });
-  window.addEventListener('resize', topicScrollListener, { passive: true, once: true });
-  list.addEventListener('focusout', function () { window.setTimeout(mark, 0); });
-  mark();
+  mark(true);
 }
 
 function setupDocsCopyButtons() {
@@ -411,17 +430,30 @@ function setupDocsMenu() {
   var btn = document.querySelector(".docs-menu-btn");
   var nav = document.getElementById("docs-nav");
   if (!btn || !nav) return;
-  nav.setAttribute("data-collapsed", "");
-  btn.addEventListener("click", function () {
-    var open = btn.getAttribute("aria-expanded") === "true";
-    btn.setAttribute("aria-expanded", String(!open));
-    if (open) nav.setAttribute("data-collapsed", "");
-    else nav.removeAttribute("data-collapsed");
+  var label = document.createElement('span');
+  label.className = 'docs-menu-topic';
+  btn.appendChild(label);
+  function close() {
+    btn.setAttribute('aria-expanded', 'false');
+  }
+  function outside(event) {
+    if (btn.getAttribute('aria-expanded') === 'true' && !btn.contains(event.target) && !nav.contains(event.target)) close();
+  }
+  btn.addEventListener('click', function () {
+    if (btn.getAttribute('aria-expanded') === 'true') return close();
+    btn.setAttribute('aria-expanded', 'true');
+    var current = nav.querySelector('[aria-current="location"]') || nav.querySelector('[aria-current="page"]');
+    if (current) nav.scrollTop = current.offsetTop - nav.clientHeight / 3;
   });
   nav.addEventListener('click', function (event) {
-    if (!event.target.closest('a[href^="#"]') || window.innerWidth > 860) return;
-    nav.setAttribute('data-collapsed', '');
-    btn.setAttribute('aria-expanded', 'false');
+    if (event.target.closest('a[href^="#"]')) close();
+  });
+  document.addEventListener('pointerdown', outside);
+  document.addEventListener('focusin', outside);
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Escape' || btn.getAttribute('aria-expanded') !== 'true') return;
+    close();
+    btn.focus({ preventScroll: true });
   });
 }
 

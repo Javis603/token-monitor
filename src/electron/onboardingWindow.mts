@@ -413,7 +413,7 @@ export function createOnboardingController(deps: OnboardingControllerDeps) {
     const reveal = () => {
       if (revealed || currentWin.isDestroyed()) return;
       revealed = true;
-      if (platform === 'darwin' && typeof currentWin.setBackgroundColor === 'function') {
+      if ((platform === 'darwin' || platform === 'linux') && typeof currentWin.setBackgroundColor === 'function') {
         currentWin.setBackgroundColor('#00000000');
       }
       currentWin.show();

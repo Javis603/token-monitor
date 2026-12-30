@@ -39,6 +39,7 @@
           <nav id="leaderboardScopeTabs" class="tabs leaderboard-scope-tabs" aria-label="Ranking period" data-i18n-aria-label="periodRange.tabsTitle">
             <span class="tab-indicator" aria-hidden="true"></span>
             <button class="tab" type="button" data-scope="day">DAY</button>
+            <button class="tab" type="button" data-scope="week">WEEK</button>
             <button class="tab" type="button" data-scope="month">MONTH</button>
             <button class="tab" type="button" data-scope="all">TOTAL</button>
           </nav>
@@ -136,6 +137,16 @@
                 <span id="leaderboardSettingsValue" class="settings-item-value"></span>
                 <span class="settings-section-disclosure" aria-hidden="true"></span>
               </button>
+            </div>
+            <div class="settings-subgroup settings-page-card settings-experimental">
+              <div class="settings-group-header"><span data-i18n="settings.general.experimental">Experimental features</span></div>
+              <div class="checkbox-label settings-item">
+                <span class="settings-item-text">
+                  <label for="systemMonitorInput" class="settings-item-title is-prominent" data-i18n="settings.general.systemMonitor">System monitor</label>
+                </span>
+                <input id="systemMonitorInput" type="checkbox" aria-describedby="systemMonitorDescription" />
+                <span id="systemMonitorDescription" class="settings-item-desc" data-i18n="settings.general.systemMonitorDescription">Show CPU, memory, GPU, disk and network activity. Hub sharing is optional.</span>
+              </div>
             </div>
             <div id="advancedSettingsGroup" class="settings-subgroup settings-page-card advanced-settings">
               <button id="advancedSettingsToggle" class="settings-group-header advanced-settings-toggle" type="button" aria-expanded="false" aria-controls="advancedSettingsDetails">
@@ -1621,6 +1632,12 @@
                   <option value="1800000" data-i18n="settings.sync.uploadInterval.30m">Every 30 minutes</option>
                 </select>
               </div>
+              <div id="monitorShareRow" class="checkbox-label settings-item hidden">
+                <span class="settings-item-text"><label for="monitor-share" class="settings-item-title" data-i18n="system.share"></label></span>
+                <input type="checkbox" id="monitor-share" aria-describedby="monitor-share-hint" disabled />
+                <span id="monitor-share-hint" class="settings-item-desc" data-i18n="system.syncHint"></span>
+              </div>
+              <div class="settings-actions hidden"><button id="monitor-share-revoke" type="button" data-i18n="system.revokeShare">Revoke saved sharing approval</button></div>
               <div id="syncContentGroup" class="settings-group cursor-account-group theme-color-accordion">
                 <button id="syncContentToggle" class="settings-group-header cursor-settings-toggle" type="button" aria-expanded="false" aria-controls="syncContentDetails">
                   <span data-i18n="settings.sync.content.title">Additional sync</span>
@@ -1706,10 +1723,11 @@
         <div id="recapCard" class="recap-card" hidden>
           <button id="recapCardPlay" class="recap-card-play" type="button">
             <span class="recap-card-copy">
-              <strong data-i18n="recapInvite.cardTitle">Your yearly recap</strong>
-              <span data-i18n="recapInvite.play">Play</span>
+              <strong data-recap-key="recapInvite.cardTitle" data-leaderboard-key="leaderboardInvite.title">Your yearly recap</strong>
+              <span data-recap-key="recapInvite.play" data-leaderboard-key="leaderboardInvite.view">Play</span>
             </span>
             <canvas id="recapCardPicture" class="recap-picture" role="img"></canvas>
+            <img class="recap-card-picture leaderboard-invite-art" src="icons/leaderboard-invite.svg" alt=""/>
           </button>
           <button id="recapCardDismiss" class="recap-card-dismiss" type="button" data-icon="x" aria-label="Don't show again" data-i18n-aria-label="recapInvite.dismiss"></button>
         </div>
@@ -1825,11 +1843,18 @@
     </dialog>
     <dialog id="recapInvite" class="sync-content-dialog recap-invite" aria-labelledby="recapInviteTitle" aria-describedby="recapInviteCopy">
       <canvas id="recapInvitePicture" class="recap-invite-picture recap-picture" role="img"></canvas>
-      <strong id="recapInviteTitle" data-i18n="recapInvite.title">Your yearly recap is ready</strong>
-      <p id="recapInviteCopy" data-i18n="recapInvite.copy">Watch your year in one short animation. Also in the Dashboard, under Recap.</p>
+      <img class="recap-invite-picture leaderboard-invite-art" src="icons/leaderboard-invite.svg" alt=""/>
+      <strong id="recapInviteTitle" data-recap-key="recapInvite.title" data-leaderboard-key="leaderboardInvite.title">Your yearly recap is ready</strong>
+      <p id="recapInviteCopy" data-recap-key="recapInvite.copy" data-leaderboard-key="leaderboardInvite.copy">Watch your year in one short animation. Also in the Dashboard, under Recap.</p>
+      <div id="leaderboardInvitePrivacy" class="leaderboard-invite-privacy">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>
+        </svg>
+        <span data-i18n="leaderboardInvite.privacy"></span>
+      </div>
       <div class="settings-actions">
         <button id="recapInviteLater" type="button" data-i18n="recapInvite.later">Later</button>
-        <button id="recapInvitePlay" class="sync-content-primary" type="button" data-i18n="recapInvite.play" autofocus>Play</button>
+        <button id="recapInvitePlay" class="sync-content-primary" type="button" data-recap-key="recapInvite.play" data-leaderboard-key="leaderboardInvite.view" autofocus>Play</button>
       </div>
     </dialog>
     <button id="floatingBubbleTab" class="floating-bubble-tab" type="button" aria-label="Show Token Monitor" data-i18n-aria-label="floatingBubble.expand">

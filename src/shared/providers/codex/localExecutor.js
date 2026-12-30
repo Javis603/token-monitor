@@ -8,11 +8,11 @@ const { createSubprocessTermination } = require('../../subprocessTermination');
 // can be identical on several computers. Never retain or log the command line.
 function executorIdsFromProcesses(text) {
   const ids = new Set();
-  // Desktop versions can put global config overrides before the subcommand.
-  // Admit only assignment-valued -c/--config options, not arbitrary argv which
-  // could contain an exec-server command as another subcommand's argument.
+  // Desktop versions can put global config overrides and feature flags before
+  // the subcommand. Admit only assignment-valued config and named features,
+  // not arbitrary argv which could contain a different subcommand's argument.
   const assignment = String.raw`(?:[A-Za-z0-9_.-]+=(?:\\"|[^\s"']|"(?:[^"\\]|\\.)*"|'[^']*')+|"[A-Za-z0-9_.-]+=(?:[^"\\]|\\.)*"|'[A-Za-z0-9_.-]+=[^']*')`;
-  const executor = new RegExp(`^\\s*(?:"(?:[^"]*[\\\\/])?codex(?:\\.exe)?"|(?:[^\\s"]*[\\\\/])?codex(?:\\.exe)?)(?:\\s+(?:-c|--config)\\s+${assignment})*\\s+exec-server\\s`);
+  const executor = new RegExp(`^\\s*(?:"(?:[^"]*[\\\\/])?codex(?:\\.exe)?"|(?:[^\\s"]*[\\\\/])?codex(?:\\.exe)?)(?:\\s+(?:(?:-c|--config)\\s+${assignment}|--(?:enable|disable)\\s+[A-Za-z0-9_][A-Za-z0-9_.-]*))*\\s+exec-server\\s`);
   for (const line of String(text || '').split(/\r?\n/)) {
     const command = line.match(executor);
     if (!command) continue;

@@ -4100,3 +4100,17 @@ test('detail size defaults to the fitted rail and validates its independent cust
   assert.equal(edgeDockBubbleScale({ edgeDockBubbleSize: 'custom', edgeDockBubbleCustomScale: 1.234 }), 1.25);
   assert.equal(edgeDockBubbleScale({ edgeDockBubbleSize: 'custom', edgeDockBubbleCustomScale: 9 }), 1.5);
 });
+
+test('a remotely delegated session folds into its parent row, which keeps the device it started on', () => {
+  const at = new Date().toISOString();
+  const session = (client, id, deviceId, extra) => ({ client, sessionId: id, title: id, totalTokens: 10, costUsd: 1, models: { a: 10 },
+    lastUsedAt: at, turnEnded: false, sourceDevice: { deviceId, name: deviceId }, ...extra });
+  const rows = edgeDockPresentation.recentSessionRows({ localDeviceId: 'mac', periods: { today: { sessions: {} }, month: { sessions: {
+    'claude:main': session('claude', 'main', 'mac', { t3ThreadId: 'thread-main' }),
+    'codex:helper': session('codex', 'helper', 'pc', { t3ThreadId: 'thread-helper', t3ParentThreadId: 'thread-main' })
+  } } } }, 5, { localDeviceId: 'mac' });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].totalTokens, 20);
+  assert.equal(rows[0].remoteDevice, undefined);
+  assert.equal(rows[0].groupRows[1].remoteDevice?.deviceId, 'pc');
+});
