@@ -8,11 +8,12 @@
 // that is, so a grabbed cell stays in the hand all the way round.
 //
 // Everything drawn between two resting rails is a "pose": the outline as a fixed
-// list of points, plus the centre and size of every cell, in screen DIPs. Every
-// outline has the same points in the same order, so a corner, an edge and a
-// floating capsule can all be blended into one another as a single body.
+// list of points, plus the centre and size of every cell, in screen DIPs. A pose is
+// only ever painted. What moves is either a rail bent round a corner, by how far
+// round it is (cornerPose), or a straight one, by where it lies (RailBody): points
+// taken straight from one outline to another at right angles to it would cross.
 
-const { EDGE_DOCK_SNAP, edgeDockFrame, edgeDockPlacementForDrop, isHorizontalEdge } = require('./geometry');
+const { EDGE_DOCK_SNAP, edgeDockFrame, edgeDockPlacementForDrop, isHorizontalEdge, reversedCellLayout } = require('./geometry');
 
 /** @typedef {'top' | 'right' | 'bottom' | 'left'} Edge */
 /** @typedef {'topRight' | 'bottomRight' | 'bottomLeft' | 'topLeft'} Corner */
@@ -25,6 +26,14 @@ const { EDGE_DOCK_SNAP, edgeDockFrame, edgeDockPlacementForDrop, isHorizontalEdg
 /** @typedef {{ x: number, y: number, scale: number, caption: number }} PoseCell */
 /** @typedef {{ points: Point[], cells: PoseCell[] }} Pose */
 /** @typedef {{ corner: Corner, turn: number, entry: Edge }} Passage */
+/**
+ * A straight rail lying at any angle. `angle` is its reading direction in degrees,
+ * 0 along the top or bottom and 90 along a side; `base` is the long side its
+ * shoulders are on, -1 for the one that is up at angle 0; `floating` is 1 for a
+ * capsule and 0 for a rail with its whole shoulders. Cells are placed from its middle.
+ * @typedef {{ x: number, y: number, angle: number, base: 1 | -1, length: number, depth: number,
+ *   shoulder: number, radius: number, floating: number, cells: { along: number, scale: number }[] }} RailBody
+ */
 
 // Clockwise, each corner between the edge that ends there and the one it starts.
 /** @type {Readonly<Record<Corner, readonly [Edge, Edge]>>} */
@@ -69,19 +78,12 @@ function readsClockwise(side) {
   return side === 'top' || side === 'right';
 }
 
-/** The edge along the other axis whose reading order runs the same way round. @param {string} side @returns {Edge} */
-function turnedEdge(side) {
-  return /** @type {Edge} */ ({ right: 'top', top: 'right', left: 'bottom', bottom: 'left' }[side] || 'top');
-}
-
 /** @param {number} value */
 const unit = (value) => Math.max(0, Math.min(1, value));
 /** @param {number} value */
 const smooth = (value) => { const t = unit(value); return t * t * (3 - 2 * t); };
 /** @param {number} from @param {number} to @param {number} t */
 const between = (from, to, t) => from + (to - from) * t;
-/** @param {Point} a @param {Point} b @param {number} t @returns {Point} */
-const mix = (a, b, t) => ({ x: between(a.x, b.x, t), y: between(a.y, b.y, t) });
 
 /**
  * The border of `area` as one clockwise line from its top-left corner.
@@ -192,6 +194,11 @@ function grabIndex(layout, offset) {
     }
   }
   return points.length - 1;
+}
+
+/** The cell nearest a grab index. @param {number} index @param {number} count */
+function grabbedCell(index, count) {
+  return Math.max(0, Math.min(count - 1, Math.floor((index - 0.5) / 2)));
 }
 
 /** The distance along a layout a grab index stands for. @param {Layout} layout @param {number} index @param {boolean} reversed */
@@ -490,36 +497,134 @@ function railEnd(metrics, depth, length, floating = 0) {
 const visualScale = (rail) => rail.scale * (rail.layout.compact ? COMPACT_SCALE : 1);
 
 /**
- * A resting or floating rail as a pose. `side` names which way it faces, and with
- * it which end is the clockwise one; a capsule can be given either.
+ * A resting or floating rail as a body. `side` names which way it faces.
  * @param {{ rect: Rect, side: string, rail: Rail, floating?: number }} input `rail.layout` in its painted order.
- * @returns {Pose}
+ * @returns {RailBody}
  */
-function railPose({ rect, side, rail, floating = 0 }) {
-  const frame = edgeDockFrame(side);
-  const length = rect[/** @type {'width' | 'height'} */ (frame.length)];
-  const depth = rect[/** @type {'width' | 'height'} */ (frame.depth)];
-  const own = createBorderTrack(rect);
-  const edge = /** @type {Edge} */ (side);
-  const end = railEnd(rail.metrics, depth, length, floating);
+function straightRail({ rect, side, rail, floating = 0 }) {
+  const horizontal = isHorizontalEdge(side);
+  const length = horizontal ? rect.width : rect.height;
+  return {
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+    angle: horizontal ? 0 : 90,
+    base: readsClockwise(side) ? -1 : 1,
+    length,
+    depth: horizontal ? rect.height : rect.width,
+    shoulder: rail.metrics.shoulder,
+    radius: rail.metrics.railRadius,
+    floating,
+    cells: rail.layout.tops.map((top, index) => ({ along: top + rail.layout.heights[index] / 2 - length / 2, scale: visualScale(rail) }))
+  };
+}
+
+/** @param {number} angle in degrees @returns {Point} */
+const direction = (angle) => ({ x: Math.cos(angle * Math.PI / 180), y: Math.sin(angle * Math.PI / 180) });
+
+/** How far a body lies from the nearer of the two axes, from 0 to 1 at 45 degrees. @param {number} angle */
+const tiltOf = (angle) => Math.abs(direction(angle * 2).y);
+
+/**
+ * Its size as drawn. Cells stay upright, and their corners reach further out of a
+ * rail at an angle than of one that is square to them.
+ * @param {RailBody} body
+ */
+const drawnSize = ({ angle, length, depth, shoulder }) => {
+  const swell = shoulder * 2 / 7 * tiltOf(angle);
+  return { length: length + swell, depth: depth + swell * tiltOf(angle) };
+};
+
+/** @param {RailBody} body @returns {Pose} */
+function bodyPose(body) {
+  const { length, depth } = drawnSize(body);
+  const own = createBorderTrack({ x: -length / 2, y: -depth / 2, width: length, height: depth });
+  const edge = body.base < 0 ? 'top' : 'bottom';
+  const end = railEnd({ shoulder: body.shoulder, railRadius: body.radius, screenMargin: 0 }, depth, length, body.floating);
   const middle = own.pointOn(edge, length / 2, depth);
+  const along = direction(body.angle);
+  /** @param {Point} point @returns {Point} */
+  const placed = (point) => ({ x: body.x + point.x * along.x - point.y * along.y, y: body.y + point.x * along.y + point.y * along.x });
   return {
     points: [
       ...end.map(([run, inward]) => own.pointOn(edge, run, inward)),
       ...TURN.map(() => middle),
       ...end.map(([run, inward]) => own.pointOn(edge, length - run, inward)),
       own.pointOn(edge, length / 2, 0)
-    ],
-    cells: rail.layout.tops.map((top, index) => {
-      const along = top + rail.layout.heights[index] / 2;
-      return {
-        ...(isHorizontalEdge(side)
-          ? { x: rect.x + along, y: rect.y + depth / 2 } : { x: rect.x + depth / 2, y: rect.y + along }),
-        scale: visualScale(rail),
-        caption: 1
-      };
-    })
+    ].map(placed),
+    cells: body.cells.map((cell) => ({ ...placed({ x: cell.along, y: 0 }), scale: cell.scale, caption: 1 }))
   };
+}
+
+/** @param {Parameters<typeof straightRail>[0]} input @returns {Pose} */
+function railPose(input) {
+  return bodyPose(straightRail(input));
+}
+
+/** How far to move a body's capsule for it to lie inside `area`. @param {RailBody} body @param {Rect} area @returns {Point} */
+function shiftInto(body, area) {
+  const { length, depth } = drawnSize(body);
+  const radius = depth / 2;
+  const reach = Math.max(0, length / 2 - body.shoulder - radius);
+  const along = direction(body.angle);
+  /** @param {number} at @param {number} half @param {number} low @param {number} high */
+  const shift = (at, half, low, high) => Math.max(0, low - at + half) - Math.max(0, at + half - high);
+  return {
+    x: shift(body.x, Math.abs(along.x) * reach + radius, area.x, area.x + area.width),
+    y: shift(body.y, Math.abs(along.y) * reach + radius, area.y, area.y + area.height)
+  };
+}
+
+/**
+ * A straight rail on its way from one place to another, `t` of the time in. Onto
+ * the other axis it goes round as the capsule it is off every edge: it turns about
+ * the cell it is held by, stays whole inside `area`, and only lying flat again does
+ * it grow the shoulders that join it to an edge.
+ * @param {RailBody} from @param {RailBody} to @param {number} t
+ * @param {{ pivot?: number, area?: Rect }} [options] `pivot` is the index of the held cell.
+ * @returns {RailBody}
+ */
+function turnBody(from, to, t, { pivot = -1, area } = {}) {
+  const turning = Math.abs(to.angle - from.angle) > 0.5;
+  const move = turning ? smooth(t / 0.75) : 1 - (1 - unit(t)) ** 3;
+  const shape = turning ? smooth((t - 0.65) / 0.35) : move;
+  const angle = between(from.angle, to.angle, move);
+  // Shoulders on opposite sides change over while there are none.
+  const across = from.base !== to.base && from.floating < 1 && to.floating < 1 ? smooth(1 - Math.abs(2 * shape - 1)) : 0;
+  const cells = to.cells.map((cell, index) => ({
+    along: between(from.cells[index]?.along ?? cell.along, cell.along, move),
+    scale: between(from.cells[index]?.scale ?? cell.scale, cell.scale, move)
+  }));
+  /** @param {RailBody} body @param {{ along: number }[]} placed */
+  const heldAt = (body, placed) => {
+    const along = direction(body.angle);
+    const reach = placed[pivot]?.along ?? 0;
+    return { x: along.x * reach, y: along.y * reach };
+  };
+  const start = heldAt(from, from.cells);
+  const finish = heldAt(to, to.cells);
+  /** @type {RailBody} */
+  const body = {
+    x: between(from.x + start.x, to.x + finish.x, move),
+    y: between(from.y + start.y, to.y + finish.y, move),
+    angle,
+    // A capsule has none on either side, so it takes the ones it is going to or has had.
+    base: from.floating < 1 && (to.floating === 1 || shape < 0.5) ? from.base : to.base,
+    length: between(from.length, to.length, move),
+    depth: between(from.depth, to.depth, move),
+    shoulder: between(from.shoulder, to.shoulder, move),
+    radius: between(from.radius, to.radius, move),
+    floating: Math.max(between(from.floating, to.floating, shape), across, smooth(tiltOf(angle) * 8)),
+    cells
+  };
+  const held = heldAt(body, cells);
+  body.x -= held.x;
+  body.y -= held.y;
+  if (area) {
+    const shift = shiftInto(body, area);
+    body.x += shift.x;
+    body.y += shift.y;
+  }
+  return body;
 }
 
 /**
@@ -667,21 +772,6 @@ function cellIndex(layout, index) {
   return layout.tops.filter((top) => top < layout.tops[index]).length;
 }
 
-/** @param {Pose} from @param {Pose} to @param {number} t @returns {Pose} */
-function blendPoses(from, to, t) {
-  return {
-    points: to.points.map((point, index) => mix(from.points[index], point, t)),
-    cells: to.cells.map((cell, index) => {
-      const start = from.cells[index] || cell;
-      return {
-        ...mix(start, cell, t),
-        scale: start.scale + (cell.scale - start.scale) * t,
-        caption: start.caption + (cell.caption - start.caption) * t
-      };
-    })
-  };
-}
-
 /**
  * The pose's outline as shape commands relative to a window at `origin`.
  * @param {Pose} pose @param {Point} origin
@@ -747,9 +837,28 @@ function landedTurn({ corner, side, rails }) {
   return side === first ? total + screenMargin : -screenMargin;
 }
 
+/**
+ * The straight rail a passage starts from, or lands as, on one edge of its corner.
+ * @param {{ workArea: Rect, corner: Corner, side: Edge, rails: Rails, clockwise: boolean }} input
+ * @returns {RailBody}
+ */
+function landedBody({ workArea, corner, side, rails, clockwise }) {
+  const rail = railOn(rails, side);
+  const { layout, metrics } = rail;
+  const track = createBorderTrack(workArea);
+  const run = side === CORNERS[corner][1] ? metrics.screenMargin : track.length(side) - metrics.screenMargin - layout.length;
+  const ends = [track.pointOn(side, run, 0), track.pointOn(side, run + layout.length, layout.depth)];
+  const x = Math.min(ends[0].x, ends[1].x);
+  const y = Math.min(ends[0].y, ends[1].y);
+  return straightRail({
+    rect: { x, y, width: Math.abs(ends[0].x - ends[1].x), height: Math.abs(ends[0].y - ends[1].y) },
+    side, rail: { ...rail, layout: readsClockwise(side) === clockwise ? layout : reversedCellLayout(layout) }
+  });
+}
+
 module.exports = {
   CORNERS,
-  blendPoses,
+  bodyPose,
   cornerPose,
   cornerReading,
   cornerStage,
@@ -757,10 +866,13 @@ module.exports = {
   edgeDockDragPlacement,
   grabIndex,
   grabOffset,
+  grabbedCell,
+  landedBody,
   landedTurn,
   poseCommands,
   railPose,
   readsClockwise,
   stageBounds,
-  turnedEdge
+  straightRail,
+  turnBody
 };

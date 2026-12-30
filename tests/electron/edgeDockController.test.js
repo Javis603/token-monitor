@@ -7,7 +7,9 @@ const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
 const { EDGE_DOCK_METRICS, EDGE_DOCK_TIMING, edgeDockBubbleBounds, edgeDockCellLayout, edgeDockPlacementForDrop, scaledEdgeDockMetrics } = require('../../src/electron/edgeDock/geometry');
+const { toPolygons, toSvgPath } = require('../../src/electron/renderer/edgeDock/shapes');
 const { historyRowKey } = require('../../src/electron/limits/historyIdentity');
+const { assertWholeRail, crossesItself, depthInside } = require('./helpers/edgeDockSilhouette');
 
 class FakeWebContents extends EventEmitter {
   constructor() {
@@ -220,8 +222,9 @@ function createFixture(options = {}) {
     primaryButtonDown: options.primaryButtonDown,
     installNonActivatingInput: options.installNonActivatingInput,
     keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces,
-    applyShapeMask: (win) => {
+    applyShapeMask: (win, commands) => {
       maskWindows.push(win);
+      if (win.surface === 'rail') options.onRailMask?.(commands);
       return options.maskAvailable !== false;
     },
     performHaptic: (pattern, performanceTime) => {
@@ -4373,6 +4376,90 @@ test('a cancelled passage goes back to the edge it came from', (t) => {
   assert.equal(placements.length, 0);
   assert.deepEqual(rail.bounds, start.bounds);
   assert.equal(paintedRail(rail).cells, undefined);
+});
+
+// Every shape the rail is painted in while it is between two resting ones, in screen
+// coordinates, along with whether the native mask was cut from the same path.
+function recordPosedRail(rail, masks) {
+  const frames = [];
+  const { send } = rail.webContents;
+  rail.webContents.send = (channel, payload) => {
+    send.call(rail.webContents, channel, payload);
+    const shape = payload?.shape;
+    if (!shape?.cells || !['edgeDock:render', 'edgeDock:shapeFrame'].includes(channel)) return;
+    const { x: left, y: top } = rail.bounds;
+    const commands = masks.at(-1);
+    frames.push({ masked: toSvgPath(commands) === shape.d, polygon: toPolygons(commands)[0].map(([x, y]) => [x + left, y + top]),
+      cells: shape.cells.map((cell) => ({ ...cell, x: cell.x + left, y: cell.y + top })) });
+  };
+  return frames;
+}
+
+const tiltOf = ({ cells }) => {
+  const [first, last] = [cells[0], cells.at(-1)];
+  const angle = Math.abs(Math.atan2(last.y - first.y, last.x - first.x)) * 180 / Math.PI;
+  return Math.min(angle, 180 - angle);
+};
+
+const WORK_AREA = { x: 0, y: 0, width: 1200, height: 860 };
+const PROVIDERS = ['provider', 'provider', 'provider'];
+
+for (const [from, to, point] of [['bottom', 'right', [1185, 430]], ['top', 'left', [15, 430]], ['left', 'top', [600, 15]], ['right', 'bottom', [600, 845]]]) {
+  const axis = from === 'top' || from === 'bottom' ? 'horizontal' : 'vertical';
+  for (const release of [false, true]) test(`a ${axis} floating rail ${release ? 'let go while turning' : 'carried'} to the ${to} edge stays one whole rail`, (t) => {
+    const masks = [];
+    const { fixture, advance, hand, rail, settings } = passageFixture(t, { platform: 'darwin', nativeGlass: true, settings: { edgeDockSide: from, edgeDockOffset: 0.5 },
+      onRailMask: (commands) => masks.push(commands) });
+    carryTo(fixture, advance, [[600, 430]]);
+    advance(600);
+    const frames = recordPosedRail(rail, masks);
+    carryTo(fixture, advance, [point]);
+    if (release) hand.down = false;
+    advance(600);
+    assert.equal(sentPayload(rail, 'rail').side, to);
+    const turning = frames.filter((frame) => tiltOf(frame) > 2 && tiltOf(frame) < 88);
+    assert.ok(turning.length >= 6, `${turning.length} frames of it turning`);
+    for (const [index, frame] of frames.entries()) {
+      assert.equal(frame.masked, true, `frame ${index}: the native mask is another shape`);
+      assertWholeRail({ ...frame, kinds: PROVIDERS, area: WORK_AREA, thickness: 64, at: `frame ${index} of ${frames.length}, ${tiltOf(frame).toFixed(0)} degrees` });
+    }
+    hand.down = false;
+    advance(600);
+    assert.deepEqual([settings.edgeDockSide, settings.edgeDockFloatingX], [to, null]);
+    assert.equal(paintedRail(rail).cells, undefined);
+  });
+}
+
+for (const [from, pull] of [['bottom', [[600, 430], [1185, 800], [1185, 600]]], ['right', [[600, 430], [1100, 15], [700, 15]]], ['right', [[1168, 60], [1130, 39], [600, 430]]]]) {
+  test(`a rail from the ${from} edge carried by ${pull.map((point) => point.join(',')).join(' to ')} never folds over itself or drops a cell`, (t) => {
+    const masks = [];
+    const { fixture, advance, rail } = passageFixture(t, { platform: 'darwin', nativeGlass: true, settings: { edgeDockSide: from, edgeDockOffset: 0.5 },
+      onRailMask: (commands) => masks.push(commands) });
+    const frames = recordPosedRail(rail, masks);
+    for (const point of pull) {
+      carryTo(fixture, advance, [point]);
+      advance(100);
+    }
+    advance(600);
+    assert.ok(frames.length > 10);
+    for (const [index, { masked, polygon, cells }] of frames.entries()) {
+      assert.equal(masked, true, `frame ${index}`);
+      assert.equal(crossesItself(polygon), false, `frame ${index} crosses itself`);
+      for (const cell of cells) assert.ok(depthInside(polygon, [cell.x, cell.y]) >= 24, `frame ${index}: a cell is ${depthInside(polygon, [cell.x, cell.y]).toFixed(1)} inside`);
+    }
+  });
+}
+
+test('reduced motion swaps a floating rail onto the other axis at once', (t) => {
+  const masks = [];
+  const { fixture, advance, rail } = passageFixture(t, { platform: 'darwin', nativeGlass: true, prefersReducedMotion: () => true, settings: { edgeDockSide: 'bottom', edgeDockOffset: 0.5 },
+    onRailMask: (commands) => masks.push(commands) });
+  carryTo(fixture, advance, [[600, 430]]);
+  const frames = recordPosedRail(rail, masks);
+  carryTo(fixture, advance, [[1185, 430]]);
+  assert.equal(frames.length, 0);
+  assert.equal(sentPayload(rail, 'rail').side, 'right');
+  assert.equal(rail.bounds.x + rail.bounds.width, 1200);
 });
 
 test('reduced motion swaps edges at the corner without wrapping it', (t) => {

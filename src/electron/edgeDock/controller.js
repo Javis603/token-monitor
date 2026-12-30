@@ -38,7 +38,7 @@ const {
   rectContains,
   scaledEdgeDockMetrics
 } = require('./geometry');
-const { blendPoses, cornerPose, cornerStage, edgeDockDragPlacement, grabIndex, landedTurn, poseCommands, railPose, readsClockwise, stageBounds, turnedEdge } = require('./cornerPassage');
+const { CORNERS, bodyPose, cornerPose, cornerStage, edgeDockDragPlacement, grabIndex, grabbedCell, landedBody, landedTurn, poseCommands, readsClockwise, stageBounds, straightRail, turnBody } = require('./cornerPassage');
 const { shapeRectsFromPolygons } = require('./mask');
 const { createSpendTooltip } = require('./spendTooltip');
 const { historyRowKey } = require('../limits/historyIdentity');
@@ -56,6 +56,10 @@ const REFRESH_RESULT_HOLD_MS = 900;
 const REFRESH_FADE_OUT_MS = 200;
 const WAKE_TOPMOST_RETRY_MS = 500;
 const RAIL_MORPH_MS = 160;
+// Going round onto the other axis takes longer to follow than moving along one.
+const RAIL_TURN_MS = 240;
+// Straightening out of a corner, or bending round one the rail was dropped into.
+const RAIL_BEND_MS = 120;
 // A rail let go half way round a corner springs onto the edge it is committed to.
 const PASSAGE_SETTLE_MS = 420;
 const PASSAGE_SPRING = Object.freeze({ response: 0.32, damping: 0.84 });
@@ -386,8 +390,10 @@ function createDisplayDock(deps, fixedDisplay) {
   // Between edges the rail is a body no resting rail has: wrapped round a corner,
   // or part way onto another axis. The rail's own window becomes the stage for it
   // (`railStage`), so the cells, material and held pointer never change hands,
-  // and there is nothing to keep while the rail is at rest. `railTurn` blends from
-  // the pose it had, `railSettle` springs a dropped passage onto its edge.
+  // and there is nothing to keep while the rail is at rest. `railTurn` takes it from
+  // where it was painted onto `onto`, `railSettle` springs a dropped passage onto its
+  // edge. `railStage.painted` is what either would start from: a straight `body`, or
+  // how far round a corner (`bent`).
   let railStage = null;
   let railTurn = null;
   let railSettle = null;
@@ -1320,6 +1326,10 @@ function createDisplayDock(deps, fixedDisplay) {
     } else render(surface);
   }
 
+  function easeBetween(from, to, t) {
+    return from + (to - from) * t * t * (3 - 2 * t);
+  }
+
   function railMotionEase() {
     const t = Math.min(1, (Date.now() - railMotion.startedAt) / RAIL_MORPH_MS);
     return 1 - Math.pow(1 - t, 3);
@@ -1415,16 +1425,53 @@ function createDisplayDock(deps, fixedDisplay) {
     }, FADE_STEP_MS);
   }
 
-  // The rail as it stands right now, whatever it is in the middle of. `toward` is
-  // the edge it is about to turn onto: a capsule has no edge of its own, so it is
-  // read as the one that turns there without its cells changing places.
-  function paintedPose(current, toward) {
-    if (railStage?.pose) return railStage.pose;
-    const floating = railMorphProgress();
-    const free = placement().floatingX !== null;
-    const side = free && isHorizontalEdge(toward) !== isHorizontalEdge(current.side) ? turnedEdge(toward) : current.side;
-    return railPose({ rect: movingRail(current), side, floating,
-      rail: { scale: dockScale(), metrics: metrics(), layout: current.rail.cells } });
+  // The rail as it stands right now, whatever it is in the middle of.
+  function paintedRail(current) {
+    if (railStage) return railStage.painted;
+    return { body: straightRail({ rect: movingRail(current), side: current.side, floating: railMorphProgress(),
+      rail: { scale: dockScale(), metrics: metrics(), layout: current.rail.cells } }) };
+  }
+
+  // Sends the rail from where it is painted onto `side`, wherever it is placed on
+  // it. A bent one straightens along its own edge first: only a straight rail can
+  // leave the border or turn onto the other axis.
+  function startRailTurn({ body, bent }, side) {
+    let unbend = null;
+    if (bent) {
+      const edge = CORNERS[bent.corner].find((candidate) => isHorizontalEdge(candidate) === isHorizontalEdge(side));
+      unbend = { ...bent, to: landedTurn({ ...bent, side: edge }) };
+      body = landedBody({ ...bent, side: edge });
+    }
+    const turns = Math.abs(body.angle - (isHorizontalEdge(side) ? 0 : 90)) > 0.5;
+    railTurn = { unbend, from: body, onto: side, duration: turns ? RAIL_TURN_MS : RAIL_MORPH_MS,
+      pivot: drag ? grabbedCell(drag.grab.index, body.cells.length) : railTurn?.pivot, startedAt: Date.now() };
+    runRailStage();
+  }
+
+  // The turn in progress as what to paint, or null once it is over.
+  function turningRail(current, passage) {
+    const { unbend, from, onto, duration, pivot } = railTurn;
+    let elapsed = Date.now() - railTurn.startedAt;
+    if (unbend) {
+      if (elapsed < RAIL_BEND_MS) return { bent: { ...unbend, turn: easeBetween(unbend.turn, unbend.to, elapsed / RAIL_BEND_MS) } };
+      elapsed -= RAIL_BEND_MS;
+    }
+    const { workArea } = current;
+    const rails = railsFor(workArea);
+    // Dropped into a corner it lands straight on the edge, then bends round.
+    const target = passage ? landedBody({ workArea, rails, ...passage, side: onto })
+      : straightRail({ rect: current.rail, side: current.side, floating: placement().floatingX === null ? 0 : 1,
+        rail: { scale: dockScale(), metrics: metrics(), layout: current.rail.cells } });
+    if (elapsed < duration) {
+      // From another display there is no staying inside this one.
+      const { x, y, width, height } = workArea;
+      const here = from.x >= x && from.x <= x + width && from.y >= y && from.y <= y + height;
+      return { body: turnBody(from, target, elapsed / duration, { pivot, area: here ? workArea : undefined }), span: [from, target] };
+    }
+    elapsed -= duration;
+    if (!passage || elapsed >= RAIL_BEND_MS) return null;
+    const { corner, clockwise } = passage;
+    return { bent: { workArea, rails, corner, clockwise, turn: easeBetween(landedTurn({ corner, side: onto, rails }), passage.turn, elapsed / RAIL_BEND_MS) } };
   }
 
   function movingRail(current) {
@@ -1437,43 +1484,37 @@ function createDisplayDock(deps, fixedDisplay) {
   // Where the rail stands while it is on no single edge, or null at rest.
   function stageRail(current) {
     const now = Date.now();
-    if (railTurn && now - railTurn.startedAt >= RAIL_MORPH_MS) railTurn = null;
     if (railSettle && now - railSettle.startedAt >= PASSAGE_SETTLE_MS) railSettle = null;
+    const held = placement().passage;
+    const passage = held && { ...held, clockwise: readsClockwise(placement().side) !== (placement().reversed === true) };
+    let painted = railTurn ? turningRail(current, passage) : null;
+    if (!painted) railTurn = null;
     if (railReversed && !railTurn && !railSettle) {
       restoreReadingOrder();
       current = layout();
     }
-    const { passage } = placement();
-    const wrapped = railSettle || (passage && { ...passage, clockwise: readsClockwise(placement().side) !== (placement().reversed === true) });
-    if (!wrapped && !railTurn) {
+    const { workArea } = current;
+    if (!painted && (railSettle || passage)) {
+      const { corner, clockwise } = railSettle || passage;
+      const turn = railSettle
+        ? railSettle.to + (railSettle.from - railSettle.to) * springRemainder(now - railSettle.startedAt, PASSAGE_SPRING) : passage.turn;
+      painted = { bent: { workArea, rails: railsFor(workArea), corner, turn, clockwise } };
+    }
+    if (!painted) {
       railStage = null;
       return { current, bounds: null };
     }
-    const { workArea } = current;
-    const rails = railsFor(workArea);
-    let pose;
-    if (wrapped) {
-      const turn = railSettle
-        ? railSettle.to + (railSettle.from - railSettle.to) * springRemainder(now - railSettle.startedAt, PASSAGE_SPRING) : passage.turn;
-      pose = cornerPose({ workArea, corner: wrapped.corner, turn, rails, clockwise: wrapped.clockwise });
-    } else {
-      const free = placement().floatingX !== null;
-      pose = railPose({ rect: current.rail, side: free && railTurn.side ? railTurn.side : current.side, floating: free ? 1 : 0,
-        rail: { scale: dockScale(), metrics: metrics(), layout: current.rail.cells } });
-    }
-    if (railTurn) {
-      const t = (now - railTurn.startedAt) / RAIL_MORPH_MS;
-      pose = blendPoses(railTurn.from, pose, 1 - Math.pow(1 - t, 3));
-    }
+    const { body, bent, span = [] } = painted;
+    const pose = bent ? cornerPose(bent) : bodyPose(body);
+    const corner = bent ? bent.corner : null;
     const needed = stageBounds(workArea, pose);
-    const corner = wrapped ? wrapped.corner : null;
     let bounds = railStage?.bounds;
     if (!bounds || railStage.corner !== corner || !containsRect(bounds, needed)) {
       const slack = railTurn ? TURN_STAGE_SLACK : 0;
-      bounds = stageBounds(workArea, ...(corner ? [cornerStage({ workArea, corner, rails })] : []),
-        { x: needed.x - slack, y: needed.y - slack, width: needed.width + slack * 2, height: needed.height + slack * 2 });
+      bounds = stageBounds(workArea, ...(corner ? [cornerStage({ workArea, corner, rails: bent.rails })] : []),
+        { x: needed.x - slack, y: needed.y - slack, width: needed.width + slack * 2, height: needed.height + slack * 2 }, ...span.map(bodyPose));
     }
-    railStage = { bounds, corner, pose, scale: railStage?.scale ?? dockScale() };
+    railStage = { bounds, corner, painted, scale: railStage?.scale ?? dockScale() };
     return { current, bounds: { ...bounds, pose } };
   }
 
@@ -1991,11 +2032,13 @@ function createDisplayDock(deps, fixedDisplay) {
     const along = !changedMode && !moved && (next.passage && previous.passage ? next.passage.corner === previous.passage.corner
       : Boolean(next.passage || previous.passage));
     const reshaped = turned || Boolean(next.passage || previous.passage);
-    if (reshaped && !along && !prefersReducedMotion()) {
-      const painted = paintedPose(current, next.side);
+    // Still on its way somewhere the rail is no longer going.
+    const diverted = Boolean(railTurn) && (changedMode || moved || (next.passage
+      ? !CORNERS[next.passage.corner].includes(railTurn.onto) : isHorizontalEdge(next.side) !== isHorizontalEdge(railTurn.onto)));
+    if ((reshaped && !along || diverted) && !prefersReducedMotion()) {
+      const painted = paintedRail(current);
       cancelRailMotion();
-      railTurn = { from: painted, side: turned ? turnedEdge(previous.side) : previous.side, startedAt: Date.now() };
-      runRailStage();
+      startRailTurn(painted, next.side);
       placementOverride = next;
     } else {
       const bounds = changedMode && !reshaped ? windows.rail.getBounds() : null;
@@ -2047,7 +2090,7 @@ function createDisplayDock(deps, fixedDisplay) {
     const landing = layout();
     const { side, offset, floatingX, displayId: heldDisplayId } = held;
     const final = cancelled ? null : { side, offset, floatingX, displayId: heldDisplayId };
-    const painted = cancelled && railStage ? railStage.pose : null;
+    const painted = railStage?.painted;
     drag = null;
     placementOverride = null;
     railReversed = !cancelled && held.reversed === true;
@@ -2055,12 +2098,14 @@ function createDisplayDock(deps, fixedDisplay) {
     if (cancelled) {
       cancelRailMotion();
       cancelRailStage();
-      if (painted) {
-        railTurn = { from: painted, side: null, startedAt: Date.now() };
-        runRailStage();
-      }
+      const home = painted && layout();
+      if (home) startRailTurn(painted, home.side);
+    } else if (railTurn && !(painted?.bent && painted.bent.corner === held.passage?.corner)) {
+      // Let go on the way, it lands on the edge it was released to.
+      if (isHorizontalEdge(side) !== isHorizontalEdge(railTurn.onto)) startRailTurn(painted, side);
     } else if (held.passage && landing) {
-      const { corner, turn } = held.passage;
+      const { corner } = held.passage;
+      const turn = painted?.bent ? painted.bent.turn : held.passage.turn;
       railTurn = null;
       railSettle = { corner, from: turn, to: landedTurn({ corner, side, rails: railsFor(landing.workArea) }),
         clockwise: readsClockwise(side) !== railReversed, startedAt: Date.now() };

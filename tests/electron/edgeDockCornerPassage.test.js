@@ -4,12 +4,13 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
-  EDGE_DOCK_METRICS, edgeDockCellLayout, edgeDockFittingScale, edgeDockRailBounds, isHorizontalEdge, reversedCellLayout, scaledEdgeDockMetrics
+  edgeDockCellLayout, edgeDockFittingScale, edgeDockRailBounds, isHorizontalEdge, reversedCellLayout, scaledEdgeDockMetrics
 } = require('../../src/electron/edgeDock/geometry');
 const {
-  CORNERS, blendPoses, cornerPose, cornerReading, cornerStage, createBorderTrack, edgeDockDragPlacement, grabIndex, grabOffset,
-  landedTurn, poseCommands, railPose, readsClockwise, stageBounds, turnedEdge
+  CORNERS, bodyPose, cornerPose, cornerReading, cornerStage, createBorderTrack, edgeDockDragPlacement, grabIndex, grabOffset,
+  landedBody, landedTurn, poseCommands, railPose, readsClockwise, stageBounds, straightRail, turnBody
 } = require('../../src/electron/edgeDock/cornerPassage');
+const { assertWholeRail, crossesItself } = require('./helpers/edgeDockSilhouette');
 const { rasterizeMask } = require('../../src/electron/edgeDock/mask');
 const { railCommands, toPolygons, toSvgPath } = require('../../src/electron/renderer/edgeDock/shapes');
 
@@ -24,7 +25,7 @@ const corners = /** @type {Corner[]} */ (Object.keys(CORNERS));
 function railsFor(workArea, kinds = KINDS) {
   const along = (/** @type {string} */ side) => {
     const scale = edgeDockFittingScale({ workArea, cellKinds: kinds, cellCount: kinds.length, scale: 1, side });
-    const metrics = /** @type {typeof EDGE_DOCK_METRICS} */ (scaledEdgeDockMetrics(scale));
+    const metrics = /** @type {typeof import('../../src/electron/edgeDock/geometry').EDGE_DOCK_METRICS} */ (scaledEdgeDockMetrics(scale));
     return { scale, metrics, layout: edgeDockCellLayout(workArea, kinds, metrics, side) };
   };
   return { vertical: along('right'), horizontal: along('top') };
@@ -250,18 +251,6 @@ function reversals(values) {
   return turns;
 }
 
-/** @param {number[]} a @param {number[]} b @param {number[]} c */
-const side = (a, b, c) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
-
-/** @param {number[][]} polygon */
-function crossesItself(polygon) {
-  for (let i = 0; i < polygon.length - 1; i += 1) for (let j = i + 2; j < polygon.length - 1; j += 1) {
-    const [a, b, c, d] = [polygon[i], polygon[i + 1], polygon[j], polygon[j + 1]];
-    if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) return true;
-  }
-  return false;
-}
-
 // Closest together where an arm is short: as it enters, and as it leaves.
 const PROGRESS = [
   ...Array.from({ length: 141 }, (_, index) => -0.02 + index * 0.002),
@@ -420,21 +409,99 @@ test('a floating rail keeps its axis until the pointer reaches an edge across it
   assert.notEqual(off.floatingX, null);
 });
 
-test('poses blend from exactly one body to exactly the other', () => {
+/** @param {string} side @param {{ offset: number, floatingX?: number | null, workArea?: (typeof AREAS)[number], kinds?: string[] }} place */
+function straight(side, { offset, floatingX = null, workArea = AREAS[0], kinds = KINDS }) {
+  const rails = railsFor(workArea, kinds);
+  const rail = isHorizontalEdge(side) ? rails.horizontal : rails.vertical;
+  const rect = /** @type {any} */ (edgeDockRailBounds({ workArea, side, offset, floatingX: /** @type {any} */ (floatingX), cellKinds: kinds, cellCount: kinds.length, metrics: rail.metrics }));
+  return straightRail({ rect, side, rail, floating: floatingX === null ? 0 : 1 });
+}
+
+// Off either end and the middle, held at either end: the hardest places to turn in.
+for (const [from, to] of [['bottom', 'right'], ['top', 'left'], ['left', 'top'], ['right', 'bottom']]) {
+  test(`a ${isHorizontalEdge(from) ? 'horizontal' : 'vertical'} floating rail turns onto the ${to} edge as one whole capsule`, () => {
+    for (const workArea of AREAS) for (const kinds of [['provider'], ['stat', 'provider'], KINDS, KINDS.toReversed()]) {
+      const near = to === 'right' || to === 'bottom' ? 0.98 : 0.02;
+      const starts = [near, 0.5].flatMap((across) => [0.05, 0.5, 0.95].map((along) => (isHorizontalEdge(to)
+        ? { floatingX: along, offset: across } : { floatingX: across, offset: along })));
+      for (const start of starts) for (const offset of [0, 0.4, 1]) for (const pivot of [0, kinds.length - 1]) {
+        const body = straight(from, { ...start, workArea, kinds });
+        const target = straight(to, { offset, workArea, kinds });
+        let previous = null;
+        for (let step = 0; step <= 40; step += 1) {
+          const turned = turnBody(body, target, step / 40, { pivot, area: workArea });
+          const pose = bodyPose(turned);
+          const { closed } = poseCommands(pose, { x: 0, y: 0 });
+          const [polygon] = toPolygons(closed);
+          const at = `${kinds.length} cells from ${JSON.stringify(start)} to ${offset} held at ${pivot}, step ${step}`;
+          assertWholeRail({ polygon, cells: pose.cells, kinds, area: workArea, thickness: 64, at });
+          for (const [x, y] of polygon) {
+            assert.ok(x >= workArea.x - 0.1 && x <= workArea.x + workArea.width + 0.1 && y >= workArea.y - 0.1 && y <= workArea.y + workArea.height + 0.1, `${at}: leaves the screen`);
+          }
+          assert.ok(!previous || turned.angle * Math.sign(target.angle - body.angle) >= previous.angle * Math.sign(target.angle - body.angle), 'it never turns back');
+          previous = turned;
+        }
+      }
+    }
+  });
+}
+
+test('a turn starts and ends on exactly the two rails it joins, and can be turned again half way', () => {
+  const from = straight('bottom', { offset: 0.5, floatingX: 0.98 });
+  const to = straight('right', { offset: 0.7 });
+  const same = (/** @type {any} */ a, /** @type {any} */ b) => {
+    const [one, other] = [bodyPose(a), bodyPose(b)];
+    for (const [index, cell] of one.cells.entries()) assert.ok(distance(cell, other.cells[index]) < 1e-6);
+    // Compared as covered pixels: a capsule is the same whichever long side it is drawn from.
+    const covered = (/** @type {typeof one} */ pose) => rasterizeMask(toPolygons(poseCommands(pose, { x: 1700, y: 300 }).closed), 540, 870, 1).buffer;
+    const [first, second] = [covered(one), covered(other)];
+    for (let index = 3; index < first.length; index += 4) assert.ok(Math.abs(first[index] - second[index]) <= 16, `pixel ${(index - 3) / 4}`);
+  };
+  same(turnBody(from, to, 0, { pivot: 1, area: AREAS[0] }), from);
+  same(turnBody(from, to, 1, { pivot: 1, area: AREAS[0] }), to);
+  const half = turnBody(from, to, 0.4, { pivot: 1, area: AREAS[0] });
+  assert.ok(half.angle > 10 && half.angle < 80);
+  for (let step = 0; step <= 20; step += 1) {
+    const back = turnBody(half, from, step / 20, { pivot: 1, area: AREAS[0] });
+    if (!step) same(back, half);
+    const pose = bodyPose(back);
+    assertWholeRail({ polygon: toPolygons(poseCommands(pose, { x: 0, y: 0 }).closed)[0], cells: pose.cells, kinds: KINDS, area: AREAS[0], thickness: 64, at: `back ${step}` });
+  }
+});
+
+test('the rail a passage straightens into is the resting one on that edge', () => {
+  for (const workArea of AREAS) for (const corner of corners) for (const side of CORNERS[corner]) for (const clockwise of [true, false]) {
+    const rails = railsFor(workArea);
+    const landed = bodyPose(landedBody({ workArea, corner, side, rails, clockwise }));
+    const bent = cornerPose({ workArea, corner, turn: landedTurn({ corner, side, rails }), rails, clockwise });
+    for (const [index, cell] of landed.cells.entries()) assert.ok(distance(cell, bent.cells[index]) < 0.5, `${corner} ${side} ${clockwise} cell ${index}`);
+  }
+});
+
+test('the native mask follows a turning rail exactly', () => {
   const workArea = AREAS[0];
-  const rails = railsFor(workArea);
-  const rect = /** @type {any} */ (edgeDockRailBounds({ workArea, side: 'right', offset: 0.5, floatingX: /** @type {any} */ (0.5), cellKinds: KINDS, cellCount: KINDS.length }));
-  const from = railPose({ rect, side: turnedEdge('top'), rail: rails.vertical, floating: 1 });
-  const onto = /** @type {any} */ (edgeDockRailBounds({ workArea, side: 'top', offset: 0.5, cellKinds: KINDS, cellCount: KINDS.length }));
-  const to = railPose({ rect: onto, side: 'top', rail: rails.horizontal });
-  for (const [share, body] of /** @type {const} */ ([[0, from], [1, to]])) {
-    const blended = blendPoses(from, to, share);
-    for (const [index, point] of body.points.entries()) assert.ok(distance(point, blended.points[index]) < 1e-9);
-    for (const [index, cell] of body.cells.entries()) assert.ok(distance(cell, blended.cells[index]) < 1e-9);
+  for (const [from, to] of [['bottom', 'right'], ['top', 'left'], ['left', 'top'], ['right', 'bottom']]) for (const t of [0.1, 0.25, 0.4, 0.55, 0.7, 0.85]) {
+    const start = isHorizontalEdge(to) ? { floatingX: 0.4, offset: 0.5 } : { floatingX: 0.5, offset: 0.4 };
+    const pose = bodyPose(turnBody(straight(from, start), straight(to, { offset: 0.4 }), t, { pivot: 1, area: workArea }));
+    const stage = stageBounds(workArea, pose);
+    const [polygon] = toPolygons(poseCommands(pose, stage).closed);
+    const { buffer, pixelWidth, pixelHeight } = rasterizeMask([polygon], stage.width, stage.height, 1);
+    let covered = 0;
+    for (let y = 0; y < pixelHeight; y += 1) {
+      let runs = 0;
+      let inside = false;
+      for (let x = 0; x < pixelWidth; x += 1) {
+        const alpha = buffer[(y * pixelWidth + x) * 4 + 3];
+        covered += alpha / 255;
+        if (alpha > 0 && !inside) runs += 1;
+        inside = alpha > 0;
+      }
+      assert.ok(runs <= 1, `${from} to ${to} at ${t}: row ${y} is in ${runs} pieces`);
+    }
+    const area = Math.abs(polygon.reduce((sum, [x, y], index) => {
+      const [nextX, nextY] = polygon[(index + 1) % polygon.length];
+      return sum + x * nextY - nextX * y;
+    }, 0)) / 2;
+    assert.ok(Math.abs(covered - area) < area * 0.005, `${from} to ${to} at ${t}: ${covered} covered of ${area}`);
   }
-  for (const side of ['top', 'right', 'bottom', 'left']) {
-    assert.equal(turnedEdge(turnedEdge(side)), side);
-    assert.equal(readsClockwise(turnedEdge(side)), readsClockwise(side));
-  }
-  assert.equal(EDGE_DOCK_METRICS.cellWidth, 56);
 });
