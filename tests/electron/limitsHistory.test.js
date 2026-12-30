@@ -912,7 +912,7 @@ test('read-only history rejects date navigation, discards stale reads and closes
     isMinimized() { return false; }
     setVibrancy() {}
     setBackgroundMaterial() {}
-    setBackgroundColor() {}
+    setBackgroundColor(color) { this.backgroundColors = [...(this.backgroundColors || []), color]; }
     getOpacity() { return this.opacity ?? 1; }
     setOpacity(value) { this.opacity = value; }
     setIgnoreMouseEvents(value) { this.ignoreMouse = value; }
@@ -1013,7 +1013,7 @@ function previewFixture(t, { platform = 'win32', nativeRegions = false } = {}) {
     isMinimized() { return false; }
     setVibrancy() {}
     setBackgroundMaterial() {}
-    setBackgroundColor() {}
+    setBackgroundColor(color) { this.backgroundColors = [...(this.backgroundColors || []), color]; }
     getOpacity() { return platform === 'linux' ? 1 : this.opacity ?? 1; }
     setOpacity(value) { if (platform !== 'linux') this.opacity = value; }
     setIgnoreMouseEvents(value) { this.ignoreMouse = value; }
@@ -1163,6 +1163,17 @@ test('pinning the visible history supersedes an earlier explicit account switch'
 
   assert.equal(await switchToB, false);
   assert.equal(f.lastPayload.title, 'A');
+});
+
+test('macOS and Linux quota history restores its transparent canvas after load before reveal', async t => {
+  for (const platform of ['darwin', 'linux']) {
+    const f = previewFixture(t, { platform });
+    await f.open();
+    assert.deepEqual(f.window.backgroundColors, ['#00000000'], `${platform} clears shared renderer background on load`);
+  }
+  const win32 = previewFixture(t, { platform: 'win32' });
+  await win32.open();
+  assert.equal(win32.window.backgroundColors, undefined, 'Windows material backdrop flow stays unchanged');
 });
 
 test('only the history card may set the provider window it remembers', async t => {
