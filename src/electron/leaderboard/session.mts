@@ -23,9 +23,10 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
   }
 
   function request(key: string, frame: string, signal: AbortSignal, current: () => boolean) {
-    // A cold account check stays a single HTTP read.
+    // Only changed usage opens a connection. A read never waits for a
+    // handshake or leaves a socket pinging on an otherwise quiet device.
     const upload = frame.startsWith('usage ');
-    if (interrupt || (frame === 'me' && !socket) || Date.now() < retryAt || signal.aborted
+    if (interrupt || (!upload && !socket) || Date.now() < retryAt || signal.aborted
       || Buffer.byteLength(frame) > (upload ? 192 * 1024 + 6 : 8192)) return;
 
     return new Promise<Response | undefined>((resolve, reject) => {
@@ -65,17 +66,13 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
           } catch { fail(); }
         };
         clearTimeout(timer);
-        timer = setTimeout(fail, upload ? 10_000 : frame === 'me' ? 7500 : 2000);
+        timer = setTimeout(fail, upload ? 10_000 : 2000);
         lastUsed = Date.now();
         sent = true;
         try { ws.send(frame); } catch { fail(); }
       }
       interrupt = interrupted;
       signal.addEventListener('abort', cancel, { once: true });
-      // A cold public read goes straight to HTTP. Reserve the socket while
-      // routing and opening it, without ever sending this read a second time.
-      const warmup = !socket && !upload;
-      if (warmup) resolve(undefined);
       direct().then(allowed => {
         if (interrupt !== interrupted) return;
         if (!allowed || !current()) return cancel();
@@ -101,12 +98,11 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
             undici.ping(ws);
           }, 45_000);
           heartbeat.unref();
-          if (warmup) finish();
-          else send(ws);
+          send(ws);
         };
       }).catch(fail);
     });
   }
 
-  return { request, disconnect, get ready() { return socket?.readyState === 1 && !interrupt; } };
+  return { request, disconnect };
 }

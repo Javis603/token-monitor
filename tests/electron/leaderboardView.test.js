@@ -338,6 +338,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
     async board(query) {
       const { offset, following, refresh, scope } = query;
+      page.background = query.background === true;
       page.reads.push([scope, refresh]);
       page.offsets.push(offset);
       page.following = following;
@@ -439,6 +440,7 @@ test('a cold App list stays shared and only a previously off-page reader bundles
   for (const me of [10, 80]) {
     const pins = [];
     const page = await openBoard(t, { me, respond: ({ query, place, rows }) => {
+      assert.equal(!!query.background, query.scope === 'near', 'only the off-page pin is a background read');
       if (query.scope === 'all') pins.push(query.includeRank);
       const around = query.includeRank ? { id: me, version: 2, rows: [place(me - 2), place(me - 1)] } : undefined;
       return { version: 2, builtAt: 1e6, people: 120, rows, around };
@@ -511,6 +513,27 @@ test('a two-block refresh only bundles a rank missing from both visible blocks',
     assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 96 * 44);
     page.view.hide();
   }
+});
+
+test('returning across ranks 50 and 51 keeps the scroll position and fetches the off-page pin once', async t => {
+  const page = await openBoard(t, { me: 306, people: 1000 });
+  await page.scrollOn();
+  page.scrollTo(46 * 44);
+  const requests = [];
+  page.respond = ({ query, place }) => {
+    requests.push([query.scope, query.offset, query.limit, query.includeRank]);
+    const rows = Array.from({ length: query.limit }, (_, i) => place(i));
+    const around = { id: 306, version: 3, rows: [place(304), place(305)] };
+    return { version: 3, builtAt: page.time, people: 1000, limit: query.limit, rows, around };
+  };
+  page.time += 61_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(requests, [['all', 0, 100, true]]);
+  assert.match(page.rows()[49].textContent, /dev-50/);
+  assert.match(page.rows()[50].textContent, /dev-51/);
+  assert.match(page.panel.querySelector('.leaderboard-pin').textContent, /dev-306/);
+  assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 46 * 44);
 });
 
 test('the off-page pin keeps its space without mixing publications while a missing block loads', async t => {
@@ -1484,7 +1507,9 @@ test('a visible first page checks every five minutes and stops on tray hide or l
   const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
   await tick(299_999);
   assert.equal(page.reads.length, 1);
+  assert.equal(page.background, false);
   await tick(1);
+  assert.equal(page.background, true);
   await tick(300_000);
   assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
   page.windowHidden = true;
@@ -1497,6 +1522,7 @@ test('a visible first page checks every five minutes and stops on tray hide or l
   page.view.visibilityChanged();
   await page.settle();
   assert.equal(page.reads.length, 4);
+  assert.equal(page.background, false);
   page.view.hide();
   upload();
   await tick(600_000);
@@ -1512,6 +1538,7 @@ test('an upload just before the periodic check replaces it with a single post-pu
   await tick(14_999);
   assert.equal(page.reads.length, 1);
   await tick(1);
+  assert.equal(page.background, true);
   assert.deepEqual(page.reads, [['all', false], ['all', false]]);
   await tick(299_999);
   assert.equal(page.reads.length, 2);

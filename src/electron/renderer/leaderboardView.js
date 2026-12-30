@@ -261,16 +261,17 @@
     // The first row of a block needs the preceding block for the gap.
     const onPage = reader && requested.some(offset => held.pages?.get(offset)?.some((/** @type {any} */ row) =>
       row.id === reader && (!offset || row.rank !== offset + 1 || requested.includes(offset - PAGE_SIZE))));
-    // Keep the popular first two blocks shareable when they straddle the
-    // viewport. Deeper reads and forced refreshes can carry the pin once.
-    const singleReturn = reader && parts.length === 1 && held.pages?.has(0);
+    // Keep ordinary first-page reads shareable. On a return, a known
+    // off-page rank can travel with the visible blocks in one response.
+    const returning = reader && held.pages?.has(0);
     const pin = !more && !onPage ? parts.at(-1) : undefined;
+    const pairFirst = force || (returning && pin);
     // A successful block can prove the old rows obsolete even if another fails first.
     const fetchParts = async (/** @type {typeof parts} */ batch) => {
-      // A deep viewport often straddles two blocks. Read them from one
-      // publication. Split by rank because moderation can leave holes.
+      // A manual refresh bypasses the cache anyway. Split the combined
+      // response by rank because moderation can leave holes.
       const [first, second] = batch;
-      if (!more && batch.length === 2 && first.offset > 0 && second.offset === first.offset + PAGE_SIZE) {
+      if (!more && batch.length === 2 && (first.offset > 0 || pairFirst) && second.offset === first.offset + PAGE_SIZE) {
         const both = await read(first.offset, force, second === pin, 2 * PAGE_SIZE);
         first.page = both;
         if (both.limit === 2 * PAGE_SIZE) {
@@ -283,7 +284,7 @@
         return;
       }
       const results = await Promise.allSettled(batch.map(async part => {
-        const includeRank = part === pin && (force || requested[0] > 0 || Boolean(singleReturn));
+        const includeRank = part === pin && (force || requested[0] > 0 || Boolean(returning));
         part.page = await read(part.offset, force, includeRank);
       }));
       const failure = results.find(result => result.status === 'rejected');
@@ -478,7 +479,7 @@
   /**
    * Tabs become visible, but switching back to an already visible window only gives it focus.
    * @param {Document} document
-   * @param {() => void} refresh
+   * @param {(background?: boolean) => void} refresh
    * @param {() => void} fillVisible
    */
   function onLeaderboardReturn(document, refresh, fillVisible) {
@@ -491,7 +492,7 @@
       timer = undefined;
       clearTimeout(scrolling);
     }
-    function schedule(delay = REFRESH_MS, run = refresh) {
+    function schedule(delay = REFRESH_MS, run = () => refresh(true)) {
       clearTimeout(timer);
       if (!document.hidden) timer = setTimeout(() => { if (!document.hidden) run(); }, delay);
     }
@@ -764,8 +765,8 @@
       }
     }
 
-    /** @param {{ more?: boolean, force?: boolean, afterUpload?: boolean }} [request] */
-    async function loadBoard({ more = false, force = false, afterUpload = false } = {}, selection = { period, sort, scope }) {
+    /** @param {{ more?: boolean, force?: boolean, afterUpload?: boolean, background?: boolean }} [request] */
+    async function loadBoard({ more = false, force = false, afterUpload = false, background = afterUpload } = {}, selection = { period, sort, scope }) {
       const place = `${selection.period}|${selection.sort}`;
       const key = `${place}|${selection.scope}`;
       const paged = selection.scope === 'all';
@@ -799,8 +800,12 @@
       try {
         // Keep retries on the original selection if the reader changes tabs.
         const query = { ...selection, following: following() };
-        const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0, includeRank = false, limit = PAGE_SIZE) =>
-          api.leaderboard('board', { ...query, scope: target, offset, refresh, includeRank, ...(limit > PAGE_SIZE && { limit }) });
+        const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0, includeRank = false, limit = PAGE_SIZE) => {
+          // The public list is already interactive before we look up an off-page pin.
+          const passive = background || (target === 'near' && query.scope !== 'near' && !refresh);
+          return api.leaderboard('board', { ...query, scope: target, offset, refresh, includeRank,
+            ...(passive && !force && { background: true }), ...(limit > PAGE_SIZE && { limit }) });
+        };
         const { board: next, refreshed } = await readBoardPage(entry, { more, force, offsets: needed, visible: offsets, reader: status.id },
           (offset, refresh, includeRank, limit) => get(refresh, query.scope, offset, includeRank && !fresh, limit));
         if (boards.get(key) !== entry) return;
@@ -2003,9 +2008,9 @@
       const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-scope]'));
       if (tab && tab.dataset.scope !== period) choose(() => { period = tab.dataset.scope || 'month'; });
     });
-    const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, checkViewport } = onLeaderboardReturn(document, () => {
+    const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, checkViewport } = onLeaderboardReturn(document, background => {
       if (page === 'person' || float?.open) refreshPerson();
-      else if (boardVisible()) void loadBoard();
+      else if (boardVisible()) void loadBoard({ background });
     }, fillVisible);
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});

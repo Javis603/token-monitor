@@ -143,8 +143,10 @@ test('idle pings respect system route changes and ignore checks for a replaced s
   t.after(session.disconnect);
   async function open() {
     route = async () => true;
-    await session.request(key, '/v1/board', new AbortController().signal, () => true);
+    const pending = session.request(key, 'usage {}', new AbortController().signal, () => true);
     await nextTurn();
+    sockets.at(-1).reply();
+    await pending;
   }
 
   await open();
@@ -250,107 +252,201 @@ test('a plain public page failure makes just one HTTP request behind a proxy', a
 const query = { period: 'month', sort: 'tokens' };
 const firstPage = '/v1/board?period=month&sort=tokens&offset=0';
 
-test('a quick return uses shared HTTP until the first page expires, even with a warm session', async t => {
+test('two windows reuse the public page and pin only for their remaining lifetime', async t => {
   const reads = [];
-  let time = Date.now();
-  const { app, sockets } = fixture(t, {
-    now: () => time,
-    fetch: async (url, init) => {
-      assert.equal(init.headers.authorization, undefined);
+  let now = 1_000_000;
+  const { app } = fixture(t, {
+    now: () => now,
+    fetch: async url => {
       reads.push(url.slice(origin.length));
-      time += 200;
-      if (url.endsWith('/v1/profiles/2')) return Response.json({});
-      return Response.json({ version: reads.length, rows: [] }, { headers: { 'cache-control': 'public, max-age=7', age: '2' } });
+      // The first two responses arrive a second after dispatch.
+      if (reads.length <= 2) now += 1000;
+      return Response.json({ version: 5, builtAt: 998_000, rows: [{ id: 2 }] },
+        { headers: { 'cache-control': 'public, max-age=30, stale-if-error=0', age: '25' } });
     }
   });
-  const [first, dashboard] = await Promise.all([app.board(query), app.board(query)]);
-  assert.equal(first.version, 1);
-  assert.deepEqual(first, dashboard);
-  assert.deepEqual(first.cache, { control: 'public, max-age=7', age: '2' });
-  assert.equal(sockets.length, 0);
-
-  await app.person(2);
-  await nextTurn();
-  const repeated = app.board(query);
-  await nextTurn();
-  assert.deepEqual(sockets[0].sent, []);
-  assert.equal((await repeated).version, 3);
-  assert.deepEqual(reads, [firstPage, '/v1/profiles/2', firstPage]);
-
-  const other = app.board({ ...query, sort: 'cost' });
-  await nextTurn();
-  assert.equal(sockets[0].sent[0], firstPage.replace('tokens', 'cost') + '&around=2');
-  sockets[0].reply();
-  await other;
-
-  time += 4800; // Two seconds of Age and 200 ms in transit already count.
-  const expired = app.board(query);
-  await nextTurn();
-  assert.equal(sockets[0].sent[1], firstPage + '&around=2');
-  sockets[0].reply();
-  await expired;
+  const near = { ...query, scope: 'near' };
+  await app.board(query);
+  await app.board(near);
+  assert.equal((await app.board(query)).cache.age, '27');
+  assert.equal((await app.board(near)).cache.age, '26');
+  assert.equal(reads.length, 2);
+  now = 1_005_000;
+  await app.board(query);
+  await app.board(near);
+  assert.deepEqual(reads, [firstPage, '/v1/board?period=month&sort=tokens&near=2', firstPage]);
+  await app.board({ ...query, refresh: true });
+  await app.board(near);
+  assert.equal(reads.length, 5);
 });
 
-test('a newer page cancels an unexpired first-page cache hint', async t => {
+test('a new publication or the original build deadline supersedes a locally reusable page', async t => {
+  let now = 1_000_000, version = 5, reads = 0;
+  const { app } = fixture(t, {
+    now: () => now,
+    fetch: async () => {
+      reads++;
+      return Response.json({ version, builtAt: 942_000, rows: [] },
+        { headers: { 'cache-control': 'public, max-age=60' } });
+    }
+  });
+  await app.board(query);
+  await app.board(query);
+  assert.equal(reads, 1);
+  version++;
+  await app.board({ ...query, offset: 200 });
+  assert.equal((await app.board(query)).version, 6);
+  now += 2000;
+  await app.board(query);
+  assert.equal(reads, 4);
+});
+
+test('a plain page cannot supply a missing pin but a bundled page serves either window until sign-out', async t => {
+  const reads = [];
+  const { app } = fixture(t, {
+    fetch: async url => {
+      reads.push(url.slice(origin.length));
+      const around = url.includes('&around=') ? { id: 2, version: 7, rows: [{ id: 2, rank: 80 }] } : undefined;
+      return Response.json({ version: 7, builtAt: Date.now(), rows: [], around },
+        { headers: { 'cache-control': 'public, max-age=30' } });
+    }
+  });
+  assert.equal((await app.board(query)).around, undefined);
+  const withRank = { ...query, includeRank: true };
+  assert.equal((await app.board(withRank)).around.rows[0].rank, 80);
+  await app.board(withRank);
+  await app.board(query);
+  assert.deepEqual(reads, [firstPage, firstPage + '&around=2']);
+  await app.signOut();
+  assert.equal((await app.board(query)).around, undefined);
+  assert.deepEqual(reads.slice(2), ['/v1/token', firstPage]);
+});
+
+test('a response dispatched before a refresh cannot repopulate the page cache', async t => {
+  const slow = Promise.withResolvers();
+  let calls = 0;
+  const response = () => Response.json({ version: 5, builtAt: Date.now(), rows: [] },
+    { headers: { 'cache-control': 'public, max-age=30' } });
+  const { app } = fixture(t, { fetch: () => ++calls === 1 ? slow.promise : response() });
+  const first = app.board(query);
+  await nextTurn();
+  await app.board({ ...query, refresh: true });
+  slow.resolve(response());
+  await first;
+  await app.board(query);
+  assert.equal(calls, 3);
+});
+
+test('only a fresh public ranking can be shared between windows', async t => {
+  let reads = 0;
+  let control;
+  const { app } = fixture(t, {
+    fetch: async () => {
+      reads++;
+      return Response.json({ version: 8, builtAt: Date.now(), rows: [] }, { headers: { 'cache-control': control } });
+    }
+  });
+  for (control of ['no-store', 'private, max-age=60', 'public, max-age=0', 'public, max-age=60, no-store']) {
+    await app.board(query);
+    await app.board(query);
+  }
+  assert.equal(reads, 8);
+});
+
+async function afterUpload(t, fetch) {
+  const { app, sockets, upload } = fixture(t, {
+    fetch: (url, init) => url.endsWith('/v1/model-names') ? Response.json({ names: { sample: 'sample' } }) : fetch(url, init)
+  });
+  const pending = upload();
+  await nextTurn();
+  const [socket] = sockets;
+  assert.match(socket.sent[0], /^usage /);
+  socket.reply({ text: '{"leftOut":[],"signedIn":[]}' });
+  await pending;
+  assert.ok(app.status().lastUploadAt);
+  return { app, socket };
+}
+
+test('browsing, even a scheduled check, does not open an idle upload socket', async t => {
   const { app, sockets } = fixture(t, {
-    fetch: async url => Response.json({ version: url.endsWith(firstPage) ? 129 : 130, rows: [] },
-      { headers: { 'cache-control': 'public, max-age=60', age: '36' } })
+    socketDirect: () => assert.fail('a cold read must not resolve a socket route'),
+    fetch: async (url, init) => {
+      assert.equal(init.headers.authorization, undefined);
+      return Response.json({ version: 1, rows: [] });
+    }
+  });
+  await app.board(query);
+  await app.board({ ...query, background: true, offset: 200 });
+  await app.person(2);
+  await app.board({ ...query, scope: 'near' });
+  assert.equal(sockets.length, 0);
+});
+
+test('account, profile and ranking clicks keep their normal HTTP paths while a background read is pending', async t => {
+  const reads = [];
+  const { app, socket } = await afterUpload(t, async (url, init) => {
+    assert.equal(init.headers.authorization, url.endsWith('/v1/me') ? 'Bearer ' + key : undefined);
+    reads.push(url.slice(origin.length));
+    return Response.json({ version: 5, rows: [] }, { headers: { 'cache-control': 'public, max-age=7', age: '2' } });
+  });
+  const background = app.board({ ...query, offset: 200, background: true });
+  await nextTurn();
+  const [first, dashboard] = await Promise.all([app.board(query), app.board(query)]);
+  assert.deepEqual(first, dashboard);
+  assert.deepEqual(first.cache, { control: 'public, max-age=7', age: '2' });
+  await app.board({ ...query, sort: 'cost', background: true });
+  await app.person(2, true);
+  await app.board({ ...query, offset: 250 });
+  await app.board({ ...query, refresh: true, includeRank: true });
+  await app.refreshAccount();
+  assert.deepEqual(reads, [
+    firstPage, firstPage.replace('tokens', 'cost'), '/v1/profiles/2?refresh=1',
+    firstPage.replace('offset=0', 'offset=250'), '/v1/board?period=month&sort=tokens&refresh=1&offset=0&around=2', '/v1/me'
+  ]);
+  assert.deepEqual(socket.sent.slice(1), [firstPage.replace('offset=0', 'offset=200')]);
+  socket.reply({ text: '{"version":5,"rows":[]}' });
+  await background;
+});
+
+test('a newer page forces one uncached read only if the edge returns an older first page', async t => {
+  const reads = [];
+  const { app, sockets } = fixture(t, {
+    fetch: async (url, init) => {
+      reads.push(url.slice(origin.length));
+      assert.equal(init.headers.authorization, undefined);
+      return Response.json({ version: url.endsWith(firstPage) ? 129 : 130, rows: [] });
+    }
   });
   assert.equal((await app.board(query)).version, 129);
   assert.equal((await app.board({ ...query, offset: 200, refresh: true })).version, 130);
   await nextTurn();
-  const home = app.board(query);
-  await nextTurn();
-  assert.deepEqual(sockets[0].sent, [firstPage + '&around=2']);
-  sockets[0].reply({ text: '{"version":130,"rows":[]}' });
-  assert.equal((await home).version, 130);
+  const [home, dashboard] = await Promise.all([app.board(query), app.board(query)]);
+  assert.equal(home.version, 130);
+  assert.deepEqual(home, dashboard);
+  assert.equal(sockets.length, 0);
+  assert.deepEqual(reads.slice(2), [firstPage, firstPage + '&refresh=1']);
 });
 
-test('an unranked reply retires the shared first page only for a newer publication', async t => {
-  const { app, sockets } = fixture(t, {
-    fetch: async url => url.endsWith(firstPage)
-      ? Response.json({ version: 129, rows: [] }, { headers: { 'cache-control': 'public, max-age=60' } })
-      : Response.json({ error: 'not_ranked', version: 129 }, { status: 404 })
+test('an unranked background reply prevents serving an older first page even if the retry is stale', async t => {
+  const reads = [];
+  const { app, socket } = await afterUpload(t, async url => {
+    reads.push(url.slice(origin.length));
+    return Response.json({ version: 129, rows: [] });
   });
-  const near = { ...query, scope: 'near', refresh: true };
-  await app.board(query);
-  assert.equal((await app.board(near)).version, 129);
-  await nextTurn();
-  const [socket] = sockets;
-  const repeated = app.board(query);
-  await nextTurn();
-  assert.deepEqual(socket.sent, []);
-  assert.equal((await repeated).version, 129);
-
-  const updated = app.board(near);
+  assert.equal((await app.board(query)).version, 129);
+  const updated = app.board({ ...query, scope: 'near', refresh: true, background: true });
   await nextTurn();
   socket.reply({ status: 404, text: '{"error":"not_ranked","version":130}' });
   assert.equal((await updated).version, 130);
-  const home = app.board(query);
-  await nextTurn();
-  assert.equal(socket.sent[1], firstPage + '&around=2');
-  socket.reply({ text: '{"version":130,"rows":[]}' });
-  assert.equal((await home).version, 130);
+  await assert.rejects(app.board(query), /Older leaderboard version/);
+  assert.deepEqual(reads, [firstPage, firstPage, firstPage + '&refresh=1']);
 });
 
-test('rank, deeper pages and explicit refreshes still share an open session', async t => {
-  const route = Promise.withResolvers();
-  const { app, sockets } = fixture(t, {
-    socketDirect: () => route.promise,
-    fetch: async url => {
-      assert.equal(url, origin + '/v1/profiles/2');
-      return Response.json({});
-    }
-  });
-  // Do not wait for proxy resolution or replay the cold read.
-  await app.person(2);
-  route.resolve(true);
+test('a visible board can reuse its upload connection for automatic updates', async t => {
+  const { app, socket } = await afterUpload(t, () => assert.fail('unexpected HTTP request'));
+  const rank = app.board({ ...query, background: true, includeRank: true });
   await nextTurn();
-  const [socket] = sockets;
-  assert.deepEqual(socket.sent, []);
-  const rank = app.board({ ...query, includeRank: true });
-  await nextTurn();
-  assert.equal(socket.sent[0], firstPage + '&around=2');
+  assert.equal(socket.sent.at(-1), firstPage + '&around=2');
   const result = { version: 5, rows: [], around: { id: 2, version: 5, rows: [{ rank: 60 }] } };
   socket.reply({ text: JSON.stringify(result), control: 'public, max-age=7' });
   const page = await rank;
@@ -358,69 +454,63 @@ test('rank, deeper pages and explicit refreshes still share an open session', as
   assert.equal(page.around.rows[0].rank, 60);
   for (const [options, expected] of [
     [{ offset: 200 }, '/v1/board?period=month&sort=tokens&offset=200'],
-    [{ refresh: true }, '/v1/board?period=month&sort=tokens&refresh=1&offset=0'],
     [{ limit: 100 }, firstPage + '&limit=100'],
     [{ scope: 'near' }, '/v1/board?period=month&sort=tokens&near=2'],
     [{ scope: 'following', following: [9, 2] }, '/v1/people?period=month&sort=tokens&ids=9%2C2']
   ]) {
-    const read = app.board({ ...query, ...options });
+    const read = app.board({ ...query, ...options, background: true });
     await nextTurn();
     assert.equal(socket.sent.at(-1), expected);
     socket.reply();
     await read;
   }
-  const profile = app.person(9, true);
-  await nextTurn();
-  assert.equal(socket.sent.at(-1), '/v1/profiles/9?refresh=1');
-  socket.reply();
-  await profile;
-  assert.equal(sockets.length, 1);
 });
 
-test('a timed out ranking falls back to the shared page while an independent upload completes', async t => {
+test('a stalled automatic read falls back once and the next manual read uses HTTP immediately', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const posted = Promise.withResolvers();
-  const requests = [];
-  const { app, sockets, upload } = fixture(t, {
-    fetch: async (url, init) => {
-      requests.push(url.slice(origin.length));
-      if (url.endsWith('/v1/usage')) return posted.promise;
-      if (url.endsWith('/v1/model-names')) return Response.json({ names: { sample: 'sample' } });
-      assert.equal(init.headers.authorization, undefined);
-      return Response.json({ rows: [{ rank: 1 }] });
-    }
+  const reads = [];
+  const { app, socket } = await afterUpload(t, async (url, init) => {
+    reads.push(url.slice(origin.length));
+    assert.equal(init.headers.authorization, undefined);
+    return Response.json({ rows: [{ rank: 201 }] });
   });
-  await app.person(2);
-  const page = app.board(query);
+  const page = app.board({ ...query, background: true, offset: 200 });
   await nextTurn();
-  const pending = upload();
-  await nextTurn();
-  assert.deepEqual(sockets[0].sent, [firstPage + '&around=2']);
+  assert.equal(socket.sent.length, 2);
   t.mock.timers.tick(2000);
-  assert.equal((await page).rows[0].rank, 1);
-  posted.resolve(Response.json({ leftOut: [], signedIn: [] }));
-  await pending;
-  assert.ok(app.status().lastUploadAt);
-  assert.deepEqual(requests, ['/v1/profiles/2', '/v1/model-names', '/v1/usage', firstPage]);
+  assert.equal((await page).rows[0].rank, 201);
+  assert.equal(socket.readyState, 3);
+  await app.board(query);
+  assert.deepEqual(reads, [firstPage.replace('offset=0', 'offset=200'), firstPage]);
 });
 
-test('failed optional rank or logout during a socket read gets one plain HTTP page', async t => {
+test('a failed automatic rank bundle retries the plain public page once over HTTP', async t => {
   const reads = [];
-  const { app, sockets } = fixture(t, { fetch: async (url, init) => {
-    if (init.method === 'DELETE' || url.endsWith('/v1/profiles/2')) return Response.json({});
+  const { app, socket } = await afterUpload(t, async (url, init) => {
     reads.push(url.slice(origin.length));
     assert.equal(init.headers.authorization, undefined);
     return Response.json({ rows: [{ rank: 1 }] });
-  } });
-  await app.person(2);
-  const first = app.board(query);
+  });
+  const first = app.board({ ...query, background: true, includeRank: true });
   await nextTurn();
-  sockets[0].reply({ status: 500 });
+  assert.equal(socket.sent.at(-1), firstPage + '&around=2');
+  socket.reply({ status: 500 });
   assert.equal((await first).rows[0].rank, 1);
-  const second = app.board(query);
+  assert.deepEqual(reads, [firstPage]);
+});
+
+test('disconnecting during an automatic read lets it finish over anonymous HTTP', async t => {
+  const reads = [];
+  const { app, socket } = await afterUpload(t, async (url, init) => {
+    assert.equal(init.headers.authorization, undefined);
+    reads.push(url.slice(origin.length));
+    return Response.json({ rows: [{ rank: 201 }] });
+  });
+  const page = app.board({ ...query, background: true, offset: 200 });
   await nextTurn();
-  assert.deepEqual(sockets[0].sent, [firstPage + '&around=2', firstPage + '&around=2']);
-  await app.signOut();
-  assert.equal((await second).rows[0].rank, 1);
-  assert.deepEqual(reads, [firstPage, firstPage]);
+  assert.equal(socket.sent.length, 2);
+  app.disconnect();
+  assert.equal((await page).rows[0].rank, 201);
+  assert.deepEqual(reads, ['/v1/board?period=month&sort=tokens&offset=200']);
+  assert.equal(socket.readyState, 3);
 });

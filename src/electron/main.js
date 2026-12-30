@@ -6729,6 +6729,9 @@ function startAppUpdateBackgroundChecks() {
   // A machine that slept overnight should not wait for the next hourly tick to
   // notice a release. Both still go through the cooldown.
   powerMonitor.on('resume', maybeRunBackgroundUpdateCheck);
+  // A sleeping Mac or PC may wake on another network. Never send an
+  // upload down a connection that predates the network change.
+  powerMonitor.on('resume', () => leaderboard?.disconnect());
   powerMonitor.on('unlock-screen', maybeRunBackgroundUpdateCheck);
 }
 
