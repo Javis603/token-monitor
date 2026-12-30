@@ -57,6 +57,10 @@ function nonBlankEnvPath(name, fallback, env = process.env) {
   return typeof value === 'string' && value.trim() ? value : fallback;
 }
 
+function copilotHomeDir(home, env = process.env, platform = process.platform) {
+  return nonBlankEnvPath('COPILOT_HOME', path.join(tokscaleHomeDir({ env, platform, homeDir: home }), '.copilot'), env);
+}
+
 function absoluteEnvPath(name, fallback, env = process.env) {
   const value = env[name];
   return typeof value === 'string' && path.isAbsolute(value) ? value : fallback;
@@ -167,7 +171,7 @@ function hasWatchableParent(file) {
 function copilotExporterWatch(home, env = process.env, platform = process.platform) {
   const file = copilotExporterPath(env);
   if (!file || !hasWatchableParent(file)) return null;
-  const copilotHome = nonBlankEnvPath('COPILOT_HOME', path.join(tokscaleHomeDir({ env, platform, homeDir: home }), '.copilot'), env);
+  const copilotHome = copilotHomeDir(home, env, platform);
   const otelRoot = path.resolve(canonicalWatchPath(path.join(copilotHome, 'otel')));
   const canonicalFile = canonicalWatchFilePath(file);
   if (canonicalFile.startsWith(otelRoot + path.sep)) return null;
@@ -363,7 +367,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
       : []),
     path.join(home, 'AppData', 'Roaming', 'Code', 'User', 'workspaceStorage')
   ];
-  const copilotHome = nonBlankEnvPath('COPILOT_HOME', path.join(tokscaleHome, '.copilot'), env);
+  const copilotHome = copilotHomeDir(home, env, platform);
   const copilotOtelRoot = path.join(copilotHome, 'otel');
   const copilotRoots = [
     ['copilot-otel', copilotOtelRoot],
@@ -624,5 +628,6 @@ module.exports = {
   canonicalWatchFilePath,
   cherryStudioTranscriptRoots,
   clientSourceRoots,
-  copilotExporterWatch
+  copilotExporterWatch,
+  copilotHomeDir
 };
