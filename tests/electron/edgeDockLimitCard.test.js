@@ -2610,8 +2610,8 @@ test('a group header cards the accounts it draws and totals the provider', () =>
       items: [{ type: 'limit', provider: 'codex', hiddenAccounts, showUsage: true }]
     });
     const drawn = cell.accounts.map((account) => account.record);
-    // The rollup is read against the month's usage, so a fixture without one
-    // would assert on a card the rollup never reaches.
+    // The comparison is read against the month's usage, so a fixture without
+    // one would assert on a card the comparison never reaches.
     return dockView({ subscriptions, monthClientCosts: { codex: 12 } }, {
       subscriptionAccounts: () => cell.subscriptionAccounts
     }).renderLimitProviderGroup('codex', 'Codex', drawn, '#10A37F');
@@ -2651,15 +2651,24 @@ test('a group header cards the accounts it draws and totals the provider', () =>
   const [soloCell] = buildEdgeDockCells(stats, {
     items: [{ type: 'limit', provider: 'codex', hiddenAccounts: ['a', 'c'], showUsage: true }]
   });
-  const solo = dockView({
-    subscriptions: [subscription('sub-1', 'a', 2000), subscription('sub-2', 'b', 1000)],
-    monthClientCosts: { codex: 12 }
-  }, {
-    subscriptionAccounts: () => soloCell.subscriptionAccounts
-  }).renderLimitProviderSolo('codex', 'Codex', soloCell.accounts[0].record, '#10A37F');
-  const soloCard = solo.find('subscription-tooltip');
+  const soloCardFor = (monthClientCosts, subscriptions) => dockView({ subscriptions }, {
+    subscriptionAccounts: () => soloCell.subscriptionAccounts,
+    monthClientCosts: () => monthClientCosts
+  }).renderLimitProviderSolo('codex', 'Codex', soloCell.accounts[0].record, '#10A37F').find('subscription-tooltip');
+  const both = [subscription('sub-1', 'a', 2000), subscription('sub-2', 'b', 1000)];
+  const soloCard = soloCardFor({ codex: 12 }, both);
   assert.match(soloCard.text, /\$10\.00 \/ mo/);
   assert.match(soloCard.text, /2 subscriptions · \$30\.00 \/ mo/, 'the solo shape answers the same way');
+  assert.match(soloCard.text, /This month/);
+
+  // A month without priced usage has nothing to compare, but the subscriptions
+  // still cost what they cost.
+  const withoutUsage = soloCardFor(undefined, both);
+  assert.match(withoutUsage.text, /2 subscriptions · \$30\.00 \/ mo/);
+  assert.doesNotMatch(withoutUsage.text, /This month|≈|×/);
+  const onlyPlan = soloCardFor(undefined, [subscription('sub-2', 'b', 1000)]);
+  assert.match(onlyPlan.text, /\$10\.00 \/ mo/);
+  assert.equal(onlyPlan.find('subscription-tooltip-rule'), null, 'a lone plan has no total to set apart');
 });
 
 // The row's "· imac-m1" is the page's context, not the record's: a reading that
