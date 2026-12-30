@@ -1552,6 +1552,92 @@ for (const withDaily of [false, true]) test(`ZCode grants expire during an outag
 });
 
 for (const scenario of [
+  { name: 'promotion only, coincident reset', coincident: true },
+  { name: 'mixed promotion and daily grant, coincident reset', coincident: true, daily: true },
+  { name: 'promotion only, separate reset', coincident: false }
+]) test(`ZCode partial quota crosses grant expiry (${scenario.name})`, async () => {
+  const { fetchZaiLimits } = require('../../src/shared/providers/zai/limits');
+  const expiry = Date.parse('2026-12-28T01:00:00Z');
+  const clock = fakeClock(expiry - 1000);
+  const quotaGate = deferred();
+  let billingFailed = false;
+  let quotaStarted = false;
+  let probeCount = 0;
+  const results = [];
+  const probe = options => fetchZaiLimits(options, {
+    now: clock.now, env: {}, accountSlotDiscovered: true, readFileSync: () => '{}',
+    accountSlotDiscovery: {
+      kind: 'coding-quota', entitled: true,
+      credential: { token: 'test-coding-key' },
+      billing: { credential: { token: 'test-billing-token' } }
+    },
+    fetch: async url => {
+      if (url.includes('/billing/balance')) return billingFailed ? new Response(null, { status: 503 }) : Response.json({
+        data: { balances: [
+          { show_name: 'Mixed model', plan_id: 'promo', period: 'one_time',
+            total_units: 100, remaining_units: 52, expires_at: expiry / 1000 },
+          ...(scenario.daily ? [{ show_name: 'Mixed model', plan_id: 'daily', period: 'daily',
+            total_units: 10, remaining_units: 4, expires_at: expiry / 1000 + 3600 }] : [])
+        ] }
+      });
+      if (url.includes('/quota/limit')) {
+        if (billingFailed) {
+          quotaStarted = true;
+          await quotaGate.promise;
+        }
+        return Response.json({ data: { limits: [{
+          type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: billingFailed ? 35 : 25,
+          nextResetTime: (expiry + (billingFailed ? 3_600_000 : scenario.coincident ? 0 : 120_000)) / 1000
+        }] } });
+      }
+      return Response.json({ data: {} });
+    }
+  });
+  const initial = await probe({});
+  const runtime = createLimitsRuntime({ limitProviders: ['zai'], previousLimits: { providers: [initial] } }, runtimeDeps({
+    ...clock, autoRetry: false, providerPhysicalBoundMs: () => 5000,
+    probeProvider: async (_provider, options) => {
+      probeCount += 1;
+      const result = await probe(options);
+      results.push(result);
+      return [result];
+    }
+  }));
+  const reading = () => runtime.getSnapshot().providers[0];
+  const grants = () => reading().windows.filter(window => window.limitId);
+  const expectedGrants = scenario.daily ? [['Mixed model', 'daily', 10, 4]] : [];
+  try {
+    assert.equal(grants()[0].remaining, scenario.daily ? 56 : 52);
+    clock.advance(800);
+    billingFailed = true;
+    runtime.start();
+    await waitFor(() => quotaStarted, 'the in-flight quota request');
+    clock.advance(200);
+    // Expiry publication is independent of the network request's completion.
+    assert.deepEqual(grants().map(window => [window.label, window.kind, window.limit, window.remaining]), expectedGrants);
+    assert.equal(probeCount, 1);
+    if (scenario.coincident) assert.equal(runtime.getDiagnostics().providers[0].pending, 0);
+
+    clock.advance(100);
+    quotaGate.resolve();
+    await waitFor(() => {
+      const lane = runtime.getDiagnostics().providers[0];
+      return !lane.active && !lane.pending && results.length >= (scenario.coincident ? 1 : 2);
+    }, 'the completed quota request');
+    assert.equal(results[0].status, 'ok');
+    assert.ok(results[0].retainCachedWindowLimitIds?.length);
+    assert.deepEqual(grants().map(window => [window.label, window.kind, window.limit, window.remaining]), expectedGrants);
+    assert.equal(reading().windows.find(window => window.label === '5-hour').usedPercent, 35);
+    assert.equal(reading().status, scenario.daily ? 'unavailable' : 'ok');
+    assert.equal(reading().updatedAt, scenario.daily ? initial.updatedAt : results.at(-1).updatedAt);
+    assert.equal(probeCount, scenario.coincident ? 1 : 2);
+  } finally {
+    quotaGate.resolve();
+    runtime.stop();
+  }
+});
+
+for (const scenario of [
   { label: 'GLM', name: 'unrelated label' },
   { label: 'MCP', name: 'same-name MCP removed' },
   { label: 'MCP', mcpAfter: true, name: 'same-name MCP refreshed' },

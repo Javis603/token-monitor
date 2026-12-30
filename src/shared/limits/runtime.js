@@ -663,8 +663,12 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       // A scoped dispatch can remap a returned identity. Never retain a grant
       // from a differently keyed cached account, even if its plan id matches.
       const sameAccountRetainedLimitIds = existing.lastGood?.accountKey === row.accountKey ? retainedWindowLimitIds : null;
-      const retainedWindows = existing.lastGood && (invalidatedWindowLabels || sameAccountRetainedLimitIds)
-        ? existing.lastGood.windows.filter((window) => sameAccountRetainedLimitIds
+      // The selected grant ids describe the request's earlier snapshot. A
+      // grant can expire before commit, leaving no stale quota to retain.
+      const cachedReading = existing.lastGood && sameAccountRetainedLimitIds
+        ? projectLimitProviderAt(existing.lastGood, Date.parse(at)) : existing.lastGood;
+      const retainedWindows = cachedReading && (invalidatedWindowLabels || sameAccountRetainedLimitIds)
+        ? cachedReading.windows.filter((window) => sameAccountRetainedLimitIds
           // A grant id can cover multiple model labels. Only compare labels
           // within that id, never against an unrelated, unkeyed quota window.
           ? sameAccountRetainedLimitIds.has(window.limitId)
