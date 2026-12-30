@@ -546,6 +546,9 @@
       pane.replaceChildren(header,body);
     } else {
       const oldName = pane.querySelector('.sm-heading');
+      const oldIcon = oldName?.querySelector('.device-kind-icon');
+      const nextIcon = name.querySelector('.device-kind-icon');
+      if (oldIcon && nextIcon && oldIcon.className !== nextIcon.className) oldIcon.className = nextIcon.className;
       if (oldName?.textContent!==name.textContent) {
         const openSessions = oldName?.querySelector('.sm-session-list:popover-open');
         const nextSessions = name.querySelector('.sm-session-list');

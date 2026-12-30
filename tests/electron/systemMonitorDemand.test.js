@@ -558,6 +558,13 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
   assert.equal(drillHeading.querySelector('.device-kind-icon').className, 'device-kind-icon device-kind-server');
   assert.equal(drillHeading.querySelector('b').textContent, 't3os');
 
+  // Updating deviceKind in place updates the mounted drill-down icon even when text is unchanged.
+  machines[1] = { ...machines[1], deviceKind: 'cloud' };
+  monitor.dashboard(true, 'all', machines);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-heading .device-kind-icon').className, 'device-kind-icon device-kind-cloud');
+
   // Selecting the device directly in the header selector hides the duplicate heading and back button.
   monitor.dashboard(true, 't3os', machines);
   await settle();
