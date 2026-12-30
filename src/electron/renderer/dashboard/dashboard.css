@@ -209,10 +209,6 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
   cursor: pointer;
 }
 
-.dash-device-menu-item.is-all {
-  grid-template-columns: minmax(0, 1fr) auto auto;
-}
-
 .dash-device-menu-item:hover {
   background: rgba(var(--overlay-rgb), 0.07);
 }

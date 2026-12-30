@@ -61,29 +61,74 @@ function devicesForRequest(devices, searchParams) {
   }));
 }
 
+function isPlainRecord(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return (proto === Object.prototype || proto === null) && typeof value.toJSON !== 'function';
+}
+
 // Only lease clocks move out of content identity. State, presence, session keys,
 // counters and transcript timestamps still require a complete snapshot.
-function periodsWithoutActivityClocks(periods) {
+function stripPeriodsActivityClocks(periods, bound) {
   if (!periods) return periods;
-  return Object.fromEntries(Object.entries(periods).map(([name, period]) => [name, {
-    ...period,
-    ...(period?.sessions ? { sessions: Object.fromEntries(Object.entries(period.sessions).map(([key, session]) => [key,
-      session.liveActivity ? { ...session, liveActivity: {
-        ...session.liveActivity, observedAt: Boolean(session.liveActivity.observedAt)
-      } } : session
-    ])) } : {})
-  }]));
+  if (bound && !isPlainRecord(periods)) bound.exact = false;
+  let result = periods;
+  for (const name of Object.keys(periods)) {
+    const period = periods[name];
+    if (!period || typeof period !== 'object') {
+      if (bound) bound.exact = false;
+      if (result === periods) result = { ...periods };
+      result[name] = { ...period };
+      continue;
+    }
+    if (bound && !isPlainRecord(period)) bound.exact = false;
+    if (!period.sessions) continue;
+    if (bound && !isPlainRecord(period.sessions)) bound.exact = false;
+    let sessions = period.sessions;
+    for (const key of Object.keys(period.sessions)) {
+      const session = period.sessions[key];
+      if (!session?.liveActivity) continue;
+      if (bound) {
+        if (!isPlainRecord(session) || !isPlainRecord(session.liveActivity)) bound.exact = false;
+        bound.slack += 19;
+      }
+      if (sessions === period.sessions) sessions = { ...period.sessions };
+      sessions[key] = {
+        ...session,
+        liveActivity: {
+          ...session.liveActivity,
+          observedAt: Boolean(session.liveActivity.observedAt)
+        }
+      };
+    }
+    if (sessions === period.sessions) continue;
+    if (result === periods) result = { ...periods };
+    result[name] = { ...period, sessions };
+  }
+  return result;
 }
 
 // These are observation times, never device heartbeats. Include aggregate and
 // device maps independently: aggregation can select different session evidence.
 function activityClocks(periods) {
-  const entries = Object.entries(periods || {}).flatMap(([name, period]) => {
-    const clocks = Object.entries(period?.sessions || {}).flatMap(([key, session]) =>
-      session.liveActivity?.observedAt ? [[key, session.liveActivity.observedAt]] : []);
-    return clocks.length ? [[name, Object.fromEntries(clocks)]] : [];
-  });
-  return entries.length ? { sessionActivityObservedAt: Object.fromEntries(entries) } : {};
+  if (!periods) return {};
+  let observed = null;
+  for (const name of Object.keys(periods)) {
+    const sessions = periods[name]?.sessions;
+    if (!sessions) continue;
+    let clocks = null;
+    for (const key of Object.keys(sessions)) {
+      const observedAt = sessions[key]?.liveActivity?.observedAt;
+      if (!observedAt) continue;
+      if (!clocks) clocks = [];
+      clocks.push([key, observedAt]);
+    }
+    if (clocks) {
+      if (!observed) observed = [];
+      observed.push([name, Object.fromEntries(clocks)]);
+    }
+  }
+  return observed ? { sessionActivityObservedAt: Object.fromEntries(observed) } : {};
 }
 
 function applyActivityClocks(periods, clocks) {
@@ -111,14 +156,18 @@ function applyActivityClocks(periods, clocks) {
 // `clientHealth.observedAt` is stamped by every collector scan, so its value
 // travels in freshness events instead; only its presence stays in the key,
 // because a freshness event can refresh the stamp but cannot remove it.
-function hubStatsContentKey(stats) {
+function hubStatsContentKeyWithBound(stats) {
+  const bound = { exact: isPlainRecord(stats), slack: 26 };
   const { updatedAt: _updatedAt, limits, devices, ...rest } = stats || {};
+  if (limits !== undefined && limits !== null && !isPlainRecord(limits)) bound.exact = false;
+  if (devices !== undefined && devices !== null && (!Array.isArray(devices) || typeof devices.toJSON === 'function')) bound.exact = false;
   const { updatedAt: _limitsUpdatedAt, ...stableLimits } = limits || {};
-  return JSON.stringify({
+  const key = JSON.stringify({
     ...rest,
-    ...(stats?.periods ? { periods: periodsWithoutActivityClocks(stats.periods) } : {}),
+    ...(stats?.periods ? { periods: stripPeriodsActivityClocks(stats.periods, bound) } : {}),
     limits: stableLimits,
     devices: (devices || []).map((device) => {
+      if (bound.exact && !isPlainRecord(device)) bound.exact = false;
       const {
         updatedAt: _deviceUpdatedAt,
         receivedAt: _receivedAt,
@@ -126,13 +175,20 @@ function hubStatsContentKey(stats) {
         ...stableDevice
       } = device || {};
       if (stableDevice.clientHealth) {
+        if (bound.exact && !isPlainRecord(stableDevice.clientHealth)) bound.exact = false;
+        bound.slack += 19;
         const { observedAt, ...stableHealth } = stableDevice.clientHealth;
         stableDevice.clientHealth = { ...stableHealth, observedAt: Boolean(observedAt) };
       }
-      if (stableDevice.periods) stableDevice.periods = periodsWithoutActivityClocks(stableDevice.periods);
+      if (stableDevice.periods) stableDevice.periods = stripPeriodsActivityClocks(stableDevice.periods, bound);
       return stableDevice;
     })
   });
+  return { key, minStatsLength: bound.exact ? Math.max(0, key.length - bound.slack) : 0 };
+}
+
+function hubStatsContentKey(stats) {
+  return hubStatsContentKeyWithBound(stats).key;
 }
 
 function freshnessEvent(stats, reason = 'ingest', at = new Date().toISOString()) {
@@ -203,6 +259,26 @@ function sseClientKinds(clients) {
   return { hasFreshnessClients, hasLegacyClients, ...(hasDeltaClients ? { hasDeltaClients } : {}) };
 }
 
+function defineLazyStatsFrame(frames, build) {
+  let cached;
+  let hasCached = false;
+  Object.defineProperty(frames, 'stats', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      if (!hasCached) {
+        cached = build();
+        hasCached = true;
+      }
+      return cached;
+    },
+    set(value) {
+      cached = value;
+      hasCached = true;
+    }
+  });
+}
+
 // One stringify per distinct frame. The content-key still chooses freshness vs
 // a full stats event; subscriber count must not multiply that work.
 function prepareSseFanout({
@@ -217,7 +293,7 @@ function prepareSseFanout({
   previousStats = null,
   revision = 0
 } = {}) {
-  const nextContentKey = hubStatsContentKey(stats);
+  const { key: nextContentKey, minStatsLength } = hubStatsContentKeyWithBound(stats);
   const unchanged = Boolean(lastContentKey) && nextContentKey === lastContentKey;
   const useFreshness = allowFreshness && unchanged;
   const frames = {
@@ -226,8 +302,16 @@ function prepareSseFanout({
     stats: '',
     freshness: ''
   };
-  if (!useFreshness || hasLegacyClients || hasDeltaClients) {
-    frames.stats = encodeSseEvent('stats', { type: 'stats', reason, stats, at, ...(hasDeltaClients ? { revision } : {}) });
+  const needsStats = !useFreshness || hasLegacyClients || hasDeltaClients;
+  const canDeferStats = needsStats && !hasLegacyClients && hasDeltaClients
+    && Boolean(previousStats) && allowFreshness && (useFreshness || !hasFreshnessClients);
+  const buildStatsFrame = () => encodeSseEvent('stats', {
+    type: 'stats', reason, stats, at, ...(hasDeltaClients ? { revision } : {})
+  });
+  if (canDeferStats) {
+    defineLazyStatsFrame(frames, buildStatsFrame);
+  } else if (needsStats) {
+    frames.stats = buildStatsFrame();
   }
   if (useFreshness && hasFreshnessClients) {
     frames.freshness = encodeSseEvent('freshness', freshnessEvent(stats, reason, at));
@@ -244,11 +328,15 @@ function prepareSseFanout({
       });
       // UTF-8 uses 1–3 bytes per UTF-16 code unit. Encode only if the bounds overlap.
       let smaller;
-      if (delta.length * 3 < frames.stats.length) smaller = true;
-      else if (delta.length >= frames.stats.length * 3) smaller = false;
+      if (canDeferStats && delta.length * 3 < minStatsLength) smaller = true;
       else {
-        const encoder = new TextEncoder();
-        smaller = encoder.encode(delta).byteLength < encoder.encode(frames.stats).byteLength;
+        const statsFrame = frames.stats;
+        if (delta.length * 3 < statsFrame.length) smaller = true;
+        else if (delta.length >= statsFrame.length * 3) smaller = false;
+        else {
+          const encoder = new TextEncoder();
+          smaller = encoder.encode(delta).byteLength < encoder.encode(statsFrame).byteLength;
+        }
       }
       if (smaller) frames.delta = delta;
     }

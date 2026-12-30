@@ -435,6 +435,7 @@ const {
   restoreFloatingBubbleWindow
 } = require('./floatingBubble.mts');
 const { applyWindowsChrome } = require('./windowsChrome');
+const { applyLinuxSkipTaskbar, supportsLinuxSkipTaskbar } = require('./linuxTaskbar');
 const { installWindowsNonActivatingInput } = require('./windowsNonActivatingInput');
 const { canUseEdgeDock, createEdgeDockController, edgeDockSupported } = require('./edgeDock/controller');
 const { createDockSessionExpiry } = require('./edgeDock/sessionExpiry.mts');
@@ -5655,7 +5656,9 @@ function applySavedWindowSettings(change) {
     // Tray transitions set the entry before showing or hiding the window.
     // A collapsed bubble always keeps its own hidden entry.
     if (change.taskbarEntry && !change.trayModeChanged && !floatingBubbleState.collapsed) {
-      mainWindow.setSkipTaskbar?.(skipTaskbarForSettings(settings));
+      const skip = skipTaskbarForSettings(settings);
+      mainWindow.setSkipTaskbar?.(skip);
+      if (typeof applyLinuxSkipTaskbar === 'function') applyLinuxSkipTaskbar(mainWindow, skip);
     }
     if (change.taskbarKeeper) syncTaskbarZOrder();
   }
@@ -5895,6 +5898,7 @@ function enterTrayMode() {
   applyMacActivationPolicy();
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (typeof mainWindow.setSkipTaskbar === 'function') mainWindow.setSkipTaskbar(true);
+    if (typeof applyLinuxSkipTaskbar === 'function') applyLinuxSkipTaskbar(mainWindow, true);
     // settings.trayMode is already true here, so this unmaximize is ignored by
     // the native handler and settings.windowMaximized keeps describing the
     // window exitTrayMode() will hand back.
@@ -5919,7 +5923,9 @@ function exitTrayMode() {
     // Not an unconditional false: leaving tray-only mode with hideAppIcon still
     // on keeps the widget off the taskbar. applyWindowSettings() below would
     // correct it either way, but only after a visible flash of the entry.
-    if (typeof mainWindow.setSkipTaskbar === 'function') mainWindow.setSkipTaskbar(skipTaskbarForSettings(settings));
+    const skip = skipTaskbarForSettings(settings);
+    if (typeof mainWindow.setSkipTaskbar === 'function') mainWindow.setSkipTaskbar(skip);
+    if (typeof applyLinuxSkipTaskbar === 'function') applyLinuxSkipTaskbar(mainWindow, skip);
     setWindowMaximizable(mainWindow, true);
     applyMacSpaceBehavior(false);
     const restore = restoredBounds(settings?.windowBounds) || DEFAULT_WINDOW;
@@ -8545,6 +8551,7 @@ app.whenReady().then(() => {
     customScanClientIds: CUSTOM_SCAN_CLIENT_IDS,
     loginItemSupported: loginItemEnabledHere(),
     loginItemOpenAtLogin: currentLoginItemState(),
+    skipTaskbarSupported: process.platform === 'win32' || process.platform === 'darwin' || supportsLinuxSkipTaskbar(),
     systemDarkUi: currentSystemDarkTrayUi(),
     leaderboardAvailable: Boolean(leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL))
   }));

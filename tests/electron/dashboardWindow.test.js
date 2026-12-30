@@ -4037,10 +4037,10 @@ test('dashboard Trends and device selector recover to All Devices when selected 
 
   assert.equal(context.state.selectedDeviceId, 'all', 'disappeared selected device must reset to All Devices');
   assert.equal(context.state.drawer, null);
-  assert.match(deviceTrigger.innerHTML, /device-kind-icon.*>All Devices<.*dash-device-trigger-chevron/);
+  assert.match(deviceTrigger.innerHTML, /device-kind-icon device-kind-fleet.*>All Devices<.*dash-device-trigger-chevron/);
   assert.doesNotMatch(deviceTrigger.innerHTML, /2\/2/);
   assert.match(deviceMenu.innerHTML, /2\/2 online/);
-  assert.match(deviceMenu.innerHTML, /is-selected" data-device="all" data-key="all" role="menuitemradio" aria-checked="true"/);
+  assert.match(deviceMenu.innerHTML, /is-selected" data-device="all" data-key="all" role="menuitemradio" aria-checked="true"><span class="device-kind-icon device-kind-fleet"/);
   assert.match(chartEl.innerHTML, /<svg/, 'Trends chart must not go blank when selected device leaves fleet');
   assert.ok(context.state.chartModel && context.state.chartModel.bars.length > 0);
   assert.match(dailyLedgerEl.innerHTML, /900/, 'daily ledger renders aggregate usage');
