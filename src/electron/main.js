@@ -658,6 +658,25 @@ function defaultLimitProviders() {
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
 let antigravityAccountsOwner;
+let switchingAntigravity = false;
+async function switchAntigravitySystemAccount(event, id) {
+  if (event.sender !== mainWindow?.webContents || switchingAntigravity) return { ok: false };
+  const target = antigravityAccountsForRenderer().find(account => account.id === id && account.enabled && account.source !== 'remote');
+  if (!target) return { ok: false };
+  switchingAntigravity = true;
+  try {
+    const { switchAntigravityAccount } = require('../shared/providers/antigravity/cliQuota');
+    const result = await switchAntigravityAccount(target.accountEmail.toLowerCase());
+    if (result.email) {
+      persistAntigravityLocalAccount(result.email);
+      void queueLimitInvalidation({ provider: 'antigravity' });
+    }
+    return { ok: result.ok, reason: result.reason };
+  } finally {
+    switchingAntigravity = false;
+  }
+}
+
 function antigravityAccountService() {
   return antigravityAccountsOwner ||= createAntigravityAccountService({
     slotPersistence: ordinarySlotPersistence('antigravity'),
@@ -8634,6 +8653,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
+  ipcMain.handle('antigravity:switchSystemAccount', switchAntigravitySystemAccount);
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
   ipcMain.handle('workbuddy:cancelLogin', () => workbuddyManagedAccountService?.cancelLogin() || false);

@@ -131,6 +131,7 @@
       button.setAttribute('aria-label', failed || translate('limits.codex.switchAccountTitle', {
         account: accountLabel || translate('settings.codex.unnamedAccount')
       }));
+      if (failed) button.title = failed;
       button.textContent = switching
         ? translate('limits.codex.switching')
         : failed

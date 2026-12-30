@@ -199,6 +199,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   openUserData: () => ipcRenderer.invoke('app:openUserData'),
   replayOnboarding: () => ipcRenderer.invoke('onboarding:replay'),
   antigravity: {
+    switchSystemAccount: id => ipcRenderer.invoke('antigravity:switchSystemAccount', id),
     accounts: () => ipcRenderer.invoke('antigravity:accounts'),
     addAccount: () => ipcRenderer.invoke('antigravity:addAccount'),
     cancelLogin: () => ipcRenderer.invoke('antigravity:cancelLogin'),

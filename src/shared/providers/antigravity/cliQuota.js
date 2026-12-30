@@ -115,4 +115,26 @@ async function readLoginEmail(command, cliDeps) {
   return match && match[1].length <= 254 ? match[1].toLowerCase() : null;
 }
 
-module.exports = { findAgy, readAntigravityCliQuota, readAntigravityCliEmail };
+// Only the CLI owns sign-in. A successful exit alone does not identify the chosen account.
+/** @param {string} target @param {CliDeps} [deps] */
+async function switchAntigravityAccount(target, deps = {}) {
+  const env = deps.env || process.env;
+  const command = findAgy(env);
+  if (!command) return { ok: false, reason: 'unavailable' };
+  const cli = { ...deps, env };
+  try {
+    const help = await runAgy(command, ['help', 'login'], 3000, cli);
+    if (!/^\s*--status\b/m.test(help)) return { ok: false, reason: 'unavailable' };
+    const current = await readLoginEmail(command, cli).catch(() => null);
+    if (current === target) return { ok: true, email: current };
+    await runAgy(command, ['login'], 180000, cli);
+    const email = await readLoginEmail(command, cli);
+    if (!email) return { ok: false, reason: 'failed' };
+    return email === target ? { ok: true, email } : { ok: false, reason: 'mismatch', email };
+  } catch {
+    // Never forward CLI output, which can include an authorization URL.
+    return { ok: false, reason: 'failed' };
+  }
+}
+
+module.exports = { switchAntigravityAccount, findAgy, readAntigravityCliQuota, readAntigravityCliEmail };

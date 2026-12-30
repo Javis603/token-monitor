@@ -120,7 +120,7 @@
       mimoAccountGroups,
       mimoProductLabel,
       accountIdentity,
-      accountControl,
+      accountControl: defaultAccountControl,
       codexAccounts,
       hasMark,
       formatAgo,
@@ -151,6 +151,8 @@
     const document = deps.document || globalThis.document;
     const windowOwners = ownerRegistry.createOwners({
       accountIdentity,
+      verifiedAntigravityId: deps.verifiedAntigravityId,
+      antigravityControl: deps.antigravityControl,
       codexAccounts,
       compactTokenThreshold,
       creditsAmount,
@@ -1100,6 +1102,7 @@
     // sync mode that row can be a remote device's record for a different account,
     // which would move the ✓ onto the wrong one.
     const controlOptions = windowOwners[id]?.accountControlOptions?.(provider, options) || { active: false, switchAccount: null };
+    const accountControl = controlOptions.control || defaultAccountControl;
     const control = accountControl.render({
       titleNode: title,
       ...controlOptions,

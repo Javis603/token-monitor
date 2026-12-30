@@ -78,5 +78,17 @@
     options: grouped ? { showIcon: false } : {}
   });
 
-  return { renderWindows, antigravityQuotaGroups, rowPolicy };
+  /** @param {any} provider @param {any} options */
+  function accountControlOptions(provider, options) {
+    if (!options.accountRow || !deps.antigravityControl || provider.source === 'remote') return null;
+    const accounts = deps.settings()?.antigravityManagedAccounts || [];
+    const target = accounts.find(/** @param {any} account */ account =>
+      account.enabled && account.source !== 'remote' &&
+      deps.accountIdentity.sameAccount({ ...account, provider: 'antigravity' }, provider));
+    if (!target) return null;
+    if (deps.verifiedAntigravityId?.() === target.id) return { control: deps.antigravityControl, active: true };
+    return { control: deps.antigravityControl, switchAccount: target };
+  }
+
+  return { accountControlOptions, renderWindows, antigravityQuotaGroups, rowPolicy };
 });

@@ -2820,6 +2820,8 @@ test('main limits cache reuses unchanged data and repaints when token units chan
     els: { limitsPanel: { children: [], replaceChildren(...nodes) { this.children = nodes; paints++; } } },
     currentLocale: () => 'zh-TW',
     limitDetailTooltipShouldHoldRender: () => false,
+    verifiedAntigravityId: null,
+    antigravityControl: { deferRender: () => false, stateSignature: () => [] },
     codexAccountControl: { deferRender: () => false, stateSignature: () => [] },
     enabledLimitProviderSet: () => new Set(['muse']),
     providersByLimitProviderId: records => new Map([['muse', records]]),

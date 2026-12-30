@@ -854,6 +854,32 @@ function t(key, params) {
   return i18n.translate(currentLocale(), key, params, state.appInfo?.platform);
 }
 
+// Reuse the hover interaction but keep login state and IPC separate from Codex.
+let verifiedAntigravityId = null;
+let antigravityConfirmationTimer;
+const antigravityControl = codexAccountControlApi.createCodexAccountControl({
+  document,
+  requestAnimationFrame,
+  translate: (key, params) => t(key === 'limits.codex.switchAccountTitle'
+    ? 'limits.antigravity.switchTitle' : key, params),
+  switchAccount: async id => {
+    const result = await window.tokenMonitor.antigravity.switchSystemAccount(id);
+    verifiedAntigravityId = result.ok ? id : null;
+    clearTimeout(antigravityConfirmationTimer);
+    if (result.ok) {
+      // Only show a brief confirmation. Another client can change the login independently.
+      antigravityConfirmationTimer = setTimeout(() => {
+        verifiedAntigravityId = null;
+        renderLimits();
+      }, 12000);
+      return result;
+    }
+    const key = result.reason === 'mismatch' ? 'mismatch' : result.reason === 'unavailable' ? 'unavailable' : 'failed';
+    return { ok: false, error: t('limits.antigravity.' + key) };
+  },
+  requestRender: () => renderLimits()
+});
+
 const codexAccountControl = codexAccountControlApi.createCodexAccountControl({
   document,
   requestAnimationFrame,
@@ -4887,6 +4913,8 @@ const limitWindowsView = window.TokenMonitorLimitWindowsView.createLimitWindowsV
   mimoProductLabel,
   accountIdentity: accountIdentityApi,
   accountControl: codexAccountControl,
+  verifiedAntigravityId: () => verifiedAntigravityId,
+  antigravityControl: window.tokenMonitor?.antigravity?.switchSystemAccount ? antigravityControl : null,
   codexAccounts: {
     matchesActive: (provider) => codexActiveAccountMatchesProvider(provider),
     switchTarget: (provider) => codexSwitchAccountForProvider(provider),
@@ -5235,6 +5263,7 @@ function animateLimitResets(snapshot) {
 
 function renderLimits() {
   if (!els.limitsPanel) return;
+  if (antigravityControl.deferRender(els.limitsPanel)) return;
   if (codexAccountControl.deferRender(els.limitsPanel)) return;
   const limitsEnabled = state.settings?.limitsEnabled !== false;
   const enabled = enabledLimitProviderSet();
@@ -5276,6 +5305,8 @@ function renderLimits() {
       state.settings?.subscriptions || [],
       state.settings?.codexManagedAccounts || [],
       state.codexActiveAccount || null,
+      verifiedAntigravityId,
+      ...antigravityControl.stateSignature(),
       ...codexAccountControl.stateSignature(),
       state.codexResetForecastBusy,
       state.codexResetForecast || null

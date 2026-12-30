@@ -276,6 +276,8 @@ test('Limits starts with skeletons in both modes and replaces them as quota data
   const context = {
     state,
     els: { limitsPanel: panel },
+    verifiedAntigravityId: null,
+    antigravityControl: { deferRender: () => false, stateSignature: () => [] },
     codexAccountControl: { deferRender: () => false, stateSignature: () => [] },
     enabledLimitProviderSet: () => new Set(['codex']),
     syncPluginLimitsDemand() {},
