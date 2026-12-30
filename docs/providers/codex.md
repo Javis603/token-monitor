@@ -16,6 +16,10 @@ Codex combines a tokscale-backed usage client, local rollout enrichment, supplem
 - Sessions: [waiting](#waiting-and-pre-token-rows), [titles](#titles-and-relationship-evidence), [context](#rollouts-and-occupancy), [model and effort](#model-and-effort)
 - Quota: [sources](#limits-sources), [login](#login-and-account-switching), [reset forecast](#reset-forecast)
 
+## Compressed rollout size
+
+Token Monitor defaults the scanner's decoded size limit to 2 GiB per compressed Codex rollout. Files beyond the limit are skipped in full and can leave historical totals incomplete. Set `TOKSCALE_CODEX_MAX_DECODED_BYTES` in the collector environment to choose a different byte limit. Larger limits can increase scan time. The scanner's separate per-record limit still applies.
+
 ## OpenCodex model attribution
 
 Tokscale can resolve an OpenCodex Responses combo selector to the physical model using `~/.opencodex/usage.jsonl`, or `OPENCODEX_HOME/usage.jsonl` when configured. It requires matching successful attempt, token and timing evidence; ambiguous rows retain the selector. This relabels existing Codex usage without adding token rows. The ledger is consulted during normal Codex scans; ledger-only changes have no dedicated watcher and wait for the next scan, with older periods reconciled by a full scan.
