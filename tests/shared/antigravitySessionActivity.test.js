@@ -15,8 +15,12 @@ const now = Date.parse('2026-12-30T12:00:00Z');
 const iso = clock => new Date(clock).toISOString();
 const uuid = digit => '00000000-0000-4000-8000-000000000000'.replace(/0$/, digit);
 const keyOf = id => `antigravity:${id}`;
-// lsof prints resolved POSIX paths, whatever system runs this test.
-const lockOf = id => `n/home/me/.gemini/antigravity-cli/presence/${id}.lock`;
+// lsof prints the inode, then the resolved POSIX path with non-ASCII letters escaped.
+function lockOf(presence, id) {
+  const file = path.join(presence, `${id}.lock`);
+  fs.closeSync(fs.openSync(file, 'a'));
+  return `i${fs.statSync(file).ino}\nn/home/zo\\xc3\\xab/.gemini/antigravity-cli/presence/${id}.lock`;
+}
 
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-activity-'));
@@ -30,11 +34,12 @@ function fixture(t) {
     status TEXT, not_fully_idle INTEGER, has_waiting_steps INTEGER)`);
   const insert = db.prepare("INSERT OR REPLACE INTO conversation_summaries VALUES (?, '', '', '[]', ?, ?, ?)");
   const put = (id, status, busy = 0, waiting = 0) => insert.run(id, status && `CASCADE_RUN_STATUS_${status}`, busy, waiting);
-  const f = { home, presence, put, open: [], probes: 0, t3: new Map() };
-  // The shape of `lsof -Fn`: a process line, then a descriptor and a name line per open file.
+  const f = { home, presence, put, open: [], openElsewhere: '', probes: 0, t3: new Map() };
+  // The shape of `lsof -Fin`: a process line, then a descriptor, an inode (sockets
+  // have none) and a name line per open file.
   const readOpenFiles = async () => {
     f.probes += 1;
-    return ['p4321', 'fcwd', 'n/work', 'f9', 'n127.0.0.1:50000', ...f.open.flatMap(id => ['f13', lockOf(id)])].join('\n') + '\n';
+    return ['p4321', 'fcwd', 'i2', 'n/work', 'f9', 'n127.0.0.1:50000', ...f.open.flatMap(id => ['f13', lockOf(presence, id)]), f.openElsewhere].join('\n') + '\n';
   };
   f.refresh = (summary, clock = now, options = {}) => refreshSessionActivity(summary, sessionActivityProvidersFor(['antigravity']),
     { sessionMetadataDeps: { antigravityDeps: { readOpenFiles } } },
@@ -103,6 +108,20 @@ test('an open CLI conversation without a known state keeps its ordinary state', 
   assert.equal(f.probes, 1);
 });
 
+test('a conversation open in another CLI home is not live here', async t => {
+  const f = fixture(t);
+  const [copied, foreign, own] = ['1', '2', '3'].map(uuid);
+  f.put(copied, 'RUNNING', 1);
+  f.put(own, 'IDLE');
+  fs.writeFileSync(path.join(f.presence, `${copied}.lock`), '');
+  const elsewhere = path.join(f.home, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  f.openElsewhere = [copied, foreign].flatMap(id => ['f13', lockOf(elsewhere, id)]).join('\n');
+  f.open = [own];
+  const active = await f.refresh(summaryOf([copied, foreign, own]));
+  assert.deepEqual([copied, foreign, own].map(id => readingOf(active, id)?.state), [undefined, undefined, 'idle']);
+});
+
 test('a CLI turn shows as a local row until its first usage arrives', async t => {
   const f = fixture(t);
   const [running, asking, idle] = ['1', '2', '3'].map(uuid);
@@ -161,9 +180,9 @@ test('the open-file probe is bounded and its failure leaves no reading', async t
   const file = require.resolve('../../src/shared/providers/antigravity/sessionActivity');
   const saved = require.cache[file];
   t.after(() => { delete require.cache[file]; if (saved) require.cache[file] = saved; });
-  let answer = [null, `p4321\nf13\n${lockOf(id)}\n`];
+  let answer = [null, `p4321\nf13\n${lockOf(f.presence, id)}\n`];
   t.mock.method(childProcess, 'execFile', (command, args, options, done) => {
-    assert.deepEqual([command, ...args], ['lsof', '-b', '-nP', '-w', '-c', 'agy', '-Fn']);
+    assert.deepEqual([command, ...args], ['lsof', '-b', '-nP', '-w', '-c', 'agy', '-Fin']);
     assert.equal(options.timeout, 2000);
     done(...answer);
   });

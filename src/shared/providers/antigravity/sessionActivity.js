@@ -27,7 +27,7 @@ let lastLook = null;
 function readCliOpenFiles() {
   return new Promise((resolve) => {
     // -b avoids kernel calls that can block on an unreachable mount.
-    execFile('lsof', ['-b', '-nP', '-w', '-c', 'agy', '-Fn'], {
+    execFile('lsof', ['-b', '-nP', '-w', '-c', 'agy', '-Fin'], {
       timeout: 2000, windowsHide: true, env: { ...process.env, LC_ALL: 'C' }
     }, (_error, stdout) => resolve(String(stdout || '')));
   });
@@ -62,7 +62,12 @@ async function readCliActivity(options) {
     lastLook = { stamp, at: now, openFiles: (options.readOpenFiles || readCliOpenFiles)() };
   }
   const openFiles = await lastLook.openFiles;
-  const ids = new Set(Array.from(openFiles.matchAll(/\/presence\/([\w-]+)\.lock$/gm), ([, id]) => id));
+  // A copy of the CLI data has the same conversation ids, so count only the lock
+  // files of this folder. Compare inodes: lsof escapes non-ASCII letters in paths.
+  const ids = new Set();
+  for (const [, inode, id] of openFiles.matchAll(/^i(\d+)\nn.*\/presence\/([\w-]+)\.lock$/gm)) {
+    if (fs.statSync(path.join(root, 'presence', `${id}.lock`), { throwIfNoEntry: false })?.ino === Number(inode)) ids.add(id);
+  }
   if (!ids.size) return readings;
   const catalog = readSummaries(catalogPath, resolveSqlite(options), ids);
   const observedAt = new Date(now).toISOString();
