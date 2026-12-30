@@ -315,7 +315,7 @@ test('Limits starts with skeletons in both modes and replaces them as quota data
 
 test('a view opened from a waiting Home keeps its way back', () => {
   const { calls, els } = renderHeldRange({ breakdown: 'model', messageKey: '', stats: null, homeReturnVisible: true });
-  assert.equal(els.viewBackRow.classList.contains('hidden'), false);
+  assert.equal(els.backHomeButton.classList.contains('hidden'), false);
   assert.deepEqual(calls.map(([name]) => name), ['loadingRows']);
 });
 

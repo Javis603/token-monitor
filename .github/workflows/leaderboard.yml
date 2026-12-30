@@ -1,15 +1,19 @@
 name: Deploy leaderboard
 
 # After a merge that changes the service, or by hand from main. Setup is in
-# leaderboard/README.md. The two shared files are part of the service.
+# leaderboard/README.md. The shared files are part of the service.
 on:
   push:
     branches: ['main']
     paths:
       - 'leaderboard/**'
       - '!leaderboard/README.md'
+      - 'site/assets/icon-192.png'
+      - 'assets/icons/*.svg'
+      - 'src/shared/vendorPresentation.js'
       - 'src/shared/clientCatalog.js'
       - 'src/shared/leaderboardModel.js'
+      - 'src/shared/githubProfileUrl.js'
       - '.github/workflows/leaderboard.yml'
   workflow_dispatch:
 
@@ -43,7 +47,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Test
         run: node --test "../tests/leaderboard/*.test.js"
-      # New columns first: the running version ignores what it does not know.
+      # Apply the schema the incoming Worker requires before deploying it.
       - name: Migrate and deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -51,7 +55,19 @@ jobs:
         run: |
           npx wrangler d1 migrations apply LEADERBOARD --remote
           npx wrangler deploy
-      - name: Check that it answers
+      - name: Check model names and wait for the scheduled ranking publication
         env:
           SERVICE_URL: ${{ vars.TOKEN_MONITOR_LEADERBOARD_URL }}
-        run: curl --fail --silent --show-error --retry 5 --retry-all-errors --output /dev/null "$SERVICE_URL/v1/model-names"
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --output /dev/null "$SERVICE_URL/v1/model-names"
+          expected=$(node --input-type=module -e "import { BOARD_FORMAT } from './src/boards.js'; console.log(BOARD_FORMAT)")
+          for attempt in {1..12}; do
+            if actual=$(curl --fail --silent --show-error --max-time 10 --output /dev/null \
+              --write-out '%header{x-board-format}' "$SERVICE_URL/v1/board?refresh=1&deploy=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt") &&
+              [[ "$actual" == "$expected" ]]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for ranking format $expected" >&2
+          exit 1

@@ -69,6 +69,10 @@ jobs:
           node-version: ${{ matrix.node-version == '24' && env.NODE_24_VERSION || matrix.node-version }}
           cache: npm
       - run: npm ci
+      - name: Check Dashboard chart layout in Electron
+        if: runner.os == 'macOS' && matrix.node-version == '24'
+        timeout-minutes: 2
+        run: node_modules/.bin/electron --noerrdialogs tests/electron/dashboardHeight.fixture.cjs
       - name: Check Windows dock input in Electron
         if: runner.os == 'Windows' && matrix.node-version == '24'
         timeout-minutes: 3

@@ -385,6 +385,25 @@ test('a macOS main window rebuilt after screen lock restores its transparent can
   assert.deepEqual(next.backgroundColors, ['#00000000', '#00000000'], 'a reload restores it again');
 });
 
+test('a Linux main window rebuilt after hibernation restores its transparent canvas before reveal', () => {
+  const run = fixture('linux');
+  const { context } = run;
+  run.addWindow('parked-history');
+  run.original.hide();
+  run.fire(HIBERNATE_MS);
+  assert.equal(context.mainWindow, null);
+  context.handleTrayToggle(null, { x: 35 }, false, false, true);
+  const next = context.mainWindow;
+  assert.equal(next.backgroundColors, undefined);
+  next.webContents.emit('did-finish-load');
+  assert.deepEqual(next.backgroundColors, ['#00000000']);
+  assert.equal(next.visible, false);
+  context.ipcMain.emit('window:appearanceReady', { sender: next.webContents });
+  assert.equal(next.visible, true);
+  next.webContents.emit('did-finish-load');
+  assert.deepEqual(next.backgroundColors, ['#00000000', '#00000000'], 'a reload restores it again');
+});
+
 test('reloading retained Windows contents replays the speed card after a host transfer', () => {
   const { context, original, addWindow, summons } = fixture('win32');
   context.settings.showLiveTokenRate = true;

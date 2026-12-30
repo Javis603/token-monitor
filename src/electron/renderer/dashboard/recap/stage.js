@@ -13,7 +13,7 @@
   );
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorRecapStage = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {any} engineApi @param {any} formationsApi */ function createRecapStageApi(engineApi, formationsApi) {
+})(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : null, /** @param {any} engineApi @param {any} formationsApi */ function createRecapStageApi(engineApi, formationsApi) {
   const { ease, lerp, clamp } = formationsApi;
   const CAMERA_SECONDS = 2.5;
   // A tunnel is left by racing ahead, then out through its side and round to face
@@ -116,12 +116,25 @@
     return { ...cam, eye: [cam.look[0] + Math.sin(y) * Math.cos(p) * r, cam.look[1] + Math.sin(p) * r, cam.look[2] + Math.cos(y) * Math.cos(p) * r] };
   }
 
+  /** @param {any} maker @param {any} field @param {any} shape @param {any} o */
+  function drawStill(maker, field, shape, o) {
+    maker.deal(field);
+    maker.aim(shape, undefined);
+    maker.render({
+      t: SETTLED, flowT: 0, swirl: 0, width: o.width, height: o.height, camera: shape.camera(0), pointer: [0, 0, 0], quiet: [0, 0, -9, -9], edge: [-1, -1],
+      light: o.light, ink: o.ink, gain: maker.kind === 'gpu' ? (o.light ? 1.45 : 1.15) : 1, glow: o.light ? 0.05 : 0.16, minPx: 1.3, lineFade: 1, mirrorFade: 1
+    });
+  }
+
   /**
    * `onFrame` places the words and returns the room they need; `onDrawn` runs
    * once the frame is out and may change the formation.
-   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void, busy?: () => boolean }} options
+   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void, busy?: () => boolean, edgePadding?: [number, number], targetFps?: number }} options
    */
-  function createStage({ canvas, reduceMotion, onFrame, onDrawn, busy = () => false }) {
+  function createStage({ canvas, reduceMotion, onFrame, onDrawn, busy = () => false, edgePadding = [HEADER, BAR], targetFps }) {
+    const slowFrame = typeof targetFps === 'number' && Number.isFinite(targetFps) && targetFps > 0
+      ? Math.max(0.027, 1.35 / targetFps)
+      : 0.027;
     /** @type {any} */
     let engine = null;
     // The GPU has dropped the picture and may yet give it back.
@@ -161,7 +174,9 @@
     const pointer = { x: 0, y: 0, on: 0, want: 0, sx: 0, sy: 0, at: [0, 0] };
     const spin = { yaw: 0, pitch: 0, vy: 0, vp: 0, held: false };
 
+    let warming = 0;
     function boot() {
+      clearTimeout(warming);
       engine = engineApi.createEngine(canvas);
       if (field) engine?.deal(field);
     }
@@ -194,7 +209,7 @@
         tint: rush?.tinted ? ease(rush.x / 0.85) : 0,
         width: Math.max(2, Math.round(width * dpr)), height: Math.max(2, Math.round(height * dpr)),
         camera: cameraNow(), pointer: [...pointer.at, pointer.on],
-        light: look.light, ink: look.ink, quiet, edge: [(HEADER * 2) / height, (BAR * 2) / height],
+        light: look.light, ink: look.ink, quiet, edge: [(edgePadding[0] * 2) / height, (edgePadding[1] * 2) / height],
         gain: (gpu ? (look.light ? 1.45 : 1.15) : 1) * (1 + flare * 0.9), glow: (look.light ? 0.05 : 0.16) * (1 + flare), minPx: 1.15 * Math.max(1, dpr * 0.8),
         // Several draws a frame, so only where frames have been easy so far.
         smear: speed > SMEAR_FROM && quality === 1 ? (1 - SMEAR_FROM / speed) * SHUTTER : 0, flowRate: formation.flow ? speed / formation.flow.speed : 0,
@@ -239,7 +254,7 @@
       if (speed <= SMEAR_FROM) costs.push(elapsed);
       if (costs.length >= 45 || (costs.length >= 6 && costs.reduce((sum, v) => sum + v, 0) > 1)) {
         const sorted = costs.sort((a, b) => a - b);
-        if (sorted[Math.floor(sorted.length * 0.6)] > 0.027 && !engine.thin?.() && quality > (engine.kind === 'gpu' ? 0.5 : 0.8)) quality *= 0.8;
+        if (sorted[Math.floor(sorted.length * 0.6)] > slowFrame && !engine.thin?.() && quality > (engine.kind === 'gpu' ? 0.5 : 0.8)) quality *= 0.8;
         costs = [];
       }
       const moving = busy() || calm > 0 || rush !== null || quiet.some((v, i) => Math.abs(v - quietTo[i]) > 0.004) || spin.held || Math.abs(spin.vy) + Math.abs(spin.vp) > 0.004
@@ -279,6 +294,16 @@
     }
 
     return {
+      // Let the tab paint and compile shaders while the worker builds the opening.
+      warm() {
+        if (engine || lost) return;
+        clearTimeout(warming);
+        warming = window.setTimeout(() => { if (active && !lost) boot(); }, 0);
+      },
+      /** @param {any} layout */
+      preload(layout) {
+        if (active && !rush) engine?.preload?.(layout);
+      },
       /** @param {any} next */
       setField(next) {
         if (!engine && !lost) boot();
@@ -388,12 +413,7 @@
         const sheet = document.createElement('canvas');
         const maker = engineApi.createEngine(sheet);
         if (!maker) return null;
-        maker.deal(field);
-        maker.aim(shape, undefined);
-        maker.render({
-          t: SETTLED, flowT: 0, swirl: 0, width: o.width, height: o.height, camera: shape.camera(0), pointer: [0, 0, 0], quiet: [0, 0, -9, -9], edge: [-1, -1],
-          light: o.light, ink: o.ink, gain: maker.kind === 'gpu' ? (o.light ? 1.45 : 1.15) : 1, glow: o.light ? 0.05 : 0.16, minPx: 1.3, lineFade: 1, mirrorFade: 1
-        });
+        drawStill(maker, field, shape, o);
         const copy = document.createElement('canvas');
         copy.width = o.width;
         copy.height = o.height;
@@ -406,5 +426,5 @@
     };
   }
 
-  return { createStage, drift, mixCamera, turn, facing, swing, turnOut, rushSpeed, RUSH_SPEED, SWING_SECONDS };
+  return { createStage, drawStill, drift, mixCamera, turn, facing, swing, turnOut, rushSpeed, RUSH_SPEED, SWING_SECONDS };
 });

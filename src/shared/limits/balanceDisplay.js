@@ -62,7 +62,16 @@
   // total) use it; otherwise visualize the balance against this month's
   // inferred starting funds: current / (current + observed month spend).
   // Display-only — this number is deliberately never written to the wire.
-  function creditsMeterPercent(provider, window, { inferBalance = true } = {}) {
+  function creditsMeterPercent(provider, window, { inferBalance = true, respectDisplay = false } = {}) {
+    // A desktop plugin can pick whether its balance has a meter. Consumers with
+    // their own display modes keep using the reported or inferred percentage.
+    if (respectDisplay && window?.creditsDisplay === 'balance') return null;
+    if (respectDisplay && window?.creditsDisplay === 'percent') {
+      const { limit, showMeter } = window;
+      if (showMeter === false || !Number.isFinite(limit) || limit <= 0) return null;
+      const amount = creditsAmount(provider, window);
+      return amount !== null && amount >= 0 && amount <= limit ? amount / limit * 100 : null;
+    }
     const used = finiteNumber(window?.usedPercent);
     if (used !== null) return clampPercent(100 - used);
     const remaining = finiteNumber(window?.remainingPercent);

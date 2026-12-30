@@ -2,7 +2,10 @@
    <a href="./README.md">EN</a> | <strong>简</strong> | <a href="./README.zh-TW.md">繁</a> | <a href="./README.ko.md">KO</a> | <a href="./README.ja.md">JA</a> | <a href="./README.pt-BR.md">PT</a>
 </p>
 <div align="center">
-    <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/app-dark.png">
+      <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    </picture>
     <h1>Token Monitor</h1>
 </div>
 
@@ -203,11 +206,13 @@ brew install --cask token-monitor
 - **网络代理**：在“设置 → 常规”设置代理，让 AI 工具额度、账号请求与桌面端 Hub 同步经代理发出
 - **Codex 重置预测**：可选开启的第三方重置预测，显示预计重置时间、重置类型（Regular 或 Banked）与上次重置时间
 - **保留已删除会话用量**：许多工具会定期清除旧会话（Claude Code 默认清 30 天前的 transcript），一删就再也算不到。开启后，Token Monitor 会在本地不设期限地归档已观测到的每日工具／模型用量，让热力图与趋势即使在来源文件被清掉后仍然完整（详见下方[〈会话数据保留期〉](#会话数据保留期)）
-- **使用趋势与仪表板**：独立三标签页仪表板（**总览**、**趋势**、**订阅**），提供实时神经流、交互式 3D 活跃天际线、2D 热力图、连续天数，以及跨所有设备、按工具／模型堆叠的历史（柱状图与 K 线）
+- **使用趋势与仪表板**：提供实时神经流、交互式 3D 活跃天际线、2D 热力图、连续天数，以及跨所有设备、按工具／模型堆叠的历史（柱状图与 K 线）
 - **用量范围**：可切换今日、**昨日**、本周、近 7 天、近 30 天、本月与总计
 - **可选的状态视图**：追踪官方提供方 status 页，支持手动或定时重新检查
 - **数据导出**：把使用数据导出成与工具无关的 CSV + JSON，可手动或自动写入文件夹，接电子表格、Obsidian、Grafana 或自写脚本；详见 [docs/export.md](docs/export.md)
 - **订阅管理**：在小部件专属**订阅视图**、首页模块与**仪表板 → 订阅**标签页追踪定期方案、充值与自定义服务——提供续费时间轴、账单日历、API 价值与回本倍数
+- **年度回顾**：通过动画回顾全年用量、常用工具与模型，可导出 PNG 分享卡
+- **[社区排行榜](https://javis-ai.com/token-monitor/leaderboard/)**：比较社区成员的 Token 用量与成本，查看各自的用量趋势、常用工具与模型
 
 ### 多设备与部署
 
@@ -226,6 +231,7 @@ brew install --cask token-monitor
 - **菜单栏排版自定义**：菜单栏与悬浮小窗的显示内容可以直接挑内置版式，也可以选“自定义…”自己排——加入 AI 工具图标、额度条、百分比、重置时间、成本、Token 速率或自定义文字等项目，拖动排序并实时预览，每个项目还能各自指定 AI 工具、账号、额度周期与字体
 - **悬浮小窗模式**：可将组件收成可拖动的紧凑小窗，支持点击或悬停预览展开，并可显示托盘同款内容
 - **原生 macOS 小部件**：在 macOS 14+ 上通过小号、中号和大号布局查看 Token 用量与成本、趋势、各 AI 工具的剩余额度与重置时间、活动热力图，以及按工具或模型分类的明细
+- **原生 Liquid Glass（macOS 26+）**：桌面小部件、侧边栏和刘海面板均可启用 Apple 原生 Liquid Glass 效果。
 - **分组视图**：可按额度、订阅、会话、工具、项目、模型、设备、趋势或状态分组查看
 - **外观控制**：界面主题（含浅色模式）与自定义颜色、各工具厂商色、macOS 与 Windows 原生玻璃样式、背景图片、文字大小与字体
 - **工具列表自定义**：可隐藏、置顶和拖曳排序主列表中的工具，不影响实际追踪
@@ -502,7 +508,7 @@ npm run pack         # 未打包的 app 目录（无安装包），方便本机�
 
 ## 隐私
 
-Token Monitor 在本地处理使用日志，不会向项目维护者发送分析或遥测数据。网络访问仅用于文档所述或由用户启用的功能；更新、提供方集成、Discord Rich Presence、可选多设备同步与自愿加入的社区排行榜所使用的数据，请参阅[隐私政策](docs/privacy.md)。
+Token Monitor 在本地处理使用日志，不会向项目维护者发送分析或遥测数据。网络访问仅用于文档所述或由用户启用的功能；更新、提供方集成、Discord Rich Presence、可选多设备同步与社区排行榜所使用的数据，请参阅[隐私政策](docs/privacy.md)。
 
 ## Star 历史
 

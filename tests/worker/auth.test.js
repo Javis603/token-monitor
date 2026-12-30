@@ -128,6 +128,24 @@ test('Worker rejects a wrong, empty, or length-mismatched header secret', async 
   }))).status, 401);
 });
 
+test('Worker keeps system readings transient, private and separate from device accounting',async()=>{
+  const hub=await hubDO();
+  const url='https://hub.example/api/system';
+  const headers={authorization:'Bearer shh'};
+  assert.equal((await hub.fetch(request(url))).status,401);
+  const put=body=>hub.fetch(request(url,headers,{method:'PUT',body:JSON.stringify(body)}));
+  assert.equal((await put({})).status,400);
+  assert.equal((await put({data:'x'.repeat(5000)})).status,413);
+  const first=await put({deviceId:'one',ram:10,total:30,top:['private']});
+  assert.equal(first.status,200);
+  assert.equal((await first.json()).watched,false);
+  const reply=await (await hub.fetch(request(url,headers))).json();
+  assert.equal((await (await put({deviceId:'one',ram:10,total:30})).json()).watched,true);
+  assert.equal(reply.devices[0].ram,10);
+  assert.ok(!JSON.stringify(reply).includes('private'));
+  assert.equal(hub.deviceHeads.size,0);
+});
+
 test('Worker leaves sessions out of the device list on request and keeps the totals', async () => {
   const hub = await hubDO();
   const headers = { authorization: 'Bearer shh', 'content-type': 'application/json' };

@@ -4,7 +4,7 @@
 // together with the PKCE verifier the App kept, and buys an upload-only key. The App
 // never sees a GitHub token.
 import { HttpError, bearer, hmac, limitAccount, randomToken, readJson, sameSecret, sha256 } from './http.js';
-import { chooseDevices, deleteAccount, deviceChoice, dropDevices, recount } from './account.js';
+import { chooseDevices, deleteAccount, deviceChoice, recount } from './account.js';
 import { TEXT, page } from './pages.js';
 import { isSource } from './usage.js';
 
@@ -52,10 +52,14 @@ function parseLogin(url) {
   return { ...login, path: `/login?${new URLSearchParams(login)}` };
 }
 
+// Only device choices can be honored, both when issuing a key and on its first use.
+const onlyDeviceChoices = settings => Object.keys(settings).every(key => key === 'leaveOut' || key === 'include');
+
 export async function exchangeCode(request, env, now) {
-  const { code, verifier, fresh, ...devices } = await readJson(request, 8192);
+  const { code, verifier, ...devices } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
-  const choice = JSON.stringify({ fresh: fresh === true, ...deviceChoice(devices) });
+  if (!onlyDeviceChoices(devices)) throw new HttpError(400, 'invalid_setting');
+  const choice = JSON.stringify(deviceChoice(devices));
   const db = env.LEADERBOARD;
   const key = randomToken();
   const [codeHash, hash] = [await sha256(code), await sha256(key)];
@@ -78,27 +82,37 @@ export async function exchangeCode(request, env, now) {
  * The upload key a request carries. Its first use shows that the App received it. Only then the
  * choices made while signing in take effect, so a sign-in that broke off changes nothing.
  */
-export async function requireKey(request, db, now) {
-  const key = await db.prepare('SELECT hash, account_id, source, choice FROM keys WHERE hash = ?').bind(await sha256(bearer(request))).first();
+export async function requireKey(request, db, now, sessionHash) {
+  const hash = sessionHash ?? await sha256(bearer(request));
+  const key = await db.prepare('SELECT hash, account_id, source, choice FROM keys WHERE hash = ?').bind(hash).first();
   if (!key) throw new HttpError(401, 'signed_out');
   if (key.choice) await startUsing(db, key, now);
   return key;
 }
 
-async function startUsing(db, { hash, account_id: id, choice }, now) {
-  const { fresh, ...devices } = JSON.parse(choice);
+/**
+ * Ends one device's sign-in. Its days stay, and the account's other devices can send for it from
+ * now on. A key that was never used goes without its choices taking effect.
+ */
+export async function signOut(request, db) {
+  const { meta } = await db.prepare('DELETE FROM keys WHERE hash = ?').bind(await sha256(bearer(request))).run();
+  if (!meta.changes) throw new HttpError(401, 'signed_out');
+  return { signedOut: true };
+}
+
+export async function startUsing(db, { hash, account_id: id, choice }, now) {
+  const devices = JSON.parse(choice);
+  if (!onlyDeviceChoices(devices)) throw new HttpError(401, 'signed_out');
   try {
     await db.batch([
       // Turns NULL when another request with this key got here first. The NOT NULL column then
-      // fails the whole batch, or this one would drop the days that request has just stored.
+      // fails the whole batch rather than applying the same device choices twice.
       db.prepare("UPDATE keys SET choice = CASE WHEN choice <> '' THEN '' END WHERE hash = ?").bind(hash),
       // Signing in again on a device replaces its key.
       db.prepare('DELETE FROM keys WHERE hash <> ?1 AND (account_id, source) = (SELECT account_id, source FROM keys WHERE hash = ?1)').bind(hash),
       // The devices that signed in longest ago make room.
       db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE hash <> ?1 AND choice = ''
         AND account_id = (SELECT account_id FROM keys WHERE hash = ?1) ORDER BY created_at DESC LIMIT -1 OFFSET ?2)`).bind(hash, MAX_KEYS - 1),
-      // Without past usage, what another device relayed for this one goes as well.
-      ...(fresh ? dropDevices(db, 'SELECT account_id, source FROM keys WHERE hash = ?1', hash) : []),
       // This also raises rev, so a relayed copy already on its way notices that this device now
       // speaks for itself.
       ...chooseDevices(db, hash, devices)
@@ -107,7 +121,7 @@ async function startUsing(db, { hash, account_id: id, choice }, now) {
     if (!/NOT NULL constraint failed: keys\.choice/.test(String(error?.message))) throw error;
     return;
   }
-  if (fresh || devices.leaveOut.length) await recount(db, id, now);
+  if (devices.leaveOut.length) await recount(db, id, now);
 }
 
 async function challengeFor(verifier) {

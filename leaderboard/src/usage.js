@@ -1,10 +1,12 @@
 // Pure usage rules: what an upload may contain, how several devices become one
 // day, and what that day costs. No database access here.
 import catalog from '../../src/shared/clientCatalog.js';
+import { dayKey, addDays } from './dates.js';
 import { HttpError } from './http.js';
-import { priceFor } from './prices.js';
+import { modelInfo } from './prices.js';
 
 export const OTHER = 'other';
+export const byTokens = (rows) => Object.entries(rows).sort((a, b) => b[1][0] - a[1][0]);
 const TOOLS = new Set(catalog.CLIENT_IDS);
 // These tools report the whole account on every device, so devices are not added.
 const ACCOUNT_WIDE_TOOLS = new Set(['cursor']);
@@ -19,11 +21,12 @@ const TYPE_FIELDS = 5;
 export const MAX_SOURCES = 30;
 const MAX_DAYS = 1000;
 const MAX_ENTRIES = 200;
-const DAY_MS = 86_400_000;
 
-const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 export const localDay = (now, offsetMinutes) => dayKey(now + offsetMinutes * 60_000);
-export const addDays = (key, days) => dayKey(Date.parse(key) + days * DAY_MS);
+const isDate = (value) => typeof value === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(value)
+  && !Number.isNaN(Date.parse(value)) && dayKey(Date.parse(value)) === value;
+
+export { addDays };
 
 export function weekStart(key) {
   return addDays(key, -((new Date(key).getUTCDay() + 6) % 7));
@@ -41,7 +44,8 @@ function checkRow(row, fields, field) {
 
 const addInto = (target, key, row) => {
   const current = target[key];
-  target[key] = current ? current.map((value, index) => value + row[index]) : [...row];
+  if (!current) target[key] = [...row];
+  else for (let i = 0; i < current.length; i++) current[i] += row[i];
 };
 
 function checkRows(value, fields, field, rename) {
@@ -78,9 +82,7 @@ export function parseUpload(body, now) {
     const byDate = new Map();
     for (const day of source.days) {
       const date = day?.date;
-      if (typeof date !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(date)
-        || Number.isNaN(Date.parse(date)) || dayKey(Date.parse(date)) !== date
-        || date > latest || date < '2023-01-01' || byDate.has(date)) throw invalid('date');
+      if (!isDate(date) || date > latest || date < '2023-01-01' || byDate.has(date)) throw invalid('date');
       const tools = checkRows(day.tools, TOOL_FIELDS, 'tools', toolName);
       const models = checkRows(day.models, MODEL_FIELDS, 'models', modelName);
       if (sumTokens(tools) !== sumTokens(models)) throw invalid('models');
@@ -104,6 +106,7 @@ export const saysLess = (day, held) => unclassifiedIn(day) > unclassifiedIn(held
 
 // Combines every device's version of one day into the day that is ranked.
 function mergeDay(versions) {
+  if (versions.length === 1) return versions[0];
   const tools = Object.create(null);
   const models = Object.create(null);
   // A renamed device uploads the same day under a new id; count its fullest copy once.
@@ -150,8 +153,7 @@ const CEILING = [15e6, 75e6, 1.5e6, 18.75e6];
 // half of the tokens of unknown type being output, the most review.js finds normal.
 // Without a reported cost it is the plain public price.
 // Returns [micro-USD, tokens left out because no price applies].
-function modelCost(name, [tokens, output, cacheRead, cacheWrite, unclassified, reported]) {
-  const price = priceFor(name);
+function modelCost(price, [tokens, output, cacheRead, cacheWrite, unclassified, reported]) {
   const input = tokens - output - cacheRead - cacheWrite - unclassified;
   const typed = (rates) => (input * rates[0] + output * rates[1] + cacheRead * rates[2] + cacheWrite * rates[3]) / 1e6;
   if (reported) {
@@ -161,20 +163,37 @@ function modelCost(name, [tokens, output, cacheRead, cacheWrite, unclassified, r
   return price ? [Math.round(typed(price.slice(1))), unclassified] : [0, tokens];
 }
 
+// Store just the public list fields with the account, shared by every ranking.
+export function boardHighlights(mix) {
+  return {
+    tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
+    model: byTokens(mix.m)[0]?.[0] || OTHER
+  };
+}
+
 // Summary: { t: [tokens, cost, output, unpriced, cache read, cache write, unclassified, messages],
 //   c: { tool: [tokens, cost, messages] }, m: { model: [tokens, cost] } }
-export function summarize(days) {
+// Share model lookups only within a synchronous pass over one price catalogue.
+export function summarize(days, resolved = new Map()) {
   const totals = [0, 0, 0, 0, 0, 0, 0, 0];
   const c = Object.create(null);
   const m = Object.create(null);
   for (const [tools, models] of days) {
     let dayCost = 0;
     for (const [name, row] of Object.entries(models)) {
-      const [cost, unpriced] = modelCost(name, row);
+      if (!resolved.has(name)) resolved.set(name, modelInfo(name));
+      const model = resolved.get(name);
+      const [cost, unpriced] = modelCost(model.price, row);
       dayCost += cost;
-      [row[0], cost, row[1], unpriced, row[2], row[3], row[4]].forEach((value, index) => { totals[index] += value; });
-      // A name without a public price may be private, so it is never listed.
-      addInto(m, priceFor(name)?.[0] || OTHER, [row[0], cost]);
+      totals[0] += row[0];
+      totals[1] += cost;
+      totals[2] += row[1];
+      totals[3] += unpriced;
+      totals[4] += row[2];
+      totals[5] += row[3];
+      totals[6] += row[4];
+      // Any other name may be private, so it is never listed.
+      addInto(m, model.name || OTHER, [row[0], cost]);
     }
     // The day's cost is split between tools by what they reported.
     const rows = Object.entries(tools);
@@ -189,7 +208,8 @@ export function summarize(days) {
   return { t: totals, c, m };
 }
 
-const typesOf = ([tokens, output, cacheRead, cacheWrite, unclassified]) => [tokens - output - cacheRead - cacheWrite - unclassified, output, cacheRead, cacheWrite];
+// [input, output, cache read, cache write] of a row or of the same fields of a summary
+export const typesOf = ([tokens, output, cacheRead, cacheWrite, unclassified]) => [tokens - output - cacheRead - cacheWrite - unclassified, output, cacheRead, cacheWrite];
 const atMost = (values, limit) => {
   const sum = values.reduce((total, value) => total + value, 0);
   return sum > limit ? values.map(value => Math.floor(value * limit / sum)) : values;

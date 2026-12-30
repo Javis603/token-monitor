@@ -96,7 +96,9 @@ function captureTokscale(command, args, options) {
 
     const onAbort = () => stop(abortReason(signal));
     const label = options.help ? 'tokscale capability probe' : 'tokscale';
-    const timeout = setTimeout(() => stop(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    const timeout = setTimeout(() => {
+      stop(Object.assign(new Error(`${label} timed out after ${timeoutMs}ms`), { code: 'ETIMEDOUT' }));
+    }, timeoutMs);
     // Continue draining both pipes after cancellation without retaining more data.
     child.stdout.on('data', chunk => { if (!settled && !terminalError) stdout += outDecoder.write(chunk); });
     child.stderr.on('data', chunk => {

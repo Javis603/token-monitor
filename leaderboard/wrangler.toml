@@ -2,7 +2,10 @@ name = "token-monitor-leaderboard"
 main = "src/index.js"
 compatibility_date = "2026-12-17"
 keep_vars = true
-routes = [{ pattern = "leaderboard.javis-ai.com", custom_domain = true }]
+routes = [
+  { pattern = "leaderboard.javis-ai.com", custom_domain = true },
+  { pattern = "javis-ai.com/token-monitor/u/*", zone_name = "javis-ai.com" }
+]
 workers_dev = false
 
 # Workers Cache: https://developers.cloudflare.com/workers/cache/
@@ -17,6 +20,14 @@ enabled = true
 [observability.logs]
 enabled = true
 invocation_logs = false
+
+[[durable_objects.bindings]]
+name = "SESSIONS"
+class_name = "DesktopSessions"
+
+[[migrations]]
+tag = "desktop-v1"
+new_sqlite_classes = ["DesktopSessions"]
 
 [[d1_databases]]
 binding = "LEADERBOARD"
@@ -59,3 +70,13 @@ simple = { limit = 120, period = 60 }
 name = "ACCOUNT_LIMITER"
 namespace_id = "1002"
 simple = { limit = 10, period = 60 }
+
+[[rules]]
+type = "Data"
+globs = ["**/*.ttf", "**/*.png"]
+fallthrough = true
+
+[[rules]]
+type = "Text"
+globs = ["**/*.svg"]
+fallthrough = true

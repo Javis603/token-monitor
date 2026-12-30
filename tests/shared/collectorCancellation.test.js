@@ -780,3 +780,32 @@ test('native Antigravity reports and settles an unconfirmed forced termination',
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('an Antigravity waiter can cancel independently and a replacement retries after owner cancellation', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-antigravity-join-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const { createAntigravitySelfSync } = require('../../src/shared/providers/antigravity/selfSync');
+  const { createSelfSyncThrottle } = require('../../src/shared/selfSyncThrottle');
+  const selfSyncThrottle = createSelfSyncThrottle();
+  const { maybeSyncAntigravity } = createAntigravitySelfSync({ selfSyncThrottle });
+  const finish = Promise.withResolvers();
+  const owner = new AbortController();
+  const waiter = new AbortController();
+  const run = t.mock.fn(async () => {});
+  const sync = options => maybeSyncAntigravity('antigravity', null, home, { minIntervalMs: 0, run, ...options });
+  const first = sync({ signal: owner.signal, run: () => finish.promise });
+  const waiting = sync({ signal: waiter.signal });
+  waiter.abort(new Error('waiter cancelled'));
+  await assert.rejects(waiting, /waiter cancelled/);
+  assert.equal(selfSyncThrottle.syncStatus('antigravity').state, 'pending');
+
+  const replacement = sync();
+  owner.abort(new Error('owner cancelled'));
+  assert.equal(run.mock.callCount(), 0);
+  finish.resolve();
+  await assert.rejects(first, /owner cancelled/);
+  assert.equal(await replacement, true);
+  assert.equal(run.mock.callCount(), 1);
+  assert.equal(selfSyncThrottle.syncStatus('antigravity').state, 'ok');
+});
