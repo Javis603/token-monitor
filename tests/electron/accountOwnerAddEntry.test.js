@@ -392,17 +392,19 @@ test('Antigravity uses the shared Add button for isolated CLI login and keeps li
 
 test('Antigravity reloads the saved list after a CLI sign-in was only partly applied', async () => {
   const saved = { id: 'alice', accountKey: 'key-a', accountEmail: 'alice@example.test', source: 'saved-cli', canPause: false, enabled: true };
-  let accounts = [];
-  const h = harness('antigravity', {
-    cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice', activeAccountKey: 'key-a', activeEmail: 'alice@example.test' }),
-    addCliAccount: async () => { accounts = [saved]; return { ok: false, errorCode: 'cliLoginChanged' }; }
-  });
-  h.owner.setup();
-  await flush();
-  await h.add().click();
-  await flush();
-  assert.equal(h.owner.state.antigravityAccountError, 'settings.antigravity.cliLoginChanged');
-  assert.deepEqual(h.owner.cli.accounts, [saved]);
+  for (const [errorCode, message] of [['cliLoginChanged', 'settings.antigravity.cliLoginChanged'], ['cancelled', '']]) {
+    let accounts = [];
+    const h = harness('antigravity', {
+      cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice', activeAccountKey: 'key-a', activeEmail: 'alice@example.test' }),
+      addCliAccount: async () => { accounts = [saved]; return { ok: false, errorCode }; }
+    });
+    h.owner.setup();
+    await flush();
+    await h.add().click();
+    await flush();
+    assert.equal(h.owner.state.antigravityAccountError, message);
+    assert.deepEqual(h.owner.cli.accounts, [saved]);
+  }
 });
 
 test('Antigravity cancels the running CLI login even after the quota mode changed', async () => {

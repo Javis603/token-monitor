@@ -195,8 +195,8 @@ async function startAntigravityLogin() {
     cliStorageError = false;
     host.renderLimits?.();
     refreshStats({ force: true }).catch(() => {});
-  } else if (useCli && result?.errorCode !== 'cancelled') {
-    // The copy can be saved even if renewing the live login failed.
+  } else if (useCli) {
+    // The copy can be saved even if renewing the live login failed or was cancelled.
     void refreshCliAccounts();
   }
   if (!result?.ok && result?.errorCode !== 'cancelled') {
