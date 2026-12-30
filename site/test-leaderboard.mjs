@@ -351,6 +351,31 @@ test("a return finishing on another selection still checks the visible list afte
   assert.equal(reads, 3);
 });
 
+test("website replay restores focus only when the focused list control is about to disappear", () => {
+  const document = { activeElement: null };
+  const launch = { setAttribute() {}, focus() { document.activeElement = this; } };
+  const nodes = { lbReplay: launch, lbHead: {}, lbRows: {} };
+  const byId = id => nodes[id];
+  for (const node of [nodes.lbHead, nodes.lbRows]) node.contains = el => el?.parent === node;
+  let reveal;
+  const paint = runInNewContext(script.slice(script.indexOf("let replay;"), script.indexOf("function paintRows()")) + "paintReplay", {
+    listKey: () => "all", state: { period: "month", sort: "tokens" },
+    view: { ...view, openReplay(...args) { reveal = args.at(-1).beforeReveal; } },
+    document, byId, hasTrend: () => true, locale: () => "en", me: () => 0, app: key => key, tokens: String, cost: String
+  });
+  paint({ rows: [{ id: 1 }] });
+  launch.onclick();
+  for (const parent of [nodes.lbHead, nodes.lbRows]) {
+    document.activeElement = { parent };
+    reveal();
+    assert.equal(document.activeElement, launch);
+  }
+  const search = {};
+  document.activeElement = search;
+  reveal();
+  assert.equal(document.activeElement, search);
+});
+
 test("website replay skips unloaded places and hides when no people are loaded", () => {
   const launch = { setAttribute() {} };
   const list = { rows: Array.from({ length: 50 }, (_, i) => ({ placeholder: true, rank: i + 1 })) };

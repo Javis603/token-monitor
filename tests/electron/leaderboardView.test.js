@@ -2562,8 +2562,10 @@ async function pausedReplay(t, compact = false, rows = [{ id: 1, history: [['202
   const pending = Promise.withResolvers();
   const frame = t.mock.fn(() => 1);
   const document = new EventTarget();
+  const strokes = [];
   const pen = {
-    setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, arc() {}, fill() {}
+    setTransform() {}, clearRect() { strokes.length = 0; }, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    stroke() { strokes.push(this.globalAlpha); }, arc() {}, fill() {}
   };
   document.createElement = tag => Object.assign(new Element(tag), {
     isConnected: true, clientWidth: 300, clientHeight: 108, getContext: () => pen, click() { this.onclick(); }
@@ -2575,8 +2577,9 @@ async function pausedReplay(t, compact = false, rows = [{ id: 1, history: [['202
   });
   const host = new Element();
   const player = window.TokenMonitorLeaderboardReplay.openReplay(host, rows.map(row => row.id), 'tokens', () => pending.promise,
-    key => key, () => {
+    key => key, person => {
       const row = new Element();
+      if (person.me) row.classList.add('is-me');
       const name = new Element();
       name.className = 'leaderboard-who';
       row.append(new Element(), name);
@@ -2584,15 +2587,33 @@ async function pausedReplay(t, compact = false, rows = [{ id: 1, history: [['202
       const figures = [new Element(), new Element()];
       row.querySelectorAll = selector => selector === '.lb-figure, .leaderboard-figure' ? figures : [];
       return row;
-    }, String, String, compact);
+    }, String, String, { compact });
   player.pause();
   assert.ok(host.querySelector('.is-opening'));
   pending.resolve({ rows });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(host.querySelector('.is-opening'), null);
   t.after(() => player.close());
-  return { host, frame, play: host.querySelector('.rank-ticks button') };
+  return { host, frame, strokes, play: host.querySelector('.rank-ticks button') };
 }
+
+test('departing curves retain their resting stroke and personal glow after the label fades', async t => {
+  const history = [['2026-12-01', 1], ['2026-12-02', 1]];
+  const { play, frame, strokes } = await pausedReplay(t, false, [
+    { id: 1, history }, { id: 2, me: true, history: [['2026-12-01', 2], ['2026-12-02', 2]] },
+    { id: 3, history: [['2026-12-03', 1]] }
+  ]);
+  play.click();
+  const tick = frame.mock.calls[0].arguments[0];
+  tick(4550);
+  const dimmed = strokes[0];
+  const personal = strokes.slice(-2);
+  tick(5200);
+  assert.ok(dimmed > 0);
+  assert.equal(dimmed, strokes[0]);
+  assert.deepEqual(personal, strokes.slice(-2));
+  assert.ok(personal.every(alpha => alpha > 0));
+});
 
 test('a replay fades people out and in at the same rank, while seeking shows only recorded rows', async t => {
   const { host, frame, play } = await pausedReplay(t, false, [
@@ -2657,7 +2678,7 @@ test('rank trends replace the list in place and release playback on collapse or 
   const page = await openBoard(t, { trend: [3, 1] });
   const player = require('../../src/electron/renderer/leaderboardReplay');
   const close = t.mock.fn();
-  const mount = t.mock.method(player, 'openReplay', (host, ids, sort, read, translate, makeRow, _tokens, _cost, compact) => {
+  const mount = t.mock.method(player, 'openReplay', (host, ids, sort, read, translate, makeRow, _tokens, _cost, { compact }) => {
     assert.equal(compact, true);
     const row = makeRow({ id: ids[0] });
     assert.ok(row.children[1].classList.contains('leaderboard-avatar'));

@@ -1173,7 +1173,7 @@
                 node.children[1].remove();
                 node.removeAttribute('aria-label');
                 return node;
-              }, formatTokens, formatCost, !wide);
+              }, formatTokens, formatCost, { compact: !wide });
             if (!wide) els.panel.scrollTop = 0;
           }
           paint();
