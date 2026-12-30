@@ -439,8 +439,8 @@
     const running = activityState === 'running';
     const parentClient = textValue(session?.parentClient) || client;
     const parentSessionId = textValue(session?.parentSessionId);
-    const subagent = Boolean(parentSessionId) && (parentClient !== client || parentSessionId !== session.sessionId)
-      && !isBackgroundReviewSession(session);
+    const linked = Boolean(parentSessionId) && (parentClient !== client || parentSessionId !== session.sessionId);
+    const subagent = (linked || Boolean(textValue(session?.t3ParentThreadId))) && !isBackgroundReviewSession(session);
     const sessionTitle = client === 'reasonix' ? sessionTitleForDisplay(session) : '';
     return {
       key: `session:${key}`,
@@ -477,8 +477,9 @@
       sourceDevice: session.sourceDevice || options.localSourceDevice,
       nativeSessionId: textValue(session?.nativeSessionId),
       t3ThreadId: textValue(session?.t3ThreadId),
+      t3ParentThreadId: textValue(session?.t3ParentThreadId),
       modelTokens: session?.models || (session?.model ? { [session.model]: value } : {}),
-      parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
+      parentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
       subagent: subagent || undefined,
       subagentLabel: subagent ? options.subagentLabel || 'Subagent' : undefined,
       backgroundReview: isBackgroundReviewSession(session) || undefined,
@@ -583,7 +584,8 @@
         const backgroundReview = isBackgroundReviewSession(session);
         const parentSessionId = textValue(session?.parentSessionId);
         const parentClient = textValue(session?.parentClient) || client;
-        const subagent = Boolean(parentSessionId) && (parentClient !== client || parentSessionId !== sessionId) && !backgroundReview;
+        const linked = Boolean(parentSessionId) && (parentClient !== client || parentSessionId !== sessionId);
+        const subagent = (linked || Boolean(textValue(session?.t3ParentThreadId))) && !backgroundReview;
         const activityTime = sessionActivityLabel(session, now);
         const activityParts = [
           archived ? archivedLabel : '',
@@ -628,6 +630,7 @@
           sourceDevice: session.sourceDevice,
           nativeSessionId: textValue(session?.nativeSessionId),
           t3ThreadId: textValue(session?.t3ThreadId),
+          t3ParentThreadId: textValue(session?.t3ParentThreadId),
           titled: Boolean(sessionTitle) || undefined,
           // Raw per-model tokens, so a group row can rebuild its model label and
           // tooltip from every member rather than from one of them.
@@ -635,7 +638,7 @@
           backgroundReview: backgroundReview || undefined,
           subagent: subagent || undefined,
           subagentLabel: subagent ? subagentLabel : undefined,
-          parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
+          parentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
           grokBot: grokBot || undefined,
           sortTime: sessionTimestampValue(session),
           title: `${clientLabel} session${detail ? ` ${detail}` : ''}`
@@ -689,7 +692,7 @@
     for (const row of list) {
       if (!eligible(row)) continue;
       const id = sessionConversationIdentity(row);
-      if (row.parentKey || identities.has(id)) { needsGrouping = true; break; }
+      if (row.parentKey || row.t3ParentThreadId || identities.has(id)) { needsGrouping = true; break; }
       identities.add(id);
     }
     if (!needsGrouping) return list;
@@ -704,16 +707,25 @@
       const previous = aliases.get(id);
       if (!previous || row.key.localeCompare(previous.key) < 0) aliases.set(id, row);
     }
+    // Work delegated from another device names only the App thread it came from,
+    // because the parent's session key is known to the device that started it.
+    // A thread that is not listed stays a missing parent, like an absent session key.
+    const parentKeyOf = (row) => {
+      if (row.parentKey || !row.t3ParentThreadId) return row.parentKey;
+      const thread = `t3:${row.t3ParentThreadId}`;
+      return aliases.get(thread)?.key ?? thread;
+    };
     const parentLinks = new Map();
     const conflicts = new Set();
     for (const row of byKey.values()) {
-      if (!row.parentKey) continue;
+      const parentKey = parentKeyOf(row);
+      if (!parentKey) continue;
       const id = identity(row);
-      const parent = byKey.get(row.parentKey);
-      const link = parent ? identity(parent) : row.parentKey;
+      const parent = byKey.get(parentKey);
+      const link = parent ? identity(parent) : parentKey;
       if (link === id) continue;
       if (parentLinks.has(id) && parentLinks.get(id).link !== link) conflicts.add(id);
-      else parentLinks.set(id, { link, parentKey: row.parentKey, subagentLabel: row.subagentLabel });
+      else parentLinks.set(id, { link, parentKey, subagentLabel: row.subagentLabel });
     }
     // Contradictory relationship facts never justify collapsing identities.
     const canonical = row => conflicts.has(identity(row)) ? row : aliases.get(identity(row));
@@ -721,7 +733,7 @@
       const seen = new Set();
       let current = canonical(row);
       while (!seen.has(current.key)) {
-        const parentKey = conflicts.has(identity(current)) ? current.parentKey
+        const parentKey = conflicts.has(identity(current)) ? parentKeyOf(current)
           : parentLinks.get(identity(current))?.parentKey;
         if (!parentKey) break;
         seen.add(current.key);
@@ -996,6 +1008,7 @@
     sessionDetailIdLabel,
     sessionTitleForDisplay,
     sessionAgeShort,
+    sessionConversationIdentity,
     // Exported for the edge dock's session rows: a card that shows the top
     // model reads a different name than the list's "N models" for the same
     // session, so both surfaces compose the label from this one helper.

@@ -23,7 +23,7 @@ const devinSessionMetadata = require('./providers/devin/sessionMetadata');
 const grokSessionMetadata = require('./providers/grok/sessionMetadata');
 const zcodeSessionMetadata = require('./providers/zcode/sessionMetadata');
 const { readT3SessionRelationResult } = require('./t3/sessionMetadata');
-const { revokeT3SessionLinks, supportsT3SessionClient, nativeAccountingId } = require('./t3/sessionIdentity');
+const { copyT3Identity, revokeT3SessionLinks, supportsT3SessionClient, nativeAccountingId } = require('./t3/sessionIdentity');
 
 function isoFromDate(value) {
   const date = value instanceof Date ? value : new Date(value || '');
@@ -482,7 +482,7 @@ function applyT3SessionParents(periods, home = os.homedir(), deps = {}, targets,
         delete session.parentClient;
         delete session.t3ParentLink;
       }
-      session.t3ThreadId = link.threadId;
+      copyT3Identity(session, { t3ThreadId: link.threadId, t3ParentThreadId: link.remoteParentThreadId });
     }
     // Native links, including Codex reviews, take precedence over app links.
     if ((!session.parentSessionId || session.t3ParentLink) && link?.parentThreadId

@@ -331,7 +331,7 @@
       for (const [key, session] of Object.entries(sessions || {})) {
         if (deviceId !== 'all' && (session?.sourceDevice?.deviceId || stats.localDeviceId) !== deviceId) continue;
         tokens += num(session?.totalTokens);
-        if (!session?.parentSessionId && session?.sessionKind !== 'background-review' && !isBot(session, key)) count += 1;
+        if (!session?.parentSessionId && !session?.t3ParentThreadId && session?.sessionKind !== 'background-review' && !isBot(session, key)) count += 1;
       }
     }
     return [count, tokens];

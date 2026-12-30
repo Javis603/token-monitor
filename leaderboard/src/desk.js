@@ -1,5 +1,6 @@
 // The maintainer's review desk: who is held back, why, and the two decisions. Plain
 // pages without scripts, behind the same GitHub sign-in as everyone's account page.
+import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import catalog from '../../src/shared/clientCatalog.js';
 import { purgePublic } from './account.js';
 import { requireSameOrigin, signedInUser, toGitHub } from './auth.js';
@@ -7,7 +8,7 @@ import { removeFromBoards } from './boards.js';
 import { HttpError } from './http.js';
 import { BASE_STYLE, MARK, escape, htmlResponse } from './pages.js';
 import { loadPrices } from './prices.js';
-import { HIGH_TOTAL_TOKENS, MAX_DAY_OUTPUT, MAX_DAY_TOKENS } from './review.js';
+import { HIGH_TOTAL_TOKENS, MAX_DAY_OUTPUT, MAX_DAY_TOKENS, surgeBaseline } from './review.js';
 import { parseRows } from './upload.js';
 import { addDays, localDay, mergeRows, summarize } from './usage.js';
 
@@ -39,12 +40,11 @@ function explain(reason, days) {
   const [kind, detail] = reason.split(':');
   if (kind === 'total') return ['累計', `超過 ${compact(HIGH_TOTAL_TOKENS * Number(detail))}，只有極少數人會達到`];
   const when = shortDate(detail);
-  if (kind === 'rewrite') return [when, '這天的上傳令一星期前的舊紀錄增加超過一倍'];
+  if (kind === 'rewrite') return [when, '這次上傳改動了超過 7 天的舊紀錄，這些紀錄的合計用量超過原來的兩倍'];
   const { tokens, output } = days.find(day => day.date === detail) || { tokens: 0, output: 0 };
   if (kind === 'output') return [when, output > MAX_DAY_OUTPUT ? `輸出 ${compact(output)}，超過單日上限 ${compact(MAX_DAY_OUTPUT)}` : `輸出佔 ${percent(output, tokens || 1)}，一般遠低於一半`];
   if (kind === 'surge') {
-    const earlier = days.filter(day => day.date < detail).map(day => day.tokens).sort((a, b) => a - b);
-    const usual = earlier[Math.floor(earlier.length / 2)];
+    const usual = surgeBaseline(days, detail);
     return [when, `用了 ${compact(tokens)}${usual ? `，約為平日 ${compact(usual)} 的 ${compact(tokens / usual)} 倍` : ''}`];
   }
   return [when, tokens > MAX_DAY_TOKENS ? `用了 ${compact(tokens)}，超過單日上限 ${compact(MAX_DAY_TOKENS)}` : `曾超過單日上限，之後已更正為 ${compact(tokens)}`];
@@ -131,11 +131,12 @@ async function accountReview(db, id, now, notice) {
   const devices = new Set(usage.results.map(row => row.source)).size;
   const uploads = JSON.parse(account.upload_log).slice(-10).reverse();
   const flagged = days.filter(day => day.flagged).reverse();
+  const github = githubProfileUrl(account.login);
   const held = account.status !== 'ok';
   const fact = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
   const button = (action, label, kind) => `<button class="${kind}" name="action" value="${action}">${label}</button>`;
 
-  return shell(account.login, `<header><a href="/review">‹ 審核</a><a href="/github/${account.id}" target="_blank" rel="noopener">GitHub ↗</a></header>
+  return shell(account.login, `<header><a href="/review">‹ 審核</a>${github ? `<a href="${github}" target="_blank" rel="noopener">GitHub ↗</a>` : ''}</header>
 ${notice ? `<p class="notice" role="alert">${notice}</p>` : ''}
 <div class="who">${face(account.id)}<div><h1>${escape(account.name || account.login)}</h1><p class="dim">@${escape(account.login)}</p></div><span class="${{ ok: 'good', review: 'warn', hidden: 'bad' }[account.status]}">${STATUS[account.status]}</span></div>
 <dl class="facts">${fact('累計', compact(account.all_t))}${fact('成本', money(account.all_c))}${fact(held ? '上榜後總榜' : '總榜', `第 ${above.results[0].n + 1}`)}${fact('使用天數', days.length)}${fact('裝置', devices)}${fact('加入', ago(account.created_at, now))}</dl>

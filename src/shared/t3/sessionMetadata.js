@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { resolveSqlite, openDb } = require('../sqliteReadOnly');
-const { nativeAccountingId, readT3IdentityBindings, t3AccountingClient } = require('./sessionIdentity');
+const { nativeAccountingId, nodeProviderThreadId, readT3IdentityBindings, t3AccountingClient } = require('./sessionIdentity');
 
 const QUERY_CHUNK_SIZE = 400;
 const T3_DEFAULT_TITLES = new Set(['new thread', 'start a new conversation']);
@@ -252,6 +252,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
   const out = new Map();
   const ambiguous = new Set();
   const ambiguousParents = new Set();
+  const ambiguousRemoteParents = new Set();
   // Unreadable ACP bindings leave matching IDs and delegations inconclusive.
   const incompleteNativeIds = new Set();
   const incompleteParentThreads = new Set();
@@ -295,6 +296,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
         }
         continue;
       }
+      const nodeProvider = alias => nodeProviderThreadId(alias, columns.n.has('payload_json'));
       let bindingsUnavailable = false;
       const bindings = readT3IdentityBindings(file, () => { bindingsUnavailable = true; });
       const instance = alias => {
@@ -306,6 +308,12 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
       readTitle = deps.includeAntigravityTitles && has('t', ['title']);
       const titleColumn = readTitle ? ', t.title AS title' : '';
       const contextColumn = deps.includeAntigravityContext ? `, ${antigravityContextColumns(json('p'))}` : '';
+      // A task delegated from another device has no local lineage. Its thread
+      // names the parent thread instead, which only that device can account for.
+      const remoteParent = `CASE WHEN json_type(${json('t')}, '$.delegatedFrom.environmentId') = 'text'
+        AND json_type(${json('t')}, '$.delegatedFrom.threadId') = 'text'
+        AND json_extract(${json('t')}, '$.lineage.parentThreadId') IS NULL
+        THEN json_extract(${json('t')}, '$.delegatedFrom.threadId') END AS remoteParentThreadId`;
       const strong = `${native('p', 'driver')} = p.driver AND ${native('p', 'strength')} = 'strong'`;
       const add = row => {
         if (bindingsUnavailable && row.driver === 'acpRegistry') {
@@ -326,7 +334,9 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           facts.delete(key); conflicts.add(key);
         } else if (!facts.has(key)) {
           const title = client === 'antigravity' && readTitle ? cleanT3Title(row.title) : '';
-          facts.set(key, { threadId, ...(client === 'antigravity' && deps.includeAntigravityTitles
+          const remoteParentThreadId = cleanText(row.remoteParentThreadId);
+          facts.set(key, { threadId, ...(remoteParentThreadId && remoteParentThreadId !== threadId ? { remoteParentThreadId } : {}),
+            ...(client === 'antigravity' && deps.includeAntigravityTitles
             ? { title: title && !T3_DEFAULT_TITLES.has(title.toLowerCase()) ? title : null, titleStore: file } : {}),
           ...(row.driver === 'antigravity' && !row.historical && deps.includeAntigravityContext
             ? { contextUsage: { contextTokens: row.contextTokens, contextWindow: row.contextWindow } } : {}) });
@@ -337,7 +347,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
       // target filters precede the indexed ownership joins.
       const idJson = JSON.stringify(ids);
       const uuidJson = JSON.stringify(uuidIds);
-      const sql = `SELECT p.driver, ${instance('p')} AS instanceId, ${native('p', 'nativeId')} AS nativeId, p.thread_id AS threadId${titleColumn}${contextColumn}
+      const sql = `SELECT p.driver, ${instance('p')} AS instanceId, ${native('p', 'nativeId')} AS nativeId, p.thread_id AS threadId, ${remoteParent}${titleColumn}${contextColumn}
         FROM ${names.p} p CROSS JOIN ${names.t} t ON t.thread_id = p.thread_id
         WHERE (${native('p', 'nativeId')} IN (SELECT value FROM json_each(?))
           OR lower(${native('p', 'nativeId')}) IN (SELECT value FROM json_each(?)))
@@ -354,12 +364,12 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
       if (!readHistoricalOwnership) ownershipIncomplete = true;
       if (hasAttempts && hasNodes) {
         const history = `SELECT p.driver, 1 AS historical, ${instance('p')} AS instanceId,
-            json_extract(${json('a')}, '$.nativeThreadId') AS nativeId, p.thread_id AS threadId${titleColumn}
+            json_extract(${json('a')}, '$.nativeThreadId') AS nativeId, p.thread_id AS threadId, ${remoteParent}${titleColumn}
           FROM ${names.a} a
           CROSS JOIN ${names.p} p ON p.provider_thread_id = a.provider_thread_id AND p.thread_id = a.thread_id
           CROSS JOIN ${names.t} t ON t.thread_id = p.thread_id
           CROSS JOIN ${names.n} root ON root.node_id = a.root_node_id
-            AND root.thread_id = a.thread_id AND root.provider_thread_id = a.provider_thread_id
+            AND root.thread_id = a.thread_id AND ${nodeProvider('root')} = a.provider_thread_id
             AND root.kind = 'root_turn'
           WHERE a.status IN ('running', 'completed', 'failed', 'interrupted', 'cancelled', 'superseded')
             AND (json_extract(${json('a')}, '$.nativeThreadId') IN (SELECT value FROM json_each(?))
@@ -389,16 +399,16 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           CROSS JOIN ${names.n} n ON n.node_id = json_extract(${json('t')}, '$.forkedFrom.nodeId')
             AND n.kind = 'subagent'
             AND n.thread_id = json_extract(${json('t')}, '$.lineage.parentThreadId')
-          LEFT JOIN ${names.p} initial ON initial.provider_thread_id = n.provider_thread_id
+          LEFT JOIN ${names.p} initial ON initial.provider_thread_id = ${nodeProvider('n')}
             AND initial.thread_id = cp.thread_id
           ${hasTasks ? `LEFT JOIN ${names.s} task ON task.subagent_id = n.node_id` : ''}
           JOIN ${names.n} root ON root.node_id = n.root_node_id
             AND root.kind = 'root_turn' AND root.thread_id = n.thread_id
-          JOIN ${names.p} pp ON pp.provider_thread_id = root.provider_thread_id AND pp.thread_id = n.thread_id
+          JOIN ${names.p} pp ON pp.provider_thread_id = ${nodeProvider('root')} AND pp.thread_id = n.thread_id
           JOIN ${names.t} parent ON parent.thread_id = pp.thread_id
           WHERE t.deleted_at IS NULL AND parent.deleted_at IS NULL
             ${hasTasks ? `AND (task.subagent_id IS NULL OR (task.thread_id = n.thread_id AND task.child_thread_id = cp.thread_id))
-            AND (initial.provider_thread_id IS NOT NULL OR (n.provider_thread_id IS NULL
+            AND (initial.provider_thread_id IS NOT NULL OR (${nodeProvider('n')} IS NULL
               AND task.origin = 'app_owned' AND task.child_thread_id = cp.thread_id))`
     : 'AND initial.provider_thread_id IS NOT NULL'}
             AND json_extract(${json('t')}, '$.lineage.relationshipToParent') = 'subagent'
@@ -453,13 +463,16 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           }
           if (previous?.parentThreadId && fact.parentThreadId && (previous.parentThreadId !== fact.parentThreadId
             || previous.parentClient !== fact.parentClient || previous.parentNativeId !== fact.parentNativeId)) ambiguousParents.add(key);
+          if (previous?.remoteParentThreadId && fact.remoteParentThreadId
+            && previous.remoteParentThreadId !== fact.remoteParentThreadId) ambiguousRemoteParents.add(key);
           const merged = { ...previous, ...fact };
           if (previous?.titleStore) {
             merged.title = previous.title;
             merged.titleStore = previous.titleStore;
           }
           if (previous && Object.hasOwn(previous, 'contextUsage')) merged.contextUsage = previous.contextUsage;
-          if (ambiguousParents.has(key)) for (const field of ['parentThreadId', 'parentClient', 'parentNativeId']) delete merged[field];
+          if (ambiguousParents.has(key)) for (const field of ['parentThreadId', 'parentClient', 'parentNativeId', 'remoteParentThreadId']) delete merged[field];
+          if (ambiguousRemoteParents.has(key)) delete merged.remoteParentThreadId;
           out.set(key, merged);
         }
       }

@@ -38,6 +38,22 @@ for (const [name, usage] of Object.entries(implementations)) {
     assert.equal(JSON.stringify([a, b, missing]), before);
   });
 
+  test(`${name}: a delegating thread travels only with its own App identity`, () => {
+    const child = { t3ThreadId: 'child', t3ParentThreadId: 'parent' };
+    const links = period => [row(period).t3ThreadId, row(period).t3ParentThreadId];
+    assert.deepEqual(links(make(child)), ['child', 'parent']);
+    assert.deepEqual(links(usage.mergePeriods(make({ t3ThreadId: 'child' }), make(child))), ['child', 'parent']);
+    assert.deepEqual(links(make({ t3ParentThreadId: 'parent' })), [undefined, undefined]);
+    for (const t3ParentThreadId of ['child', 'two words', 'x'.repeat(1025), 7]) {
+      assert.deepEqual(links(make({ ...child, t3ParentThreadId })), ['child', undefined]);
+    }
+    for (const other of [{ t3ThreadId: 'other' }, { ...child, t3ParentThreadId: 'elsewhere' }]) {
+      const merged = usage.mergePeriods(make(child), make(other), make(child));
+      assert.deepEqual(links(merged), [undefined, undefined]);
+      assert.equal(row(merged).totalTokens, 30);
+    }
+  });
+
   test(`${name}: a T3 conflict does not discard an independently verified native identity`, () => {
     const nativeSessionId = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
     const merged = usage.mergePeriods(
