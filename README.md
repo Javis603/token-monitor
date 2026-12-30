@@ -352,7 +352,7 @@ Token Monitor supports token usage, account-limit checks, and session details se
 | Native running/waiting-for-input status | Claude Code, Codex, Antigravity | Antigravity ACP in T3 Code reports running and idle only. |
 | Parent/subagent grouping | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent; T3 Code sessions with verifiable parent links | Claude Code grouping is available through T3 Code. |
 | Continuation-record grouping for the same conversation | Codex; T3 Code sessions with verified thread links | — |
-| Switch local accounts | Codex | Switches between accounts added in Token Monitor. |
+| Switch local accounts | Codex, Antigravity | In Limits, hover or focus a linked account. Antigravity requires `agy` with `login --status`. On macOS, when the two linked emails match the existing classic and unified Keychain sessions, Token Monitor checks their identities and switches the local session marker. Other configurations may prompt for Google sign-in. The checkmark confirms the CLI identity. Open desktop windows can take time to update. |
 | Quota reset times/countdowns | Sources exposing reset times, e.g. Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | Available quota reset credits/grants | Claude Code, Codex | Shows remaining resets and expiry dates; display only. |
 | Quota reset forecast | Codex | Optional third-party forecasts from codex-resets.com. |

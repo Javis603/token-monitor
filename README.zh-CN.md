@@ -353,7 +353,7 @@ Token Monitor 对 Token 用量、账户额度和会话明细分别支持：
 | 原生运行中／等待输入状态 | Claude Code, Codex, Antigravity | T3 Code 内的 Antigravity ACP 仅报告运行中和空闲状态。 |
 | 父会话／子代理分组 | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent；具有可验证父会话链接的 T3 Code 会话 | Claude Code 的分组通过 T3 Code 提供。 |
 | 同一对话的续接记录分组 | Codex；具有已验证线程链接的 T3 Code 会话 | — |
-| 切换本地账号 | Codex | 可切换至已添加到 Token Monitor 的账号。 |
+| 切换本地账号 | Codex、Antigravity | 在额度页悬停或聚焦已关联的账号。Antigravity 需要支持 `login --status` 的 `agy`。macOS 上两个邮箱分别匹配钥匙串中已有的经典和统一会话时，应用核对身份并切换本机会话标记。其他情况可能需要 Google 登录。对勾表示命令行账号核对成功，桌面窗口可能稍后更新。 |
 | 额度重置时间／倒计时 | 提供重置时间的来源，例如 Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | 可用额度重置券 | Claude Code, Codex | 显示剩余次数及到期时间，仅供查看。 |
 | 额度重置预测 | Codex | 可选的 codex-resets.com 第三方预测。 |
