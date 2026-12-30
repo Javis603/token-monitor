@@ -629,7 +629,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return keys.every(key => (lane.accountRevisions.get(key) || 0) === (dispatch.accountRevisions.get(key) || 0));
   }
 
-  function applyAttempt(lane, identityKey, row, status, at, invalidatedWindowLabels, oauthReading) {
+  function applyAttempt(lane, identityKey, row, status, at, invalidatedWindowLabels, oauthReading, retainedWindowLimitIds) {
     const existing = lane.identities.get(identityKey) || {
       identityKey,
       lastGood: null,
@@ -660,9 +660,17 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       if (status === 'ok' && row.accountKey) existing.alibabaCliLastGood = row;
     }
     if (status === 'ok') {
-      const retainedWindows = existing.lastGood && invalidatedWindowLabels
-        ? existing.lastGood.windows.filter((window) => !invalidatedWindowLabels.has(window.label)
-          && !row.windows.some((current) => current.label === window.label))
+      // A scoped dispatch can remap a returned identity. Never retain a grant
+      // from a differently keyed cached account, even if its plan id matches.
+      const sameAccountRetainedLimitIds = existing.lastGood?.accountKey === row.accountKey ? retainedWindowLimitIds : null;
+      const retainedWindows = existing.lastGood && (invalidatedWindowLabels || sameAccountRetainedLimitIds)
+        ? existing.lastGood.windows.filter((window) => sameAccountRetainedLimitIds
+          // A grant id can cover multiple model labels. Only compare labels
+          // within that id, never against an unrelated, unkeyed quota window.
+          ? sameAccountRetainedLimitIds.has(window.limitId)
+            && !row.windows.some((current) => current.limitId === window.limitId && current.label === window.label)
+          : !invalidatedWindowLabels.has(window.label)
+            && !row.windows.some((current) => current.label === window.label))
         : [];
       if (retainedWindows.length) {
         // The wire has row-level freshness only. Update independently reported
@@ -730,6 +738,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     // It is consumed here and never enters the normalized or synced wire shape.
     const removals = inputRows.filter((row) => row?.removed === true);
     const cacheInvalidations = new Map();
+    const cacheRetentions = new Map();
     // This optional hook runs synchronously after a healthy row commits under
     // its own identity, with its original probe input kept out of the snapshot.
     const commitAcceptedReading = limitProviderEntry(lane.provider)?.limits.commitAcceptedReading;
@@ -745,6 +754,12 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         if (row?.accountKey && Array.isArray(input.invalidateCachedWindowLabels)) {
           cacheInvalidations.set(rowIdentityKey(row), new Set(input.invalidateCachedWindowLabels
             .filter((label) => typeof label === 'string' && label)));
+        }
+        // A partial billing response can instead identify exactly which
+        // cached windows remain eligible. This marker stays runtime-only.
+        if (row?.accountKey && Array.isArray(input.retainCachedWindowLimitIds)) {
+          cacheRetentions.set(rowIdentityKey(row), new Set(input.retainCachedWindowLimitIds
+            .filter((id) => typeof id === 'string' && id)));
         }
         return row;
       })
@@ -863,7 +878,8 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       represented.add(identityKey);
       const oauthReading = lane.provider === 'antigravity' ? rawRowsByReading?.get(row)?.oauthReading : undefined;
       const committedRow = applyAttempt(lane, identityKey, row, row.status, attemptAt,
-        cacheInvalidations.get(rowIdentityKey(row)), oauthReading && normalizeLimitProvider(oauthReading));
+        cacheInvalidations.get(rowIdentityKey(row)), oauthReading && normalizeLimitProvider(oauthReading),
+        cacheRetentions.get(rowIdentityKey(row)));
       committedRows.push(committedRow);
       // An answer that dropped windows still on screen is published as stale
       // `unavailable`; say so, or the report reads it as a failed request.

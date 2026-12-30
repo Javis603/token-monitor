@@ -521,9 +521,8 @@ async function fetchZaiLimits(options = {}, deps = {}) {
   // credentials or a failed request leave this account's grants unverified.
   if (row.status === 'ok' && planResult.status === 'fulfilled' && planResult.value.billingUnavailable && accountKey) {
     const previous = options.previousLimits?.providers?.find(reading => reading.provider === 'zai' && reading.accountKey === accountKey);
-    if (previous?.windows?.some(isZcodeGrantWindow)) {
-      return { ...row, invalidateCachedWindowLabels: previous.windows.filter(window => !isZcodeGrantWindow(window)).map(window => window.label) };
-    }
+    const retainCachedWindowLimitIds = previous?.windows?.filter(isZcodeGrantWindow).map(window => window.limitId);
+    if (retainCachedWindowLimitIds?.length) return { ...row, retainCachedWindowLimitIds };
   }
   return row;
 }

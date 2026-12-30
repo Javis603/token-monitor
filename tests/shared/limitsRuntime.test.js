@@ -1551,15 +1551,27 @@ for (const withDaily of [false, true]) test(`ZCode grants expire during an outag
   }
 });
 
-test('unavailable ZCode billing preserves daily grants alongside a newly read Coding Plan quota', async () => {
+for (const scenario of [
+  { label: 'GLM', name: 'unrelated label' },
+  { label: 'MCP', name: 'same-name MCP removed' },
+  { label: 'MCP', mcpAfter: true, name: 'same-name MCP refreshed' },
+  { label: 'Balance', cashBefore: true, cashAfter: true, name: 'same-name cash refreshed' },
+  { label: 'Balance', cashBefore: true, name: 'same-name cash removed' },
+  { label: '5-hour', name: 'same-name session quota refreshed' },
+  { label: 'MCP', sharedPlan: true, mcpAfter: true, name: 'different models with one plan id' }
+]) test(`unavailable ZCode billing preserves daily grants alongside a newly read Coding Plan quota (${scenario.name})`, async () => {
   const { fetchZaiLimits } = require('../../src/shared/providers/zai/limits');
   const expiry = Date.parse('2026-12-28T01:00:00Z');
   const clock = fakeClock(expiry - 1000);
+  const models = scenario.sharedPlan ? ['GLM', scenario.label] : [scenario.label];
   let billingAvailable = true;
   let billingFailed = false;
   let billingCalls = 0;
-  const probe = options => fetchZaiLimits(options, {
-    now: clock.now, env: {}, accountSlotDiscovered: true, readFileSync: () => '{}',
+  let billingEmpty = false;
+  const probe = options => fetchZaiLimits({
+    ...options, ...(scenario.cashBefore ? { zaiApiKey: 'test-coding-key', zaiApiRegion: 'global' } : {})
+  }, {
+    now: clock.now, env: {}, accountSlotDiscovered: !scenario.cashBefore, readFileSync: () => '{}',
     accountSlotDiscovery: {
       kind: 'coding-quota', entitled: true,
       credential: { token: 'test-coding-key' },
@@ -1569,15 +1581,20 @@ test('unavailable ZCode billing preserves daily grants alongside a newly read Co
       if (url.includes('/billing/balance')) {
         billingCalls += 1;
         if (billingFailed) return new Response(null, { status: 503 });
+        if (billingEmpty) return Response.json({ data: { balances: [] } });
         return Response.json({ data: { balances: [
-          { show_name: 'GLM', plan_id: 'promo', period: 'one_time', total_units: 100, remaining_units: 52, expires_at: expiry / 1000 },
-          { show_name: 'GLM', plan_id: 'daily', period: 'daily', total_units: 10, remaining_units: 4, expires_at: expiry / 1000 + 3600 }
+          { show_name: scenario.sharedPlan ? 'Weekend' : scenario.label, plan_id: 'promo', period: 'one_time', total_units: 100, remaining_units: 52, expires_at: expiry / 1000 },
+          ...models.map(show_name => ({ show_name, plan_id: 'daily', period: 'daily', total_units: 10, remaining_units: 4, expires_at: expiry / 1000 + 3600 }))
         ] } });
       }
       if (url.includes('/quota/limit')) return Response.json({ data: { limits: [
         { type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: billingFailed ? 35 : 25 },
-        ...(!billingFailed ? [{ type: 'TIME_LIMIT', percentage: 10 }] : [])
+        ...(!billingFailed || scenario.mcpAfter ? [{ type: 'TIME_LIMIT', percentage: billingFailed ? 20 : 10 }] : [])
       ] } });
+      if (url.endsWith('/query-customer-account-report') && scenario.cashBefore) {
+        return Response.json({ data: !billingFailed || scenario.cashAfter
+          ? { availableBalance: billingFailed ? 7 : 12 } : {} });
+      }
       return Response.json({ data: {} });
     }
   });
@@ -1591,11 +1608,19 @@ test('unavailable ZCode billing preserves daily grants alongside a newly read Co
     await runtime.refresh({ provider: 'zai' }, 'manual');
     const verifyPartialReading = () => {
       const [row] = runtime.getSnapshot().providers;
+      const grants = row.windows.filter(window => window.limitId);
+      assert.deepEqual(grants.map(window => [window.label, window.kind, window.limit, window.usedPercent, window.remaining]).sort(),
+        models.map(model => [model, 'daily', 10, 60, 4]).sort());
+      if (scenario.sharedPlan) assert.deepEqual(grants.map(window => window.limitId), ['daily', 'daily']);
       assert.equal(row.status, 'unavailable');
       assert.equal(row.updatedAt, initial.updatedAt);
-      assert.deepEqual(row.windows.map(window => [window.label, window.usedPercent, window.remaining]), [
-        ['5-hour', 35, null], ['GLM', 60, 4]
-      ]);
+      assert.deepEqual(row.windows.filter(window => !window.limitId).map(window => [window.label, window.metric, window.usedPercent, window.remaining]).sort(), [
+        ['5-hour', undefined, 35, null],
+        ...(scenario.mcpAfter ? [['MCP', undefined, 20, null]] : []),
+        ...(scenario.cashAfter ? [['Balance', 'credits', null, 7]] : [])
+      ].sort());
+      if (scenario.cashBefore) assert.equal(row.balance?.amount ?? null, scenario.cashAfter ? 7 : null);
+      assert.equal(Object.hasOwn(row, 'retainCachedWindowLimitIds'), false);
     };
     assert.equal(billingCalls, 2);
     verifyPartialReading();
@@ -1604,6 +1629,66 @@ test('unavailable ZCode billing preserves daily grants alongside a newly read Co
     await runtime.refresh({ provider: 'zai' }, 'account-state');
     assert.equal(billingCalls, 2);
     verifyPartialReading();
+
+    billingAvailable = true;
+    billingFailed = false;
+    billingEmpty = true;
+    await runtime.refresh({ provider: 'zai' }, 'account-state');
+    assert.equal(billingCalls, 3);
+    const [recovered] = runtime.getSnapshot().providers;
+    assert.equal(recovered.status, 'ok');
+    assert.equal(recovered.windows.some(window => window.limitId), false);
+  } finally {
+    runtime.stop();
+  }
+});
+
+test('explicit cached grant retention is scoped to one account and requires a valid limit id', async () => {
+  const grant = { kind: 'daily', label: 'MCP', limitId: 'shared-plan', limit: 10, used: 6, remaining: 4 };
+  const a = providerRow('zai', 'account-A', 'Account A', {
+    windows: [grant, { kind: 'billing', label: 'MCP', usedPercent: 10 },
+      { kind: 'daily', label: 'Old unkeyed grant', limitId: 'x'.repeat(129), usedPercent: 10 }]
+  });
+  const b = providerRow('zai', 'account-B', 'Account B', {
+    windows: [{ ...grant, used: 1, remaining: 9 }]
+  });
+  const runtime = createLimitsRuntime({ limitProviders: ['zai'], previousLimits: { providers: [a, b] } }, runtimeDeps({
+    autoRetry: false,
+    probeProvider: async () => [{
+      ...providerRow('zai', 'account-A', 'Account A', { windows: [{ kind: 'session', label: '5-hour', usedPercent: 35 }] }),
+      retainCachedWindowLimitIds: ['shared-plan', '', 42]
+    }]
+  }));
+  try {
+    const beforeB = runtime.getSnapshot().providers.find(row => row.accountKey === b.accountKey);
+    assert.ok(beforeB);
+    await runtime.refresh({ provider: 'zai', accountKey: a.accountKey }, 'manual');
+    const [afterA, afterB] = [a, b].map(account => runtime.getSnapshot().providers.find(row => row.accountKey === account.accountKey));
+    assert.equal(afterA.status, 'unavailable');
+    assert.deepEqual(afterA.windows.map(window => [window.label, window.limitId, window.remaining]), [
+      ['5-hour', undefined, null], ['MCP', 'shared-plan', 4]
+    ]);
+    assert.deepEqual(afterB, beforeB);
+  } finally {
+    runtime.stop();
+  }
+});
+
+test('a mismatched returned account cannot retain grants under the requested account identity', async () => {
+  const grant = { kind: 'daily', label: 'MCP', limitId: 'shared-plan', limit: 10, used: 6, remaining: 4 };
+  const a = providerRow('zai', 'account-A', 'Account A', { windows: [grant] });
+  const b = providerRow('zai', 'account-B', 'Account B', { windows: [{ ...grant, used: 1, remaining: 9 }] });
+  const runtime = createLimitsRuntime({ limitProviders: ['zai'], previousLimits: { providers: [a, b] } }, runtimeDeps({
+    autoRetry: false,
+    probeProvider: async () => [{
+      ...providerRow('zai', b.accountKey, b.accountLabel, { windows: [{ kind: 'session', label: '5-hour', usedPercent: 35 }] }),
+      retainCachedWindowLimitIds: ['shared-plan']
+    }]
+  }));
+  try {
+    await runtime.refresh({ provider: 'zai', accountKey: a.accountKey }, 'manual');
+    const grants = runtime.getSnapshot().providers.flatMap(row => row.windows.filter(window => window.limitId));
+    assert.equal(grants.some(window => window.remaining === 4), false);
   } finally {
     runtime.stop();
   }
