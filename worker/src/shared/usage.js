@@ -143,7 +143,8 @@ function normalizeIsoTimestamp(value) {
 function normalizeSessionTitle(value) {
   return Array.from(String(value || '').replace(/\s+/g, ' ').trim())
     .slice(0, SESSION_TITLE_MAX_LENGTH)
-    .join('');
+    .join('')
+    .trimEnd();
 }
 
 function normalizeSessionKind(value) {
@@ -173,15 +174,25 @@ function applyNativeSessionId(target, source) {
 }
 
 const conflictingT3Identities = new WeakSet();
+function t3ThreadIdValue(value) {
+  return typeof value === 'string' && value.length <= 1024 && /^[a-z0-9][a-z0-9:%_.-]*$/i.test(value) ? value : '';
+}
+
+// t3ParentThreadId names the delegating thread on another device. It belongs
+// to t3ThreadId, so either one conflicting discards both.
 function applyT3ThreadId(target, source) {
-  const id = typeof source.t3ThreadId === 'string'
-    && source.t3ThreadId.length <= 1024 && /^[a-z0-9][a-z0-9:%_.-]*$/i.test(source.t3ThreadId)
-    ? source.t3ThreadId : '';
+  const id = t3ThreadIdValue(source.t3ThreadId);
   if (!id || conflictingT3Identities.has(target)) return;
-  if (target.t3ThreadId && target.t3ThreadId !== id) {
+  const parentId = t3ThreadIdValue(source.t3ParentThreadId);
+  if ((target.t3ThreadId && target.t3ThreadId !== id)
+    || (parentId && target.t3ParentThreadId && target.t3ParentThreadId !== parentId)) {
     delete target.t3ThreadId;
+    delete target.t3ParentThreadId;
     conflictingT3Identities.add(target);
-  } else target.t3ThreadId = id;
+    return;
+  }
+  target.t3ThreadId = id;
+  if (parentId && parentId !== id) target.t3ParentThreadId = parentId;
 }
 
 // Object spreads retain this local provenance. JSON and structured clone omit
@@ -401,8 +412,16 @@ function hasOwn(object, key) {
 }
 
 function emptyProject(label = '') {
+  const trimmed = String(label || '').trim();
+  let normalized = trimmed;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed.charCodeAt(i) > 0x7f) {
+      normalized = trimmed.normalize('NFC');
+      break;
+    }
+  }
   return {
-    label: String(label || '').trim().normalize('NFC'),
+    label: normalized,
     tokens: 0,
     costUsd: 0,
     clients: Object.create(null)
@@ -412,11 +431,15 @@ function emptyProject(label = '') {
 function addProjectModels(project, models, tokenLimit) {
   if (!models || typeof models !== 'object' || Array.isArray(models)) return;
   let remaining = Math.max(0, Math.round(asNumber(tokenLimit)));
-  const entries = Object.entries(models).sort(([left], [right]) => left.localeCompare(right));
-  for (const [rawModel, value] of entries) {
+  if (remaining <= 0) return;
+  const keys = Object.keys(models);
+  if (keys.length === 0) return;
+  if (keys.length > 1) keys.sort((left, right) => left.localeCompare(right));
+  for (let i = 0; i < keys.length; i += 1) {
+    const rawModel = keys[i];
     const model = normalizeModelName(rawModel);
     if (!model || remaining <= 0) continue;
-    const tokens = Math.min(remaining, Math.max(0, Math.round(asNumber(value))));
+    const tokens = Math.min(remaining, Math.max(0, Math.round(asNumber(models[rawModel]))));
     if (tokens <= 0) continue;
     const target = project.models ||= Object.create(null);
     target[model] = (target[model] || 0) + tokens;
@@ -509,14 +532,18 @@ function normalizeProjects(value) {
 
 function projectRollupFromSessions(sessions) {
   const projects = Object.create(null);
-  for (const session of Object.values(sessions || {})) {
+  if (!sessions || typeof sessions !== 'object') return projects;
+  for (const key in sessions) {
+    if (!hasOwn(sessions, key)) continue;
+    const session = sessions[key];
     if (isReasonixSyntheticSession(session)) continue;
-    const label = String(session?.projectLabel || '').trim().normalize('NFC');
-    const key = canonicalProjectKey(label);
-    if (!key) continue;
-    if (!hasOwn(projects, key)) projects[key] = emptyProject(label);
-    const project = projects[key];
-    project.label = deterministicProjectLabel(project.label, label);
+    const rawLabel = session?.projectLabel;
+    if (!rawLabel) continue;
+    const keyName = canonicalProjectKey(rawLabel);
+    if (!keyName) continue;
+    if (!hasOwn(projects, keyName)) projects[keyName] = emptyProject(rawLabel);
+    const project = projects[keyName];
+    project.label = deterministicProjectLabel(project.label, rawLabel);
     const tokens = Math.max(0, Math.round(asNumber(session.totalTokens)));
     project.tokens += tokens;
     project.costUsd += asNumber(session.costUsd);
@@ -873,6 +900,41 @@ function mergeSession(target, source, now) {
     target.archived = true;
   }
   return target;
+}
+
+// Apply the exact post-merge invariants that `mergeSession(emptySession(), session, now)`
+// enforces so a non-colliding normalized session can be stored directly without
+// allocating a second emptySession and re-merging every nested map.
+function finalizeNormalizedSession(session, now) {
+  if (!session) return null;
+  const key = sessionKey(session.client, session.sessionId);
+  if (isReasonixSyntheticSession(session, key)) return null;
+  if (session.contextWindow <= 0) session.contextTokens = 0;
+  if (!session.lastUsedAt && session.turnEnded === false) delete session.turnEnded;
+  if (hasOwn(session, 'liveActivity') && !canReplaceLiveActivity(undefined, session.liveActivity, now)) {
+    delete session.liveActivity;
+  }
+  if (session.archived !== true) {
+    sessionsWithLiveSource.add(session);
+    delete session.archived;
+  }
+  return session;
+}
+
+function normalizeSessionEntry(input, fallbackKey, now) {
+  return finalizeNormalizedSession(normalizeSession(input, fallbackKey), now);
+}
+
+function addNormalizedSession(period, session, now) {
+  if (!session?.client || !session?.sessionId || isReasonixSyntheticSession(session)) return;
+  const key = sessionKey(session.client, session.sessionId);
+  if (isReasonixSyntheticSession(session, key)) return;
+  const existing = period.sessions[key];
+  if (!existing) {
+    period.sessions[key] = finalizeNormalizedSession(session, now);
+    return;
+  }
+  mergeSession(existing, session, now);
 }
 
 function addSession(period, session, now) {
@@ -1251,7 +1313,7 @@ function normalizePeriod(input, options = {}) {
         session.projectId = '';
         session.projectLabel = '';
       }
-      addSession(period, session, now);
+      addNormalizedSession(period, session, now);
     }
   }
   period.projects = projectsEnabled
@@ -2328,11 +2390,7 @@ function cloneSessionForMerge(session) {
 }
 
 function sessionAsMerged(session) {
-  const normalized = normalizeSession(session, sessionKey(session.client, session.sessionId) || undefined);
-  if (!normalized) return null;
-  const merged = emptySession(normalized.client, normalized.sessionId);
-  mergeSession(merged, normalized);
-  return merged;
+  return normalizeSessionEntry(session, sessionKey(session.client, session.sessionId) || undefined);
 }
 
 const OVERLAY_NUMERIC_FIELDS = [
@@ -2534,6 +2592,8 @@ function deltaValue(base, fresh, anchor, key) {
       delete result.parentClient;
       delete result.t3ParentLink;
       applyParentLink(result, base?.parentSessionId ? base : fresh || {});
+      // Likewise a delegating thread belongs to the App identity it came with.
+      if (base?.t3ThreadId && !base.t3ParentThreadId && fresh?.t3ThreadId !== base.t3ThreadId) delete result.t3ParentThreadId;
       const freshModelAt = timestampMs(fresh?.lastUsedAt);
       const retainedModelAt = timestampMs(base?.lastUsedAt);
       if (freshModelAt < retainedModelAt) {
@@ -2586,6 +2646,8 @@ module.exports = {
   normalizeLatestModel,
   normalizeDeviceRecord,
   normalizePeriod,
+  normalizeSessionEntry,
+  normalizeSessionId,
   projectRollupFromSessions,
   stripSessionTextFromDeviceRecord,
   stripSessionTextFromPeriod

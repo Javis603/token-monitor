@@ -4586,8 +4586,8 @@ input.tm-ui-input:focus,
   background: transparent;
   box-shadow: none;
 }
-.custom-period-tabs { container-type: inline-size; }
-.custom-period-tabs > .tab {
+:is(.custom-period-tabs, .leaderboard-scope-tabs) { container-type: inline-size; }
+:is(.custom-period-tabs, .leaderboard-scope-tabs) > .tab {
   min-width: 0;
   padding-inline: 0;
   white-space: nowrap;
@@ -6504,6 +6504,7 @@ input.tm-ui-input:focus,
 .device-kind-server { --device-kind-mask: url("icons/devices/server.svg"); }
 .device-kind-cloud { --device-kind-mask: url("icons/devices/cloud.svg"); }
 .device-kind-linux { --device-kind-mask: url("../../../assets/icons/os-linux.svg"); }
+.device-kind-fleet { --device-kind-mask: url("icons/devices/fleet.svg"); }
 /* Center the 24px click target on the text without increasing the row height. */
 .sync-device-icon-control { position: relative; flex: 0 0 36px; align-self: stretch; margin-left: auto; }
 .settings-panel .sync-device-icon-control .select-control-trigger {
@@ -8366,6 +8367,7 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
 }
 /* Dashboard and plugin hints share their surface. Each host positions its
    own popover. With contentBlur, the source behind it supplies the blur. */
+.sm-tip,
 .tm-ui.tm-ui-tooltip,
 .dash-tooltip {
   padding: 8px 11px;
@@ -8382,10 +8384,10 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
   backdrop-filter: blur(28px) saturate(125%);
   transition: opacity 130ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip) {
+html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip, .sm-tip) {
   border-color: var(--line-strong);
 }
-:is(body.flat, html.native-reduced-transparency, html.native-material-opaque) :is(.dash-tooltip, .tm-ui-tooltip) {
+:is(body.flat, html.native-reduced-transparency, html.native-material-opaque) :is(.dash-tooltip, .tm-ui-tooltip, .sm-tip) {
   background: rgb(var(--glass-rgb)) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -11306,6 +11308,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .shell.leaderboard-mode .title-controls > #periodTabs,
 .shell.leaderboard-mode :is(.live-token-rate, .live-token-rate-card),
 .leaderboard-scope-tabs { display: none; }
+.leaderboard-scope-tabs { --period-count: 4; }
+.shell.leaderboard-mode:not(.leaderboard-subpage) .title-controls { flex-basis: 176px; max-width: calc(100% - 44px); }
 .shell.leaderboard-mode:not(.leaderboard-subpage) .title-controls > .leaderboard-scope-tabs { display: grid; }
 .subscription-scope-tabs { display: none; }
 .shell.subscriptions-mode:not(.plugin-page-mode) .title-controls > .subscription-scope-tabs { display: grid; }
@@ -13037,25 +13041,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-foot > p { margin: 0; }
 .leaderboard-line,
 .leaderboard-notice { margin: 6px 0 0; color: var(--readable-muted); font-size: 0.75rem; line-height: 1.55; }
-.leaderboard-cost { position: relative; font-variant-numeric: tabular-nums; }
-.leaderboard-cost:is(:hover, :focus-visible)::after {
-  content: attr(data-tip);
-  position: absolute;
-  z-index: 1;
-  bottom: calc(100% + 5px);
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 5px 9px;
-  border: 1px solid rgba(var(--line-rgb), 0.22);
-  border-radius: 7px;
-  background: rgb(var(--glass-rgb));
-  color: var(--text);
-  font: 500 0.75rem/1.4 var(--font, system-ui);
-  white-space: nowrap;
-  pointer-events: none;
-}
-.leaderboard-line .leaderboard-cost::after { left: 100%; }
-.leaderboard-totals .leaderboard-cost::after { top: calc(100% + 1.5rem); bottom: auto; }
+.leaderboard-cost { font-variant-numeric: tabular-nums; }
 .leaderboard-notice { color: var(--text); }
 .leaderboard-panel {
   position: relative;
@@ -13100,6 +13086,8 @@ button[data-icon=""]::before { content: none; }
   margin-inline: -10px;
   padding-inline: 10px;
   overflow: hidden auto;
+  /* Keep the rank at the same offset when placeholders become real rows. */
+  overflow-anchor: none;
   scrollbar-width: none;
 }
 .leaderboard-list::-webkit-scrollbar { display: none; }
@@ -13177,6 +13165,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-more { height: 1px; }
 .leaderboard-empty { margin: 28px 0 12px; color: var(--muted); font-size: 0.75rem; line-height: 1.55; text-align: center; }
 .leaderboard-list .leaderboard-retry { display: block; margin: 0 auto; }
+.leaderboard-list .leaderboard-retry.is-sticky { position: sticky; bottom: 8px; z-index: 1; background: rgb(var(--glass-rgb)); }
 .leaderboard-head { display: flex; align-items: center; justify-content: space-between; min-height: 28px; font-size: 0.75rem; }
 .leaderboard-panel .leaderboard-head .back-home-button { font-size: 0.75rem; }
 .leaderboard-updated { color: var(--muted); font-size: 0.6875rem; }
@@ -13297,6 +13286,12 @@ label.leaderboard-option > input { pointer-events: auto; }
   cursor: pointer;
 }
 .leaderboard-primary:hover { opacity: 0.9; }
+.leaderboard-primary .refresh-button-spinner { display: block; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="on"]) .leaderboard-primary .refresh-button-spinner::before {
+    animation: action-spinner-spin 900ms steps(8) infinite;
+  }
+}
 .leaderboard-primary:disabled,
 .leaderboard-retry:disabled { cursor: default; opacity: 0.5; }
 .leaderboard-join,

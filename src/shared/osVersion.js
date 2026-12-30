@@ -1,21 +1,34 @@
+// @ts-check
 'use strict';
 
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 
+const LINUX_RELEASE_FILES = ['/etc/os-release', '/usr/lib/os-release'];
 const MAX_OS_NAME_LENGTH = 64;
 const MAX_OS_VERSION_LENGTH = 128;
-const WINDOWS_CURRENT_VERSION_KEY = 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
+const WINDOWS_VERSION_ARGS = ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'];
 
+/**
+ * @typedef {Record<string, string>} Fields
+ * @typedef {(file: string, args: string[], options: {timeout: number, windowsHide?: boolean}) => Promise<{stdout: string}>} ReleaseCommand
+ * @typedef {{platform?: string, release?: () => string, getSystemVersion?: () => string,
+ *   execFileSync?: (file: string, args: string[], options: import('node:child_process').ExecFileSyncOptionsWithStringEncoding) => string,
+ *   readFileSync?: (file: string, encoding: 'utf8') => string}} OsOptions
+ */
+
+/** @param {unknown} value */
 function normalizeOsName(value) {
   return String(value || '').trim().slice(0, MAX_OS_NAME_LENGTH);
 }
 
+/** @param {unknown} value */
 function normalizeOsVersion(value) {
   return String(value || '').trim().slice(0, MAX_OS_VERSION_LENGTH);
 }
 
+/** @param {{name?: unknown, version?: unknown} | null | undefined} value */
 function normalizeOsInfo(value) {
   return {
     name: normalizeOsName(value?.name),
@@ -23,6 +36,7 @@ function normalizeOsInfo(value) {
   };
 }
 
+/** @returns {import('node:child_process').ExecFileSyncOptionsWithStringEncoding} */
 function commandOptions() {
   return {
     encoding: 'utf8',
@@ -31,6 +45,7 @@ function commandOptions() {
   };
 }
 
+/** @param {string} output @returns {Fields} */
 function registryValues(output) {
   const values = Object.create(null);
   for (const line of String(output || '').split(/\r?\n/)) {
@@ -40,6 +55,7 @@ function registryValues(output) {
   return values;
 }
 
+/** @param {string} productName @param {number} build */
 function windowsProductName(productName, build) {
   const raw = normalizeOsName(productName).replace(/^Microsoft\s+/i, '');
   const server = raw.match(/Windows Server\s+\d{4}/i);
@@ -52,17 +68,40 @@ function windowsProductName(productName, build) {
   return 'Windows';
 }
 
+/** @param {OsOptions} options */
 function detectWindowsInfo(options) {
   const run = options.execFileSync || execFileSync;
   let values = Object.create(null);
   try {
-    values = registryValues(run('reg.exe', ['query', WINDOWS_CURRENT_VERSION_KEY], commandOptions()));
+    values = registryValues(run('reg.exe', WINDOWS_VERSION_ARGS, commandOptions()));
   } catch (_) {}
 
-  let release = '';
+  return windowsOsInfo(values, options);
+}
+
+/** @param {ReleaseCommand} run */
+async function readWindowsOsInfo(run) {
+  let values;
   try {
-    release = normalizeOsVersion((options.release || os.release)());
-  } catch (_) {}
+    const { stdout } = await run('reg.exe', WINDOWS_VERSION_ARGS, { timeout: 2000, windowsHide: true });
+    values = registryValues(stdout);
+  } catch {
+    return { ...windowsOsInfo({}), retry: true };
+  }
+
+  const { name, version } = windowsOsInfo(values);
+  // ProductName can still say Windows 10 Pro on Windows 11. Keep only the edition.
+  const edition = values.productname?.replace(/^(Microsoft\s+)?Windows(\s+Server)?\s+[\d.]+\s*/i, '').trim();
+  const ubr = Number.parseInt(values.ubr, 16);
+  const build = values.currentbuildnumber
+    ? values.currentbuildnumber + (Number.isFinite(ubr) ? '.' + ubr : '')
+    : undefined;
+  return { name, version, edition, build, retry: false };
+}
+
+/** @param {Fields} values @param {OsOptions} options */
+function windowsOsInfo(values, options = {}) {
+  const release = systemRelease(options);
   const releaseBuild = release.split('.')[2];
   const build = Number.parseInt(values.currentbuildnumber || values.currentbuild || releaseBuild, 10);
   const name = windowsProductName(values.productname, Number.isFinite(build) ? build : 0);
@@ -71,6 +110,7 @@ function detectWindowsInfo(options) {
   return normalizeOsInfo({ name, version });
 }
 
+/** @param {string} value */
 function unquoteOsReleaseValue(value) {
   const raw = String(value || '').trim();
   if (raw.length >= 2 && raw[0] === "'" && raw.at(-1) === "'") return raw.slice(1, -1);
@@ -80,6 +120,7 @@ function unquoteOsReleaseValue(value) {
   return raw;
 }
 
+/** @param {string} output @returns {Fields} */
 function parseOsRelease(output) {
   const values = Object.create(null);
   for (const line of String(output || '').split(/\r?\n/)) {
@@ -89,6 +130,7 @@ function parseOsRelease(output) {
   return values;
 }
 
+/** @param {OsOptions} options */
 function systemRelease(options) {
   try {
     return normalizeOsVersion((options.release || os.release)());
@@ -97,16 +139,33 @@ function systemRelease(options) {
   }
 }
 
+/** @param {OsOptions} options */
 function detectLinuxInfo(options) {
   const readFile = options.readFileSync || fs.readFileSync;
   let values = Object.create(null);
-  for (const filePath of ['/etc/os-release', '/usr/lib/os-release']) {
+  for (const filePath of LINUX_RELEASE_FILES) {
     try {
       values = parseOsRelease(readFile(filePath, 'utf8'));
       break;
     } catch (_) {}
   }
 
+  return linuxOsInfo(values, options);
+}
+
+// The Dashboard reads this on the same worker that serves live counters.
+async function readLinuxOsInfo() {
+  for (const filePath of LINUX_RELEASE_FILES) {
+    try {
+      const text = await fs.promises.readFile(filePath, 'utf8');
+      return { ...linuxOsInfo(parseOsRelease(text)), retry: false };
+    } catch (_) {}
+  }
+  return { ...linuxOsInfo({}), retry: true };
+}
+
+/** @param {Fields} values @param {OsOptions} options */
+function linuxOsInfo(values, options = {}) {
   const name = normalizeOsName(values.NAME);
   const prettyName = normalizeOsVersion(values.PRETTY_NAME);
   if (name) {
@@ -125,6 +184,7 @@ function detectLinuxInfo(options) {
   return normalizeOsInfo({ name: 'Linux', version: release ? `kernel ${release}` : '' });
 }
 
+/** @param {OsOptions} options */
 function detectOsInfo(options = {}) {
   const platform = options.platform || process.platform;
   if (platform === 'darwin') {
@@ -153,6 +213,7 @@ function detectOsInfo(options = {}) {
   return normalizeOsInfo({ name: platform, version });
 }
 
+/** @type {ReturnType<typeof detectOsInfo> | undefined} */
 let cachedHostOsInfo;
 
 function hostOsInfo() {
@@ -160,4 +221,4 @@ function hostOsInfo() {
   return cachedHostOsInfo;
 }
 
-module.exports = { detectOsInfo, hostOsInfo, normalizeOsInfo, normalizeOsName, normalizeOsVersion };
+module.exports = { detectOsInfo, hostOsInfo, readLinuxOsInfo, readWindowsOsInfo, normalizeOsInfo, normalizeOsName, normalizeOsVersion };

@@ -442,7 +442,7 @@ test('sessions are weighed for the device on show without building their rows', 
   assert.deepEqual(weighSessions(null, 'all'), [0, 0]);
   // Runs nobody began outnumber the rest, and would hide twice as many sessions as before.
   const automated = {
-    review: { totalTokens: 2, sessionKind: 'background-review' }, part: { totalTokens: 3, parentSessionId: 'a' },
+    review: { totalTokens: 2, sessionKind: 'background-review' }, part: { totalTokens: 1, parentSessionId: 'a' }, remote: { totalTokens: 2, t3ParentThreadId: 'a' },
     'cursor:sand-subagent-1': { client: 'cursor', totalTokens: 5 }
   };
   assert.deepEqual(weighSessions({ periods: { allTime: { sessions: { a: { totalTokens: 10 }, ...automated } } } }, 'all', isGrokBotSession), [1, 20]);
