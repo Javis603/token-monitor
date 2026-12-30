@@ -605,7 +605,7 @@
       if (!record) return [];
       return orderedWindows(record).map((windowValue) => {
         const credits = balance.isCreditsWindow(windowValue);
-        const remaining = credits && record.provider === 'codex' && windowValue.showMeter === false
+        const remaining = credits && (record.provider === 'codex' || record.provider === 'vercel') && windowValue.showMeter === false
           ? balance.creditsMeterPercent(record, windowValue, { inferBalance: false })
           : trayText.remainingPercent(windowValue, record);
         return { window: windowValue, record, remaining: remaining === null ? null : Math.round(remaining), credits, nowMs };
@@ -895,8 +895,8 @@
           sub.append(accountName);
         }
         if (account?.active) {
-          const live = text('notch-limit-active', '✓', t('limits.codex.activeAccountHint'));
-          live.setAttribute('aria-label', t('limits.codex.activeAccountHint'));
+          const live = text('notch-limit-active', '✓', t('limits.account.activeAccountHint'));
+          live.setAttribute('aria-label', t('limits.account.activeAccountHint'));
           sub.append(live);
         }
       }

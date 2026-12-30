@@ -447,6 +447,31 @@ for (const point of ['prepared', 'old-moved', 'new-moved', 'registry-written', '
     assert.equal(fs.existsSync(path.join(f.args.root, 'transaction.json')), false);
   });
 }
+test('Windows plugin journal commit rolls back when replacement retries are exhausted', { skip: process.platform !== 'win32' }, async t => {
+  const f = await historyFixture(t);
+  const before = snapshot(f);
+  const journal = path.join(f.args.root, 'transaction.json');
+  const registry = path.join(f.args.root, 'installed.json');
+  const denied = Object.assign(new Error('journal replacement denied'), { code: 'EPERM' });
+  const rename = fs.renameSync;
+  const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+  let attempts = 0;
+  t.mock.method(fs, 'renameSync', (staged, target) => {
+    // Recovery restores the old registry before it marks the journal as committed.
+    if (target === journal && read(staged).phase === 'committed' && read(registry)['test-plugin'].version === '3.0.0') {
+      assert.equal(read(journal).phase, 'prepared');
+      attempts++;
+      throw denied;
+    }
+    rename(staged, target);
+  });
+
+  await assert.rejects(f.install('3.0.0'), error => error === denied);
+  assert.equal(attempts, 4);
+  assert.deepEqual(snapshot(f), before);
+  assert.equal(f.api.describe('test-plugin').version, '2.0.0');
+});
+
 test('startup recovers a transaction interrupted by actual process termination', async t => {
   const f = fixture(t); await f.install('1.0.0');
   const child = spawnSync(process.execPath, [path.join(__dirname, '../fixtures/pluginManagedInterrupt.js')], {
