@@ -1836,7 +1836,8 @@ function createDisplayDock(deps, fixedDisplay) {
     backdropShapes.set(win, { key, commands });
     backdrops.get(win)?.update(backdropShapes.get(win));
     if (platform !== 'darwin' || !nativeMaterial.stage) return;
-    if (glasses.stage && shapeGlass('stage', commands, width, height)) return;
+    const hadGlass = glasses.stage !== null;
+    if (hadGlass && shapeGlass('stage', commands, width, height)) return;
     let masked = false;
     try {
       const current = display();
@@ -1845,6 +1846,8 @@ function createDisplayDock(deps, fixedDisplay) {
       logger(`[edge-dock] stage mask failed: ${error.message}`);
     }
     if (!masked) dropVibrancy('stage');
+    // A frame does not say what is behind the page, which draws what is missing itself.
+    if (hadGlass || !masked) render('stage');
   }
 
   // Cells carried round into the opposite order glide back to the reading order

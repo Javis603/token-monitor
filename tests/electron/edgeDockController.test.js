@@ -5090,6 +5090,30 @@ for (const platform of ['darwin', 'win32']) {
   });
 }
 
+for (const maskAvailable of [true, false]) {
+  test(`a stage that loses its Liquid Glass tells its page ${maskAvailable ? 'it is on plain vibrancy' : 'nothing is behind it'}`, (t) => {
+    let broken = false;
+    const { fixture, advance } = passageFixture(t, { platform: 'darwin', nativeGlass: true, liquidGlass: { dark: true }, maskAvailable,
+      createGlass: (win) => ({ update() { if (broken && win.requestedSurface === 'stage') throw new Error('gone'); }, dispose() {} }) });
+    carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+    const stage = fixture.windowFor('stage');
+    assert.equal(railOnScreen(), stage);
+    const told = () => {
+      const { glass, liquidGlass } = stage.webContents.messages.findLast(({ channel }) => channel === 'edgeDock:render').payload;
+      return { glass, liquidGlass };
+    };
+    assert.deepEqual(told(), { glass: true, liquidGlass: true });
+    broken = true;
+    carryTo(fixture, advance, [[1100, 39]]);
+    advance(64);
+    assert.deepEqual(told(), { glass: maskAvailable, liquidGlass: false });
+    const renders = () => stage.webContents.messages.filter(({ channel }) => channel === 'edgeDock:render').length;
+    const before = renders();
+    carryTo(fixture, advance, [[1110, 39], [1100, 39]]);
+    assert.equal(renders(), before, 'once, and not on every frame after that');
+  });
+}
+
 test('a drop waits for its stage before it starts to move', async (t) => {
   const { fixture, advance, hand } = await floatingFixture(t, 'right', { stageLoads: 'never' });
   carryTo(fixture, advance, [inFrom('bottom', 15)]);
@@ -5099,7 +5123,7 @@ test('a drop waits for its stage before it starts to move', async (t) => {
   const stage = fixture.windowFor('stage');
   assert.notEqual(railOnScreen(), stage);
   stage.webContents.emit('did-finish-load');
-  while (railOnScreen() !== stage && stage.webContents.messages.length < 50) t.mock.timers.tick(1);
+  for (let elapsed = 0; elapsed < 500 && railOnScreen() !== stage; elapsed += 1) t.mock.timers.tick(1);
   assert.equal(railOnScreen(), stage);
   const shapes = stage.webContents.messages.filter(({ channel }) => channel === 'edgeDock:shapeFrame').map(({ payload }) => payload.shape.d);
   assert.deepEqual([...new Set(shapes)], [paintedRail(stage).d], 'it is still where the rail was let go');

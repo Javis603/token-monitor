@@ -3753,6 +3753,58 @@ test('shape-only frames preserve the reading destination until its full payload 
   assert.equal(state.payload.shape.contentTarget, next);
 });
 
+// The page's answer to main asking whether it has painted, on a clock the test turns.
+function paintRequestFixture({ sized = true } = {}) {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('const FRAME_WAIT_MS'), dock.indexOf('// Main sets the native outline to go with'));
+  const clock = { now: 0, timers: new Map(), next: 0 };
+  const painted = [];
+  const window = { innerWidth: 300, innerHeight: sized ? 200 : 190 };
+  let ask;
+  const page = Function('window', 'bridge', 'performance', 'requestAnimationFrame', 'setTimeout', 'clearTimeout',
+    `let pendingSystemRender = null; ${source}; return { importing(value) { pendingSystemRender = value; } };`)(
+    window, { onPaintRequest: callback => { ask = callback; }, windowPainted: token => painted.push([token, clock.now]) },
+    { now: () => clock.now }, callback => { clock.timers.set(++clock.next, [clock.now + 16, callback]); },
+    (callback, ms) => { clock.timers.set(++clock.next, [clock.now + ms, callback]); return clock.next; }, id => clock.timers.delete(id));
+  const advance = (ms) => {
+    for (const end = clock.now + ms; clock.now < end;) {
+      clock.now += 1;
+      for (const [id, [at, callback]] of [...clock.timers]) if (at <= clock.now && clock.timers.delete(id)) callback();
+    }
+  };
+  return { page, painted, advance, clock, ask: token => ask({ token, width: 300, height: 200 }) };
+}
+
+test('a page has painted two frames after it has the size it was given, or stops waiting for that size', () => {
+  const ready = paintRequestFixture();
+  ready.ask(1);
+  ready.advance(100);
+  assert.deepEqual(ready.painted, [[1, 32]]);
+  const unsized = paintRequestFixture({ sized: false });
+  unsized.ask(1);
+  unsized.advance(240);
+  assert.deepEqual(unsized.painted, []);
+  unsized.advance(100);
+  assert.equal(unsized.painted.length, 1);
+});
+
+test('a page still importing its system readings has not painted, however long that takes', () => {
+  const { page, painted, advance, ask } = paintRequestFixture();
+  page.importing({});
+  ask(1);
+  advance(400);
+  assert.deepEqual(painted, [], 'past the wait for its size too');
+  page.importing(null);
+  advance(100);
+  assert.equal(painted.length, 1, 'and says so once it has');
+  const failed = paintRequestFixture();
+  failed.page.importing({});
+  failed.ask(1);
+  failed.advance(1000);
+  assert.deepEqual(failed.painted, []);
+  assert.equal(failed.clock.timers.size, 0, 'an import that never ends does not keep the page busy');
+});
+
 // A card page's own choice of transition, on readings whose animations are held by the test.
 function sweepFixture(payload, { reduced = false } = {}) {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
@@ -4086,6 +4138,9 @@ for (const platform of ['win32', 'darwin']) for (const kind of ['provider', 'sta
       paint(plugin, { cellId: plugin.id, height: 180 });
       assert.equal(contentLayer.children[0], active, 'normal live-plugin retention still preserves its mount');
       assert.equal(mounts, mounted);
+      renderBubble({ side: 'right', cell: plugin, cellIndex: 1, placed: { cellId: plugin.id, height: 180 } });
+      assert.equal(contentLayer.children[0], active);
+      assert.equal(active.dataset.cellIndex, '1', 'it knows its place once cells before it are gone');
       await Promise.resolve();
       assert.deepEqual(contentLayer.children, [active], 'rapid selection cancels the outgoing copy without removing the live plugin');
       await new Promise(resolve => setTimeout(resolve, 60));

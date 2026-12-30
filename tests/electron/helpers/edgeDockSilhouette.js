@@ -12,8 +12,11 @@ const CONTENT = {
 const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
 
 function crossesItself(polygon) {
-  for (let i = 0; i < polygon.length - 1; i += 1) for (let j = i + 2; j < polygon.length - 1; j += 1) {
-    const [a, b, c, d] = [polygon[i], polygon[i + 1], polygon[j], polygon[j + 1]];
+  const count = polygon.length;
+  for (let i = 0; i < count; i += 1) for (let j = i + 2; j < count; j += 1) {
+    // The last side runs back to the first point, where the first one starts.
+    if (i === 0 && j === count - 1) continue;
+    const [a, b, c, d] = [polygon[i], polygon[i + 1], polygon[j], polygon[(j + 1) % count]];
     if (cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0) return true;
   }
   return false;

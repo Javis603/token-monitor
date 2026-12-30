@@ -2566,6 +2566,7 @@ function renderBubble(payload) {
   const retained = cell.kind === 'plugin' && contentLayer.querySelector('.edge-dock-card-plugin:not([aria-hidden="true"])');
   if (retained && retained.dataset.pluginRef === cell.ref && retained.dataset.cellId === cell.id) {
     retained.dataset.reveal = String(payload.reveal);
+    retained.dataset.cellIndex = String(payload.cellIndex);
     retained.style.visibility = '';
     retained.style.transform = contentTransform;
     const view = pluginHost?.state('edgeDock', cell.ref);
@@ -2778,6 +2779,8 @@ if (detachedSpendTooltip) root.addEventListener('scroll', () => {
 // so a timer bounds each.
 const FRAME_WAIT_MS = 50;
 const RESIZE_WAIT_MS = 250;
+// Main has stopped waiting by then.
+const PAINT_WAIT_MS = 500;
 
 function nextFrame(callback) {
   let done = false;
@@ -2794,11 +2797,13 @@ function nextFrame(callback) {
 let paintRequest = 0;
 bridge.onPaintRequest?.(({ token, width, height }) => {
   paintRequest = token;
-  const until = performance.now() + RESIZE_WAIT_MS;
+  const asked = performance.now();
   const check = () => {
-    if (paintRequest !== token) return;
-    const settled = !pendingSystemRender && Math.abs(window.innerWidth - width) <= 1.5 && Math.abs(window.innerHeight - height) <= 1.5;
-    if (settled || performance.now() >= until) nextFrame(() => nextFrame(() => bridge.windowPainted(token)));
+    const waited = performance.now() - asked;
+    if (paintRequest !== token || waited >= PAINT_WAIT_MS) return;
+    const sized = Math.abs(window.innerWidth - width) <= 1.5 && Math.abs(window.innerHeight - height) <= 1.5;
+    // A size may round differently and never match, but without its cells there is nothing to show.
+    if (!pendingSystemRender && (sized || waited >= RESIZE_WAIT_MS)) nextFrame(() => nextFrame(() => bridge.windowPainted(token)));
     else nextFrame(check);
   };
   check();

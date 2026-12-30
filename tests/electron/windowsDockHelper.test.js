@@ -8,6 +8,15 @@ const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const test = require('node:test');
 
+function systemMessage(code) {
+  const formatMessage = require('koffi').load('kernel32.dll')
+    .func('uint32_t __stdcall FormatMessageW(uint32_t flags, void *source, uint32_t id, uint32_t language, void *buffer, uint32_t size, void *args)');
+  const buffer = Buffer.alloc(1024);
+  const length = formatMessage(0x1200, null, code, 0, buffer, buffer.length / 2, null);
+  assert.ok(length > 0);
+  return buffer.toString('utf16le', 0, length * 2).trim();
+}
+
 // The real helper against real windows: a stage closes with updates still in the pipe,
 // and every other dock window shares the process that reads them.
 test('the backdrop helper outlives content windows closed under their own updates', { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
@@ -30,7 +39,9 @@ test('the backdrop helper outlives content windows closed under their own update
   const exited = new Promise((resolve) => child.once('exit', resolve));
   t.after(async () => {
     child.stdin.end();
+    const deadline = setTimeout(() => child.kill(), 5000);
     await exited;
+    clearTimeout(deadline);
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   child.stdin.on('error', () => {});
@@ -44,12 +55,13 @@ test('the backdrop helper outlives content windows closed under their own update
     commands: [['M', 0, 0], ['L', 80, 0], ['L', 80, 200 - Number(key)], ['L', 0, 200], ['Z']] });
 
   const started = await next();
-  // Outside a desktop session, over SSH for one, there is no compositor to start with.
-  if (started.type === 'error') {
-    t.skip(`no desktop compositor: ${started.message}`);
+  // Outside a desktop session, over SSH for one, Windows denies the helper a compositor.
+  // Its own errors are worded by it, this one by Windows in the user's language.
+  if (started.type === 'error' && started.message.startsWith(systemMessage(0x80070005))) {
+    t.skip('no desktop compositor in this session');
     return;
   }
-  assert.equal(started.type, 'ready');
+  assert.equal(started.type, 'ready', started.message);
   const rail = open();
   t.after(() => destroyWindow(rail));
   update('rail', rail, '0');
