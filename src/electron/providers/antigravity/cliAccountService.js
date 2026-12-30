@@ -11,6 +11,7 @@ const { credentialError, createCliCredentialStore, parseCliCredential } = requir
 
 /** @typedef {NonNullable<Parameters<typeof readAntigravityCliQuota>[0]>} QuotaDeps */
 /** @typedef {NonNullable<ReturnType<typeof parseCliCredential>>} CliCredential */
+/** @typedef {CliCredential & { encrypted: string, renewalSeed?: string }} SavedLogin */
 /** @typedef {ReturnType<typeof createCliCredentialStore>} CliCredentialStore */
 /** @typedef {Awaited<ReturnType<CliCredentialStore['read']>>} LiveLogin */
 /** @typedef {InstanceType<typeof import('../../../shared/credentialStore').CredentialStore>} CredentialStore */
@@ -69,7 +70,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
   async function readAccounts() {
     const { saved, removedIds } = savedEntries();
     if (saved?.length) await checkStorage();
-    /** @type {Map<string, CliCredential & { encrypted: string, renewalSeed?: string }>} */
+    /** @type {Map<string, SavedLogin>} */
     const accounts = new Map();
     const unreadable = [];
     for (const encrypted of saved ?? []) {
@@ -161,7 +162,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     finally { liveProbes.delete(controller); }
   }
 
-  /** @param {QuotaDeps} deps @param {Promise<void>} gate @param {{ live: LiveLogin, current: CliCredential, saved: CliCredential }} [backup] */
+  /** @param {QuotaDeps} deps @param {Promise<void>} gate @param {{ live: LiveLogin, current: CliCredential, saved: SavedLogin }} [backup] */
   async function probeLiveQuota(deps, gate, backup) {
     try {
       return await probeLive(gate, signal => readAntigravityCliQuota({
@@ -235,17 +236,24 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
 
   // Only the current saved copy can be renewed. Cancellation discards
   // the reading, but cannot undo a grant rotation already made by agy.
-  /** @param {CliCredential} account @param {CliCredential} renewed */
+  /** @param {SavedLogin} account @param {CliCredential} renewed */
   function persistRenewal(account, renewed) {
     return enqueue(async () => {
       const inventory = await readAccounts();
-      if (inventory.accounts.get(accountId(account.email))?.contents === account.contents) {
+      const id = accountId(account.email);
+      const current = inventory.accounts.get(id);
+      // Only a lock on the original record warrants retrying. A removal
+      // or a newer readable sign-in supersedes the pending renewal.
+      if (!current && !inventory.removedIds.has(id) && inventory.unreadable.includes(account.encrypted)) {
+        throw credentialError('credentialStorageUnavailable');
+      }
+      if (current?.contents === account.contents) {
         save(inventory, await encrypt(renewed));
       }
     });
   }
 
-  /** @param {CliCredential} account @param {QuotaDeps} deps */
+  /** @param {SavedLogin} account @param {QuotaDeps} deps */
   async function probeSaved(account, deps) {
     const command = findAgy(deps.env || process.env);
     if (!command) return null;
@@ -287,7 +295,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     }
   }
 
-  /** @param {CliCredential} account @param {QuotaDeps} deps */
+  /** @param {SavedLogin} account @param {QuotaDeps} deps */
   async function trackProbe(account, deps) {
     const pending = probeSaved(account, deps);
     savedProbes.add(pending);
@@ -318,6 +326,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       return { partialReadings: fallback ? [fallback] : [] };
     }
     const saved = [...accounts.values()].filter(item => item.email !== email);
+    /** @type {(CliCredential | SavedLogin)[]} */
     const profiles = current ? [current, ...saved] : saved;
     // Limit concurrent CLI processes regardless of the number of saved logins.
     const readings = [];
@@ -329,12 +338,13 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       if (gate !== afterSwitch) return null;
       readings.push(...await Promise.all(profiles.slice(i, i + CLI_BATCH_SIZE).map(async account => {
         try {
-          const reading = account === current
-            ? await probeLiveQuota(resolved, gate, backup)
-            : await trackProbe(account, resolved);
+          const isolated = 'encrypted' in account;
+          const reading = isolated
+            ? await trackProbe(account, resolved)
+            : await probeLiveQuota(resolved, gate, backup);
           if (reading && 'accountEmail' in reading && reading.accountEmail === account.email) return reading;
           // Only live usage may fall back to an anonymous device reading.
-          if (account === current && reading && !('accountEmail' in reading)) return reading;
+          if (!isolated && reading && !('accountEmail' in reading)) return reading;
         } catch {
           deps.signal?.throwIfAborted();
         }

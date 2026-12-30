@@ -565,7 +565,7 @@ test('a failed live usage command still preserves a saved login renewed by statu
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
 });
 
-for (const failure of ['encryption', 'write']) {
+for (const failure of ['decryption', 'encryption', 'write']) {
   test(`an isolated renewal survives a temporary ${failure} failure without repeating usage`, async t => {
     const renewed = login('b@example.test', 'renewed');
     renewed.token.refresh_token = 'rotated-grant';
@@ -574,12 +574,16 @@ for (const failure of ['encryption', 'write']) {
       if (email !== renewed.id_token_email) return;
       probes++;
       writePrivateJsonAtomic(file, renewed);
+      if (failure === 'decryption') {
+        // Fail the saved-copy check after the isolated command rotated B.
+        t.mock.method(storage, 'decryptStringAsync', async () => { throw new Error('locked'); }, { times: 1 });
+      }
     });
     const b = await add(renewed.id_token_email);
-    await add('a@example.test');
+    writePrivateJsonAtomic(tokenFile, login('a@example.test'));
     if (failure === 'encryption') {
       t.mock.method(storage, 'encryptStringAsync', async () => { throw new Error('locked'); }, { times: 1 });
-    } else {
+    } else if (failure === 'write') {
       t.mock.method(credentialStore, 'writeDocument', () => { throw new Error('busy'); }, { times: 1 });
     }
     const rows = await service.readQuota(deps, true);
@@ -588,6 +592,46 @@ for (const failure of ['encryption', 'write']) {
     assert.ok((await restart().switchTo(b)).ok);
     assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
     assert.ok(rows[1].windows.length);
+  });
+}
+
+for (const action of ['removal', 'replacement']) {
+  test(`a locked original does not trigger a renewal retry after ${action}`, async t => {
+    const started = Promise.withResolvers();
+    const { service, tokenFile, deps, storage, credentialStore, add } = quotaFixture(t, (email, file, answer) => {
+      if (!email.startsWith('b')) return;
+      writePrivateJsonAtomic(file, login(email, 'late'));
+      started.resolve(answer);
+      return true;
+    });
+    const b = await add('b@example.test');
+    const live = login('a@example.test');
+    writePrivateJsonAtomic(tokenFile, live);
+    const pending = service.readQuota(deps, true);
+    const finish = await started.promise;
+    const [original] = credentialStore.readDocument().credentials.providers.antigravity.cliAccounts;
+    const decrypt = storage.decryptStringAsync;
+    let lockedReads = 0;
+    storage.decryptStringAsync = async bytes => {
+      if (bytes.toString('base64') !== original) return decrypt(bytes);
+      lockedReads++;
+      throw new Error('locked');
+    };
+    if (action === 'removal') {
+      assert.ok((await service.remove(b)).ok);
+    } else {
+      writePrivateJsonAtomic(tokenFile, login('b@example.test', 'new-login'));
+      assert.ok((await service.addAccount()).ok);
+      writePrivateJsonAtomic(tokenFile, live);
+    }
+    lockedReads = 0;
+    finish();
+    await pending;
+    assert.equal(lockedReads, 1);
+    storage.decryptStringAsync = decrypt;
+    const result = await service.switchTo(b);
+    if (action === 'removal') assert.equal(result.errorCode, 'cliAccountMissing');
+    else assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'new-login');
   });
 }
 
