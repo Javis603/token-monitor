@@ -666,7 +666,11 @@ async function switchAntigravitySystemAccount(event, id) {
   switchingAntigravity = true;
   try {
     const { switchAntigravityAccount } = require('../shared/providers/antigravity/cliQuota');
-    const result = await switchAntigravityAccount(target.accountEmail.toLowerCase());
+    const email = target.accountEmail.toLowerCase();
+    const existing = process.platform === 'darwin'
+      ? await require('./providers/antigravity/sessionSelector').selectExistingSession(email)
+      : null;
+    const result = existing ?? await switchAntigravityAccount(email);
     if (result.email) {
       persistAntigravityLocalAccount(result.email);
       void queueLimitInvalidation({ provider: 'antigravity' });

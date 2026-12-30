@@ -52,3 +52,29 @@ test('CLI sign-in verifies the selected identity without exposing process output
   assert.equal((await run()).ok, true);
   assert.ok(!calls.includes('login'));
 });
+
+test('macOS selector verifies both directions, rolls back failures and leaves unfamiliar markers alone',
+  { skip: process.platform === 'win32' }, async t => {
+    const { selectExistingSession } = require('../../src/electron/providers/antigravity/sessionSelector');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-selector-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const marker = path.join(directory, 'antigravity-unified-session');
+    const first = 'first@example.com';
+    const deps = {
+      directory,
+      emailFor: async slot => slot === 'antigravity' ? first : target,
+      current: async () => fs.existsSync(marker) ? target : first
+    };
+    assert.equal(await selectExistingSession('other@example.com', deps), null);
+    assert.equal((await selectExistingSession(target, deps)).ok, true);
+    assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
+    assert.equal((await selectExistingSession(first, { ...deps, current: async () => target })).ok, false);
+    assert.equal(fs.existsSync(marker), true);
+    assert.equal((await selectExistingSession(first, deps)).ok, true);
+    assert.equal(fs.existsSync(marker), false);
+    assert.equal((await selectExistingSession(target, { ...deps, current: async () => first })).ok, false);
+    assert.equal(fs.existsSync(marker), false);
+    fs.writeFileSync(marker, 'unknown');
+    assert.equal((await selectExistingSession(target, deps)).ok, false);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'unknown');
+  });
