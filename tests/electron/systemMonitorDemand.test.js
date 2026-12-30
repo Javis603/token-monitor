@@ -533,11 +533,12 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
     { deviceId: 'local', name: 'Workstation', deviceKind: 'desktop', isLocal: true },
     { deviceId: 't3os', name: 't3os', deviceKind: 'server' }
   ];
+  const at = Date.now();
   const monitor = renderer({
     onSystemPrefs() {},
     async systemRead() {
-      const local = { deviceId: 'local', at: Date.now(), cpu: 15, ram: 1, total: 4 };
-      const remote = [{ deviceId: 't3os', at: Date.now(), cpu: 25, ram: 2, total: 8 }];
+      const local = { deviceId: 'local', at, cpu: 15, ram: 1, total: 4 };
+      const remote = [{ deviceId: 't3os', at, cpu: 25, ram: 2, total: 8 }];
       return { generation: 1, localDeviceId: 'local', local, history: [local], remote };
     }
   }, pane);
@@ -563,6 +564,7 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
   monitor.dashboard(true, 'all', machines);
   t.mock.timers.tick(1000);
   await settle();
+  assert.equal(pane.querySelector('.sm-heading'), drillHeading);
   assert.equal(pane.querySelector('.sm-heading .device-kind-icon').className, 'device-kind-icon device-kind-cloud');
 
   // Selecting the device directly in the header selector hides the duplicate heading and back button.
