@@ -1608,7 +1608,9 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   // Its page is there. The window stays up from here on, transparent until it is used.
+  // Both the page's own report and the end of its load say so, in either order.
   function openStage(win) {
+    if (windows.stage !== win || win.isVisible()) return;
     setOpacity(win, 0);
     win.showInactive();
     if (platform === 'win32') {
@@ -1644,7 +1646,7 @@ function createDisplayDock(deps, fixedDisplay) {
     // Swapping edges in place turns the window over, which is not done in sight either:
     // the stage covers for it, or there is nothing to see until it has painted.
     if (!onStage && railVisible && handoff.shown === 'rail' && turnsOver(resting)) {
-      if (alive(windows.stage) && !stageFailed) onStage = { body: straightBody(current) };
+      if (ready.stage && !stageFailed) onStage = { body: straightBody(current) };
       else {
         handoff.conceal();
         cancelFade(windows.rail);
@@ -1655,7 +1657,7 @@ function createDisplayDock(deps, fixedDisplay) {
       prepareStage();
       const waiting = handoff.shown !== 'stage';
       if (waiting) stageWantedAt ??= Date.now();
-      if (waiting && Date.now() - stageWantedAt >= STAGE_WAIT_MS) {
+      if (waiting && stageOverdue()) {
         failStage();
         return;
       }
@@ -1677,6 +1679,10 @@ function createDisplayDock(deps, fixedDisplay) {
       if (ready.stage && !onStage) placeStage(current.edges, { body: straightBody(current) });
     }
     handoff.to('rail', `${resting.width}x${resting.height}`);
+  }
+
+  function stageOverdue() {
+    return stageWantedAt !== null && Date.now() - stageWantedAt >= STAGE_WAIT_MS;
   }
 
   function turnsOver({ width, height }) {
@@ -2238,6 +2244,8 @@ function createDisplayDock(deps, fixedDisplay) {
     if (!running) return;
     try {
       const point = screen.getCursorScreenPoint();
+      // Whatever asked for the stage may have nothing running to ask again.
+      if (stageOverdue()) failStage();
       const current = layout();
       syncRailPointer();
       syncBubblePointer();
@@ -2521,7 +2529,7 @@ function createDisplayDock(deps, fixedDisplay) {
       // The page can report ready before did-finish-load; start a waiting unfurl
       // here so the paint it is about to report has an unfurl to start.
       if (surface === 'rail' && railUnfurlPending && railVisible) startRailUnfurl();
-      if (surface === 'stage' && !windows.stage.isVisible()) openStage(windows.stage);
+      if (surface === 'stage') openStage(windows.stage);
       render(surface);
       setSurfaceHidden(surface, surfaceHidden[surface], true);
       if (surface === 'bubble') send('bubble', 'edgeDock:limitProbes', limitProbes());

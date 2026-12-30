@@ -1,0 +1,76 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const test = require('node:test');
+
+// The real helper against real windows: a stage closes with updates still in the pipe,
+// and every other dock window shares the process that reads them.
+test('the backdrop helper outlives content windows closed under their own updates', { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
+  const { compileWindowsDock } = require('../../scripts/build-windows-dock');
+  const user32 = require('koffi').load('user32.dll');
+  const createWindow = user32.func('intptr_t __stdcall CreateWindowExW(uint32_t ex, str16 cls, str16 name, uint32_t style, int x, int y, int width, int height, intptr_t parent, intptr_t menu, intptr_t instance, intptr_t data)');
+  const destroyWindow = user32.func('bool __stdcall DestroyWindow(intptr_t hwnd)');
+  // A tool window that takes no focus, like the dock's own.
+  const open = () => {
+    const hwnd = createWindow(0x08000080, 'Static', 'Token Monitor test', 0x80000000, 0, 0, 80, 200, 0, 0, 0, 0);
+    assert.ok(hwnd);
+    return hwnd;
+  };
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-backdrop-'));
+  const output = path.join(directory, 'backdrop.exe');
+  const source = (name) => path.resolve(__dirname, '../../src/windows-dock', name);
+  compileWindowsDock({ output, sources: [source('NativeCurve.cs'), source('DockBackdrop.cs')] });
+  const child = spawn(output, [String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  t.after(async () => {
+    child.stdin.end();
+    await exited;
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  child.stdin.on('error', () => {});
+  const reports = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const next = async () => {
+    const { value, done } = await reports.next();
+    return done ? { type: 'exit' } : JSON.parse(value);
+  };
+  const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  const update = (id, hwnd, key) => send({ op: 'update', id, hwnd: String(hwnd), x: 0, y: 0, width: 80, height: 200, opacity: 1, shapeKey: key,
+    commands: [['M', 0, 0], ['L', 80, 0], ['L', 80, 200 - Number(key)], ['L', 0, 200], ['Z']] });
+
+  const started = await next();
+  // Outside a desktop session, over SSH for one, there is no compositor to start with.
+  if (started.type === 'error') {
+    t.skip(`no desktop compositor: ${started.message}`);
+    return;
+  }
+  assert.equal(started.type, 'ready');
+  const rail = open();
+  t.after(() => destroyWindow(rail));
+  update('rail', rail, '0');
+  assert.equal((await next()).type, 'attached');
+
+  for (let round = 1; round <= 5; round += 1) {
+    const stage = open();
+    update(`stage-${round}`, stage, '0');
+    const attached = await next();
+    assert.deepEqual([attached.type, attached.id], ['attached', `stage-${round}`]);
+    for (let frame = 1; frame <= 60; frame += 1) update(`stage-${round}`, stage, String(frame));
+    destroyWindow(stage);
+    for (let frame = 61; frame <= 90; frame += 1) update(`stage-${round}`, stage, String(frame));
+    // One that is gone before the helper has heard of it at all.
+    update(`late-${round}`, stage, '0');
+    send({ op: 'dispose', id: `stage-${round}` });
+    const other = open();
+    update(`other-${round}`, other, '0');
+    const after = await next();
+    destroyWindow(other);
+    assert.deepEqual([after.type, after.id], ['attached', `other-${round}`], JSON.stringify(after));
+  }
+  assert.equal(child.exitCode, null);
+});

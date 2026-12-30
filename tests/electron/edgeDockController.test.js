@@ -5056,6 +5056,40 @@ test('a click on a landing rail opens its card, and the stage waits for it', (t)
   noStageLeft();
 });
 
+for (const platform of ['darwin', 'win32']) {
+  test(`a stage whose load ends only after it has taken over stays in sight on ${platform}`, (t) => {
+    const { fixture, advance, hand, rail, ipcMain } = passageFixture(t, { platform, stageLoads: 'never' });
+    const stage = fixture.windowFor('stage');
+    ipcMain.emit('edgeDock:ready', { sender: stage.webContents });
+    carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+    advance(64);
+    const onScreen = () => ({ stageOpacity: stage.opacity, railOpacity: rail.opacity });
+    assert.deepEqual(onScreen(), { stageOpacity: 1, railOpacity: 0 });
+    stage.webContents.emit('did-finish-load');
+    assert.deepEqual(onScreen(), { stageOpacity: 1, railOpacity: 0 });
+    carryTo(fixture, advance, [[1120, 39]]);
+    assert.deepEqual(onScreen(), { stageOpacity: 1, railOpacity: 0 });
+    hand.down = false;
+    advance(800);
+    assert.equal(railOnScreen(), rail);
+    noStageLeft();
+  });
+
+  test(`with reduced motion a drop does not wait for a stage still loading on ${platform}`, async (t) => {
+    const { fixture, advance, hand, rail, watch } = await floatingFixture(t, 'bottom', { platform, stageLoads: 'never', prefersReducedMotion: () => true });
+    carryTo(fixture, advance, [inFrom('right', 15)]);
+    advance(100);
+    watch.on = false;
+    hand.down = false;
+    advance(200);
+    assert.deepEqual([fixture.settings.edgeDockSide, rail.bounds.height > rail.bounds.width, rail.opacity], ['right', true, 1]);
+    fixture.screen.point = { x: 500, y: 500 };
+    advance(1000);
+    assert.equal(fixture.controller.isInteracting(), false);
+    noStageLeft();
+  });
+}
+
 test('a drop waits for its stage before it starts to move', async (t) => {
   const { fixture, advance, hand } = await floatingFixture(t, 'right', { stageLoads: 'never' });
   carryTo(fixture, advance, [inFrom('bottom', 15)]);
