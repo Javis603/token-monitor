@@ -526,11 +526,9 @@ test('a scheduled local reply stays off the paused Dashboard until Resume', asyn
   await settle();
 });
 
-test('Dashboard delegates Fleet card selection to the header selector and omits duplicate headings', async t => {
+test('Dashboard omits duplicate headings when header owns the scope and uses the device icon on Fleet drill-down', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pane = new FixtureElement('section', null);
-  /** @type {string[]} */
-  const selectedIds = [];
   const machines = [
     { deviceId: 'local', name: 'Workstation', deviceKind: 'desktop', isLocal: true },
     { deviceId: 't3os', name: 't3os', deviceKind: 'server' }
@@ -543,22 +541,29 @@ test('Dashboard delegates Fleet card selection to the header selector and omits 
       return { generation: 1, localDeviceId: 'local', local, history: [local], remote };
     }
   }, pane);
-  monitor.dashboard(true, 'all', machines, {}, 'western', (/** @type {string} */ id) => selectedIds.push(id));
+  monitor.dashboard(true, 'all', machines);
   await settle();
   const fleetHeading = pane.querySelector('.sm-heading');
   assert.equal(fleetHeading.querySelector('svg'), null);
   assert.equal(fleetHeading.querySelector('b'), null);
   assert.match(fleetHeading.textContent, /dashboard\.fleet\.machineCount/);
 
+  // Drilling down from Fleet keeps the back button and shows the device's own kind icon.
   const remoteCard = pane.querySelectorAll('.sm-peer').find((/** @type {HTMLElement} */ card) => card.dataset.key === 't3os');
   remoteCard.onclick();
-  assert.deepEqual(selectedIds, ['t3os']);
-
-  monitor.dashboard(true, 't3os', machines, {}, 'western', (/** @type {string} */ id) => selectedIds.push(id));
   await settle();
-  const deviceHeading = pane.querySelector('.sm-heading');
-  assert.equal(deviceHeading.querySelector('svg'), null);
-  assert.equal(deviceHeading.querySelector('b'), null);
-  assert.equal(deviceHeading.querySelector('.sm-option'), null);
-  assert.doesNotMatch(deviceHeading.textContent, /t3os/);
+  const drillHeading = pane.querySelector('.sm-heading');
+  assert.equal(drillHeading.querySelector('svg'), null);
+  assert.match(drillHeading.querySelector('.sm-option').textContent, /system\.fleet/);
+  assert.equal(drillHeading.querySelector('.device-kind-icon').className, 'device-kind-icon device-kind-server');
+  assert.equal(drillHeading.querySelector('b').textContent, 't3os');
+
+  // Selecting the device directly in the header selector hides the duplicate heading and back button.
+  monitor.dashboard(true, 't3os', machines);
+  await settle();
+  const scopedHeading = pane.querySelector('.sm-heading');
+  assert.equal(scopedHeading.querySelector('svg'), null);
+  assert.equal(scopedHeading.querySelector('b'), null);
+  assert.equal(scopedHeading.querySelector('.sm-option'), null);
+  assert.doesNotMatch(scopedHeading.textContent, /t3os/);
 });

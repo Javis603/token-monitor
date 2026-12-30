@@ -63,8 +63,6 @@
   /** @type {Record<string,LiveRateSample|null>} */
   let rateSamples = {};
   let compactUnits = 'western';
-  /** @type {((deviceId:string) => void)|null} */
-  let selectDevice = null;
   let scope = 'all', selected = '', detail = 'sysCpu', minutes = 1;
   /** @type {SystemEl} */
   const el = (tag,cls,text) => {
@@ -330,13 +328,7 @@
   }
   /** @param {string} id @param {SystemReading|undefined} row @param {Machine|undefined} machine @param {string} status */
   function peerCard(id,row,machine,status) {
-    const card=button('sm-card sm-peer','',()=>{
-      if (selectDevice && machines.some(m=>m.deviceId===id)) {
-        selectDevice(id);
-        return;
-      }
-      selected=id;paint();refresh();
-    },'device:'+id);
+    const card=button('sm-card sm-peer','',()=>{selected=id;paint();refresh();},'device:'+id);
     card.dataset.key=id;
     card.disabled=!row;
     const head=el('div','sm-peer-head');
@@ -495,16 +487,18 @@
     // Hub age estimates can jitter slightly between polls of the same reading.
     const remote = current && id!==localId;
     const row = remote ? history(id).at(-1) : current;
+    const machine=machines.find(m=>m.deviceId===id) || (id===localId ? machines.find(m=>m.isLocal) : undefined);
     if (all && selected) {
+      const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
+      mark.setAttribute('aria-hidden','true');
       name.append(button('sm-option','‹ '+t('fleet'),()=>{
         selected=''; panel.reset(); paint(); refresh();
-      },'fleet'),el('b','',deviceName(id)));
+      },'fleet'),mark,el('b','',deviceName(id)));
     } else if (!id) {
       const count=fleetIds(devices().map(m=>m.deviceId),true).size;
       name.append(el('small','sm-dim',translate('dashboard.fleet.machineCount',{count})));
     }
     if (row) name.append(el('small','sm-dim',id===localId?t('local'):new Date(row.at).toLocaleTimeString()));
-    const machine=machines.find(m=>m.deviceId===id) || (id===localId && machines.find(m=>m.isLocal));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
       const count=machine.activeSessionCount || 0;
@@ -895,7 +889,6 @@
     pane?.classList.add('hidden');
     machines = [];
     rateSamples = {};
-    selectDevice = null;
     selected = '';
     generation = 0;
     prefs = {generation};
@@ -903,11 +896,11 @@
   }
   host.SystemMonitor = {label,icon,start,stop,
     get active() { return active; },
-    /** @param {string} key @param {string} [id] @param {string} [nextScope] */
-    focus(key,id,nextScope='all') {
-      scope=nextScope;
+    /** @param {string} key @param {string} [id] */
+    focus(key,id) {
+      scope='all';
       if (keys.includes(key)) panel.select(key);
-      selected=nextScope!=='all' || key==='sysFleet' ? '' : id || snapshot?.localDeviceId || '';
+      selected=key==='sysFleet'?'':id || snapshot?.localDeviceId || '';
       paused=false;
       if (enabled) { paint(); refresh(); }
     },
@@ -928,15 +921,14 @@
       }
       return node;
     },
-    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample|null>} [samples] @param {string} [units] @param {(deviceId:string) => void} [onSelectDevice] */
-    dashboard(on,id,list,samples={},units='western',onSelectDevice) {
+    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample|null>} [samples] @param {string} [units] */
+    dashboard(on,id,list,samples={},units='western') {
       if (!active || !pane) return;
       pane.classList.toggle('hidden',!on);
       const changed = enabled!==on || scope!==id;
       if (scope!==id) selected='';
       if (scope!==id || (enabled && !on)) panel.reset();
       scope=id; machines=list; enabled=on; rateSamples=samples; compactUnits=units;
-      selectDevice = typeof onSelectDevice === 'function' ? onSelectDevice : null;
       if (!on) paused=false;
       if (changed) { if (enabled) paint(); refresh(); }
     }

@@ -5093,7 +5093,7 @@ function renderNow() {
     ? Object.fromEntries(Object.entries(desktopLiveRates.devices).map(([id, { sample }]) => [id, sample]))
     : cardRateSamples;
   globalThis.SystemMonitor?.dashboard(systemOpen, state.selectedDeviceId, overview?.fleet?.machines || [],
-    systemRateSamples, effectiveCompactTokenUnits(), selectDashboardDevice);
+    systemRateSamples, effectiveCompactTokenUnits());
   els.recapPane?.classList.toggle('hidden', state.tab !== 'recap');
   els.leaderboardPane?.classList.toggle('hidden', state.tab !== 'leaderboard');
   if (state.tab !== 'leaderboard') dashboardLeaderboard?.hide();
@@ -6089,12 +6089,8 @@ window.tokenMonitor.onSystemMetric?.(async metric => {
   if (!globalThis.SystemMonitor?.active) await syncSystemTab();
   if (!globalThis.SystemMonitor?.active) return;
   closeDrawer({ restoreFocus: false });
-  const localId = state.settings?.deviceId;
-  const hasLocalInFleet = state.overview?.fleet?.isFleetMode
-    && Boolean(localId && state.overview.fleet.machines?.some((m) => m.deviceId === localId));
-  const nextScope = metric === 'sysFleet' ? 'all' : (hasLocalInFleet ? localId : 'all');
-  state.selectedDeviceId = nextScope;
-  globalThis.SystemMonitor.focus(metric, localId, nextScope);
+  state.selectedDeviceId = 'all';
+  globalThis.SystemMonitor.focus(metric, state.settings?.deviceId);
   openTab('system');
 });
 

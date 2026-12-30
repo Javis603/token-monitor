@@ -19,6 +19,7 @@ system-meter[hidden], #systemPane.hidden { display:none!important; }
 .sm-heading b,.sm-peer b,.sm-process-text { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .sm-dim,.sm-axis,.sm-max,.sm-value small,.sm-stats { color:var(--muted); font-size:12px; }
 .sm-heading svg,.sm-title svg,.sm-strip svg { flex:none; }
+.sm-heading .device-kind-icon { width:16px; height:16px; }
 .sm-range { padding:3px; background:rgba(0,0,0,.16); border-radius:9px; gap:2px; }
 #systemPane .sm-option { border:0; border-radius:7px; background:none; padding:6px 10px; font-size:12px; white-space:nowrap; }
 #systemPane .sm-option:is(:enabled:hover,.on) { background:var(--sm-line); }
