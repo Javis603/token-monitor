@@ -6,6 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { sharedDataDir } = require('../config');
 const {
   normalizeSessionUsageArchive,
+  normalizeSessionUsageArchiveEntry,
   readSessionUsageArchive,
   sessionUsageArchivePath,
   updateSessionUsageArchive
@@ -33,8 +34,7 @@ function removeIfPresent(filePath, unlinkSync = fs.unlinkSync) {
 
 function parseArchiveRow(row) {
   try {
-    const normalized = normalizeSessionUsageArchive({ sessions: { [row.session_key]: JSON.parse(row.entry_json) } });
-    const entry = normalized.sessions[row.session_key] || Object.values(normalized.sessions)[0];
+    const entry = normalizeSessionUsageArchiveEntry(row.session_key, JSON.parse(row.entry_json));
     if (!entry) return null;
     for (const period of ['today', 'month']) {
       const confirmedAt = row[`${period}_captured_at`];
