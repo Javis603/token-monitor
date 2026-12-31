@@ -2605,13 +2605,17 @@ test('codex card rows resolve a switchable managed account, and never the live o
   assert.equal(claude.accounts[0].switchAccountId, '');
 });
 
-test('a lone Codex account still offers a switch onto the local login', () => {
-  const stats = { limits: { providers: [provider('codex', { accountKey: 'sha256:a', accountEmail: 'a@example.com' })] } };
-  const [codex] = buildEdgeDockCells(stats, {
-    codexManagedAccounts: [{ id: 'managed-a', accountKey: 'sha256:a', email: 'a@example.com' }]
-  });
-  assert.equal(codex.accounts.length, 1);
-  assert.equal(codex.accounts[0].switchAccountId, 'managed-a');
+test('a lone account offers a switch only when it is not the login in use', () => {
+  const record = provider('codex', { accountKey: 'sha256:a', accountEmail: 'a@example.com' });
+  const codex = (liveKey, options) => buildEdgeDockCells({
+    limits: { providers: [record] },
+    devices: [{ deviceId: 'here', limits: { providers: liveKey ? [provider('codex', { accountKey: liveKey })] : [] } }]
+  }, { localDeviceId: 'here', codexManagedAccounts: [{ id: 'managed-a', accountKey: 'sha256:a', email: 'a@example.com' }], ...options })[0].accounts;
+  assert.deepEqual(codex('sha256:a').map((account) => account.switchAccountId), ['']);
+  assert.deepEqual(codex('', { activeCodexAccountId: 'managed-a' }).map((account) => account.switchAccountId), ['']);
+  // Signed out here, or signed in to an account without a row.
+  assert.deepEqual(codex('').map((account) => account.switchAccountId), ['managed-a']);
+  assert.deepEqual(codex('sha256:b').map((account) => account.switchAccountId), ['managed-a']);
 });
 
 test('automatic items default to three providers', () => {

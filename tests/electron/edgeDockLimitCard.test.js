@@ -2093,6 +2093,21 @@ test('the Codex switch names the account the row beside it is titled with', () =
   assert.equal(page.soloTitle, 'Codex');
 });
 
+test('a lone row in use draws neither a badge nor a switch, and any other saved login keeps its switch', () => {
+  for (const id of ['codex', 'antigravity']) {
+    const row = { provider: id, status: 'ok', accountKey: 'a', accountEmail: 'a@example.com', updatedAt: new Date().toISOString(),
+      windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 70 }] };
+    for (const inUse of [true, false]) {
+      const rendered = [];
+      const control = { render: ({ titleNode, active, switchAccount }) => { rendered.push([active, switchAccount]); return titleNode; } };
+      const accounts = { control, matchesActive: () => inUse, switchTarget: () => ({ id: 'saved-a' }), canSwitchSystemAccount: () => true };
+      dockView({}, { accountControl: control, codexAccounts: accounts, antigravityAccounts: accounts })
+        .renderLimitProviderSolo(id, id, row, '#3186ff');
+      assert.deepEqual(rendered, [[false, inUse ? null : { id: 'saved-a' }]], `${id}, in use: ${inUse}`);
+    }
+  }
+});
+
 test('the dock card hands Antigravity rows to their own switch control', () => {
   const accounts = ['a', 'b'].map((accountKey) => ({
     provider: 'antigravity', status: 'ok', accountKey, accountEmail: `${accountKey}@example.com`,
