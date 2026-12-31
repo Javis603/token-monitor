@@ -135,6 +135,7 @@ test('lazy views reuse catalog evidence from their accounting snapshot', () => {
   const settings = { customScanPaths: { codex: [] } };
   const parentsFor = vm.runInNewContext(source.slice(start, end) + '\ndesktopCodexSideChatParents;', {
     settings,
+    codexSideChatCatalogState: () => ({ dbPaths: [], stamp: 'fixture' }),
     readCodexSideChatParents: () => current
   });
   const oldSnapshot = {};
@@ -146,6 +147,61 @@ test('lazy views reuse catalog evidence from their accounting snapshot', () => {
   assert.equal(parentsFor(oldSnapshot).get(child), fork);
 });
 
+
+test('a catalog-only attachment refreshes the current view without rewriting an issued snapshot', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-side-chat-refresh-'));
+  const dbPath = path.join(dir, 'state_5.sqlite');
+  const db = new DatabaseSync(dbPath);
+  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE threads (id TEXT PRIMARY KEY, attached_thread_parent_id TEXT)');
+  db.prepare('INSERT INTO threads VALUES (?, NULL)').run(child);
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+
+  const { codexSideChatCatalogState } = require('../../src/electron/codexSideChats');
+  const { createRendererSnapshots, createStatsPresentationCache } = require('../../src/electron/statsPublisher');
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const start = source.indexOf('const codexSideChatCatalogs =');
+  const end = source.indexOf('const allTimeSessionsCache =', start);
+  const identity = value => value;
+  let reads = 0;
+  let deliveries = 0;
+  const dock = [];
+  const renderer = vm.runInNewContext(source.slice(start, end)
+    + '\n({ electronPresentationStats, desktopCodexSideChatParents, refreshDesktopCodexSideChats });', {
+    settings: {}, codexSideChatOptions: () => ({ local: true }), syncProvenanceActive: () => false,
+    codexSideChatCatalogState: () => codexSideChatCatalogState({ dbPaths: [dbPath] }),
+    readCodexSideChatParents: () => { reads++; return readCodexSideChatParents({ dbPaths: [dbPath] }); },
+    projectCodexSideChatStats, projectSessionDeviceStats: identity, projectLimitStatsForDisplay: identity,
+    projectModelAliasStats: identity, presentationCache: createStatsPresentationCache(),
+    updateEdgeDockCells: view => dock.push(view), sendStatsPresentationToRenderer: () => { deliveries++; }
+  });
+  const row = { client: 'codex', nativeSessionId: child, totalTokens: 40, costUsd: 0.125 };
+  const stats = { periods: { today: { sessions: { child: row }, totalTokens: 40 } } };
+  const snapshots = createRendererSnapshots({ source: () => 1,
+    detailsFor: value => renderer.desktopCodexSideChatParents(value) });
+
+  const before = renderer.electronPresentationStats(stats);
+  const original = snapshots.stamp(stats, {}, before).snapshot;
+  assert.strictEqual(renderer.electronPresentationStats(stats), before);
+  db.prepare('UPDATE threads SET attached_thread_parent_id = ? WHERE id = ?').run(parent, child);
+  renderer.refreshDesktopCodexSideChats(stats);
+  const after = renderer.electronPresentationStats(stats);
+  const updated = snapshots.stamp(stats, {}, after).snapshot;
+
+  assert.equal(after.periods.today.sessions.child.sideChatParentId, parent);
+  assert.equal(after.periods.today.sessions.child.totalTokens, 40);
+  assert.equal(after.periods.today.sessions.child.costUsd, 0.125);
+  assert.notEqual(updated.id, original.id);
+  assert.equal(snapshots.getDetails(original.id, 1).has(child), false);
+  assert.equal(snapshots.getDetails(updated.id, 1).get(child), parent);
+  assert.equal(row.sideChatParentId, undefined);
+
+  renderer.refreshDesktopCodexSideChats(stats);
+  assert.strictEqual(renderer.electronPresentationStats(stats), after);
+  assert.strictEqual(dock[0], after);
+  assert.equal(deliveries, 1, 'only a change in links republishes the view');
+  assert.equal(reads, 2, 'stable databases do not need another SQL query');
+});
 
 test('a replayed All Time pull keeps the side-chat evidence of its published ID', async () => {
   const main = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');

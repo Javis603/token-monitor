@@ -1,9 +1,23 @@
 // @ts-check
 'use strict';
 
+const fs = require('node:fs');
 const { discoverDbPaths } = require('../shared/providers/codex/sessionMetadata');
 const { openDb, resolveSqlite } = require('../shared/sqliteReadOnly');
 const { nativeAccountingId } = require('../shared/t3/sessionIdentity');
+
+/** @param {Parameters<typeof discoverDbPaths>[0]} [options] */
+function codexSideChatCatalogState(options = {}) {
+  const dbPaths = discoverDbPaths(options);
+  const stamps = dbPaths.flatMap(file => [file, `${file}-wal`]).map(file => {
+    try {
+      const stat = fs.statSync(file);
+      return [file, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs];
+    } catch (_) { return [file]; }
+  });
+  const stamp = JSON.stringify(stamps);
+  return { dbPaths, stamp };
+}
 
 /** @param {Parameters<typeof discoverDbPaths>[0] & {sqlite?: any}} [options] */
 function readCodexSideChatParents(options = {}) {
@@ -84,4 +98,4 @@ function projectCodexSideChatStats(stats, parents, options = {}) {
     ...(devices && { devices }), ...(nativeSessions && { nativeSessions }) };
 }
 
-module.exports = { readCodexSideChatParents, projectCodexSideChatSessions, projectCodexSideChatStats };
+module.exports = { codexSideChatCatalogState, readCodexSideChatParents, projectCodexSideChatSessions, projectCodexSideChatStats };

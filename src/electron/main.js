@@ -381,7 +381,7 @@ const { rendererNeedsStatsWhileHidden } = require('./statsPushPolicy');
 const { fingerprintStats } = require('../shared/statsDelta');
 const { prepareStatsPush, stampRendererStats } = require('./statsDelivery.mts');
 const { withoutSessionTitleStats, withoutSessionTitles } = require('./sessionTitleDisplay');
-const { readCodexSideChatParents, projectCodexSideChatStats, projectCodexSideChatSessions } = require('./codexSideChats');
+const { codexSideChatCatalogState, readCodexSideChatParents, projectCodexSideChatStats, projectCodexSideChatSessions } = require('./codexSideChats');
 const { createSseBlockReader, parseSseBlock } = require('./sseEventReader');
 const { createSyncUploadScheduler, normalizeSyncUploadIntervalMs } = require('./syncUploadScheduler');
 const { createLatestWinsReconciler } = require('./latestWinsReconciler');
@@ -2735,15 +2735,30 @@ function codexSideChatOptions() {
 // Reuse the lookup while building a projection. Issued renderer IDs retain
 // their own evidence separately from this cache of accounting objects.
 const codexSideChatCatalogs = new WeakMap();
-function desktopCodexSideChatParents(stats) {
+function desktopCodexSideChatParents(stats, checkCatalog = false) {
   if (!stats) return new Map();
   const customScanPaths = settings?.customScanPaths;
   const key = JSON.stringify(customScanPaths?.codex || []);
   const cached = codexSideChatCatalogs.get(stats);
-  if (cached?.key === key) return cached.parents;
-  const parents = readCodexSideChatParents({ customScanPaths });
-  codexSideChatCatalogs.set(stats, { key, parents });
+  if (cached?.key === key && !checkCatalog) return cached.parents;
+  const { dbPaths, stamp } = codexSideChatCatalogState({ customScanPaths });
+  if (cached?.key === key && cached.stamp === stamp) return cached.parents;
+  const current = readCodexSideChatParents({ dbPaths });
+  const sameLinks = cached?.parents.size === current.size
+    && [...current].every(([id, parent]) => cached.parents.get(id) === parent);
+  const parents = sameLinks ? cached.parents : current;
+  codexSideChatCatalogs.set(stats, { key, stamp, parents });
+  if (checkCatalog && cached && !sameLinks) presentationCache.invalidate(stats);
   return parents;
+}
+
+// A desktop read can observe an attachment without a new accounting record.
+// Republish only the presentation. Already-issued IDs keep their captured links.
+function refreshDesktopCodexSideChats(stats) {
+  const previous = codexSideChatCatalogs.get(stats);
+  if (!previous || desktopCodexSideChatParents(stats, true) === previous.parents) return;
+  updateEdgeDockCells(electronPresentationStats(stats));
+  sendStatsPresentationToRenderer();
 }
 
 // Every input besides `stats` belongs in the cache key, or a settings change
@@ -8628,6 +8643,7 @@ app.whenReady().then(() => {
     // is down that this read is the only thing still arriving from the hub.
     maybeAdoptSharedSubscriptionRevision(stats);
     if (event?.sender?.isDestroyed?.()) return null;
+    if (event?.sender && latestStatsMatchCurrentSource()) refreshDesktopCodexSideChats(stats);
     const visibleStats = electronPresentationStats(stats);
     const dashboard = Boolean(dashboardWindow && !dashboardWindow.isDestroyed() && event?.sender === dashboardWindow.webContents);
     const copy = stampRendererStats(rendererSnapshots, stats, visibleStats, dashboard);

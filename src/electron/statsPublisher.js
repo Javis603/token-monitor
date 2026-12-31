@@ -12,6 +12,7 @@ const providerPresentationPolicies = require('./renderer/limits/presentationPoli
 function createStatsPresentationCache() {
   const cache = new WeakMap();
   return {
+    invalidate(stats) { cache.delete(stats); },
     updateActivity(previous, next, project) {
       const hit = cache.get(previous);
       if (hit) cache.set(next, { key: hit.key, result: project(hit.result) });
