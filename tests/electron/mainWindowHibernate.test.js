@@ -100,6 +100,7 @@ function fixture(platform = 'linux', configure = null) {
   };
   const context = vm.createContext({
     app, powerMonitor, path, console, performance, __dirname: electronDir, process: { platform },
+    trayFocus: { enable() {} },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
     previewZoomFactor: null,
     idleHeapCollector: null, pluginRuntime: null,

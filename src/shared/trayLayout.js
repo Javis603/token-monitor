@@ -1058,6 +1058,24 @@
       || '';
   }
 
+  // Resolve the account once for both rows. Missing data must never borrow
+  // a window from a different account or silently revert to the saved tool.
+  function followedBars(item, stats, options) {
+    const provider = options.followProvider;
+    const key = options.followAccountKey || options.activeAccountKeys?.[provider];
+    const candidates = (stats?.limits?.providers || []).filter(row => row?.provider === provider &&
+      (!row.sourceDeviceId || !options.deviceId || row.sourceDeviceId === options.deviceId));
+    const matches = key ? candidates.filter(row => row.accountKey === key)
+      : candidates.filter(row => activeAccountCandidate(row, options));
+    const scoped = { limits: { providers: matches.length === 1 ? matches : [] } };
+    const rows = ['session', 'weekly'].map((window, index) => {
+      const source = { provider, window, accountMode: 'active', valueMode: item.rows[index]?.valueMode || 'remaining' };
+      const selection = selectSource(scoped, source, key ? { ...options, activeAccountKeys: { [provider]: key } } : options);
+      return { followed: true, provider, source, selection, available: Boolean(selection), percent: selection?.percent ?? null };
+    });
+    return { ...item, rows, available: rows.some(row => row.available) };
+  }
+
   function resolveTrayLayout(layout, stats, options = {}) {
     const normalized = normalizeTrayLayout(layout);
     const usesRecentProvider = normalized.items.some((item) => (
@@ -1114,6 +1132,7 @@
           };
         }
         if (item.type === 'bars') {
+          if (options.followProvider && item.style === 'doubleBar') return followedBars(item, stats, options);
           const rows = item.rows.filter(source => !inactivePluginSource(source, stats)).map((source) => {
             const selection = selectSource(stats, source, options);
             return {

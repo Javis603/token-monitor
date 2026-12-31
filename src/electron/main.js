@@ -4253,8 +4253,15 @@ function pluginQuotaChanged() {
   });
 }
 
+const trayFocus = require('./macTrayFocus').createTrayFocus(provider => sendMainWindowEvent('tray:focus', provider));
+ipcMain.on('tray:requestFocus', event => {
+  if (event.sender === mainWindow?.webContents) event.reply('tray:focus', trayFocus.current());
+});
+
 function updateTrayDisplay({ wakeRenderer = true } = {}) {
   if (!tray || tray.isDestroyed()) return;
+  trayFocus.enable(process.platform === 'darwin' && settings?.trayFollowApp === true &&
+    settings.trayContent === 'custom' && settings.trayCustomLayout?.items?.some(item => item.style === 'doubleBar'));
   // A tray menu can switch to a live bitmap while the main renderer is asleep.
   if (mainWindowHibernated && settings?.trayMode && !quitRequested && rendererHiddenStatsNeeded()) {
     const cached = cachedTrayLayoutIcon();
@@ -6024,6 +6031,7 @@ function ensureTray() {
 }
 
 function destroyTray() {
+  trayFocus.enable(false);
   if (tray && !tray.isDestroyed()) tray.destroy();
   tray = null;
 }
@@ -9318,6 +9326,7 @@ app.on('render-process-gone', (_event, contents, details) => {
 // then keep performQuit synchronous through to the exit. No preventDefault:
 // taking the quit over would cancel an OS-initiated logout or restart on macOS.
 app.on('before-quit', () => {
+  trayFocus.enable(false);
   leaderboard?.disconnect();
   quitRequested = true;
   if (typeof recapVideoExporter !== 'undefined') recapVideoExporter?.cancelActive();

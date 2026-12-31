@@ -109,6 +109,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     path, createLimitsHistoryStore: (file, options) => { historyOptions = options; return createLimitsHistoryStore(file, { ...options, now: () => clock }); }, limitsHistoryStore: null,
     limitsHistoryController: { dispose() { events.push('preview-close'); }, refresh() {} },
     app: { getPath: () => directory, on: (_event, callback) => { beforeQuit = callback; } },
+    trayFocus: { enable() {} },
     console, quitRequested: false, skipForcedQuit: false, idleHeapCollector: null, cancelMainWindowHibernate() {},
     leaderboard: { disconnect() { events.push('disconnect'); } },
     widgetInvites: { flushPending() { events.push('invites'); return true; } },

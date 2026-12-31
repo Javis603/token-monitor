@@ -6,7 +6,7 @@ import shortcuts from '../windowShortcut.js';
 
 type Input = Partial<Record<
   | 'windowBehavior' | 'alwaysOnTop' | 'keepAboveTaskbar' | 'windowMaximized' | 'zoomFactor'
-  | 'showTrayIcon' | 'trayMode' | 'hideAppIcon' | 'trayContent' | 'trayCustomLayout' | 'showTrayProviderBadge'
+  | 'showTrayIcon' | 'trayMode' | 'hideAppIcon' | 'trayContent' | 'trayCustomLayout' | 'showTrayProviderBadge' | 'trayFollowApp'
   | 'floatingBubbleEnabled' | 'floatingBubbleTrigger' | 'floatingBubbleContent' | 'floatingBubbleCustomLayout'
   | 'windowToggleShortcut', unknown>>;
 
@@ -40,6 +40,7 @@ function sharedPreferences(current: Input, patch: Input) {
     windowMaximized: parseBoolean(current.windowMaximized, false),
     keepAboveTaskbar: parseBoolean(patch.keepAboveTaskbar ?? current.keepAboveTaskbar, false),
     trayCustomLayout: trayLayout.normalizeTrayLayout(patch.trayCustomLayout ?? current.trayCustomLayout),
+    trayFollowApp: parseBoolean(patch.trayFollowApp ?? current.trayFollowApp, false),
     showTrayProviderBadge: parseBoolean(patch.showTrayProviderBadge ?? current.showTrayProviderBadge, false),
     floatingBubbleContent: normalizeTrayContent(patch.floatingBubbleContent ?? current.floatingBubbleContent, 'icon'),
     floatingBubbleCustomLayout: trayLayout.normalizeTrayLayout(patch.floatingBubbleCustomLayout ?? current.floatingBubbleCustomLayout),
