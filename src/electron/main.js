@@ -451,7 +451,7 @@ const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
 const {
   normalizeEdgeDockDisplayId,
   normalizeEdgeDockFloatingX,
-  normalizeEdgeDockOffset,
+  normalizeSavedEdgeDockOffset,
   normalizeEdgeDockSide,
   edgeDockSideForMode
 } = require('./edgeDock/geometry');
@@ -5516,7 +5516,7 @@ function ensureEdgeDockController() {
       }
       settings.edgeDockSide = normalizeEdgeDockSide(side);
       settings.edgeDockFloatingX = normalizeEdgeDockFloatingX(floatingX);
-      settings.edgeDockOffset = normalizeEdgeDockOffset(offset);
+      settings.edgeDockOffset = normalizeSavedEdgeDockOffset(offset);
       settings.edgeDockDisplayId = normalizeEdgeDockDisplayId(displayId);
       saveSettings();
       pushSettingsToRenderer();

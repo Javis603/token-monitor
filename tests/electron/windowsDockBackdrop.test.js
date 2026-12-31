@@ -189,6 +189,18 @@ for (const failure of ['startup timeout', 'helper exit']) {
   });
 }
 
+test('a surface tells the helper it is going before its window can go', async (t) => {
+  const f = fixture(); const kept = f.attach(); const going = f.attach(); const [child] = f.children;
+  t.after(() => kept.adapter.dispose());
+  child.report({ type: 'ready', protocol: 1 });
+  going.adapter.update(shape); going.adapter.setOpacity(1);
+  going.adapter.dispose();
+  going.win.destroyed = true;
+  assert.deepEqual(child.messages, [{ op: 'dispose', id: '2' }], 'in the same turn, and in place of what it still had to say');
+  await settle();
+  assert.equal(child.messages.length, 1);
+});
+
 test('closing all surfaces ends stdin, bounds shutdown and isolates the next helper generation', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(); const a = f.attach(); const child = f.children[0];
