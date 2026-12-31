@@ -4,6 +4,7 @@ const { orderAccountRows, defaultIdentityKey, configuredMultiAccountProviders, n
 const { alibabaVariantIdentityPart, alibabaRetiredVariantScopes } = require('../providers/alibaba/runtimeIdentity');
 const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../providers/antigravity/quotaSource');
 const { LIMIT_PROVIDER_REGISTRY, limitProviderEntry } = require('./registry');
+const { limitAccountRefreshScope } = require('./accounts');
 
 const crypto = require('node:crypto');
 const { hashKey } = require('../hashKey');
@@ -452,17 +453,26 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return normalized;
   }
 
-  function canRefreshScheduledScope(scope) {
+  function scheduledProbeScope(input) {
+    const scope = normalizeRefreshScope(input);
     const provider = scope.provider;
-    if (!configuredProviders.has(provider)) return false;
-    if (provider === 'muse' || clean(scope.accountKey || scope.accountEmail || scope.accountName)) return true;
+    if (!configuredProviders.has(provider)) return null;
+    // Cursor always returns every account. OpenCode scopes by a saved profile's
+    // original name, which a published row cannot recover. A local estimate
+    // keeps its scope so a new OAuth login cannot replace it on a timer.
+    if (provider === 'cursor' || (provider === 'opencode' && !snapshot.providers.some(row =>
+      row.provider === provider && row.source === 'local' && rowMatchesScope(row, scope)))) {
+      return limitAccountRefreshScope(provider, scope);
+    }
+    if (provider === 'muse' || clean(scope.accountKey || scope.accountEmail || scope.accountName)) return scope;
     const rows = snapshot.providers.filter(row => row.provider === provider);
     // A cached CLI report can share the snapshot with cached RPC readings
     // during an outage. One provider-wide probe owns both local readers.
-    return rows.length <= 1
+    const allowed = rows.length <= 1
       || (provider === 'opencode' && rows.some(row => row.source === 'oauth'))
       || (provider === 'antigravity' && rows.some(row => row.source === 'cli')
         && rows.every(row => row.source === 'cli' || row.source === 'rpc'));
+    return allowed ? scope : null;
   }
 
   function scheduleResetTimer() {
@@ -476,14 +486,12 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     resetTimer = setTimer(() => {
       resetTimer = null;
       for (const key of next.keys || []) attemptedResetBoundaries.add(key);
-      const scopes = new Map((next.scopes || []).map((scope) => {
-        const normalized = normalizeRefreshScope(scope);
-        return [JSON.stringify(normalized), normalized];
-      }));
-      for (const scope of scopes.values()) {
-        if (!canRefreshScheduledScope(scope)) continue;
-        void refresh(scope, 'reset-boundary');
+      const scopes = new Map();
+      for (const input of next.scopes || []) {
+        const scope = scheduledProbeScope(input);
+        if (scope) scopes.set(JSON.stringify(scope), scope);
       }
+      for (const scope of scopes.values()) void refresh(scope, 'reset-boundary');
       scheduleResetTimer();
     }, next.delayMs);
   }
@@ -538,8 +546,8 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       // skipped below still consumes its deadline instead of re-firing at once.
       recordLimitsUrgencyAttempt(burnState, due.keys, now());
       for (const [index, inputScope] of (due.scopes || []).entries()) {
-        const scope = normalizeRefreshScope(inputScope);
-        if (!canRefreshScheduledScope(scope)) continue;
+        const scope = scheduledProbeScope(inputScope);
+        if (!scope) continue;
         // A lane already running a probe is skipped whatever queued it: an
         // intent superseded by another refresh resolves its promise at once
         // while the physical probe keeps running, so inFlight alone would let an
