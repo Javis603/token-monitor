@@ -378,11 +378,12 @@ function readSessionMeta(sessionIds, deps = {}) {
         const title = columns.has('title') ? "COALESCE(title,'')" : "''";
         const directory = columns.has('directory') ? "COALESCE(directory,'')" : "''";
         const created = columns.has('time_created') ? 'time_created' : 'NULL';
+        const parentId = columns.has('parent_id') ? "COALESCE(parent_id,'')" : "''";
         const sessionRows = [];
         for (let offset = 0; offset < missing.length; offset += QUERY_CHUNK_SIZE) {
           const chunk = missing.slice(offset, offset + QUERY_CHUNK_SIZE);
           const placeholders = chunk.map(() => '?').join(',');
-          const sql = `SELECT id, ${title} AS title, ${directory} AS directory, ${created} AS created
+          const sql = `SELECT id, ${title} AS title, ${directory} AS directory, ${created} AS created, ${parentId} AS parentId
                        FROM ${shape.sessionTable} WHERE id IN (${placeholders})`;
           for (const r of db.prepare(sql).all(...chunk)) {
             if (!foundInDb.has(String(r.id))) sessionRows.push(r);
@@ -401,6 +402,8 @@ function readSessionMeta(sessionIds, deps = {}) {
           const lastUsedAt = isoFromMs(lastMessageBySession.get(id)) || startedAt;
           const meta = { startedAt, lastUsedAt, title: String(r.title || '') };
           if (r.directory) meta.projectPath = String(r.directory);
+          const parentSessionId = String(r.parentId || '').trim();
+          if (parentSessionId && parentSessionId !== id) meta.parentSessionId = parentSessionId;
           // A completion ends the turn and a waiting prompt clears one; a
           // `tool-calls` pause is still work in progress (a `false`), and a session
           // whose newest row states nothing is left without evidence rather than
@@ -456,12 +459,15 @@ function resolveSessionMetadata(sessionIds, context) {
     const lastUsedAt = meta.lastUsedAt || startedAt;
     const identity = resolveProjects ? projectIdentity(meta.projectPath) : {};
     const title = String(meta.title || '').trim();
-    if (startedAt || lastUsedAt || identity.projectId || title) {
+    const rawParentId = String(meta.parentSessionId || '').trim();
+    const parentSessionId = rawParentId && rawParentId !== sessionId ? rawParentId : '';
+    if (startedAt || lastUsedAt || identity.projectId || title || parentSessionId) {
       result.set(sessionId, {
         startedAt,
         lastUsedAt,
         ...identity,
         title,
+        ...(parentSessionId ? { parentSessionId } : {}),
         // Forwarded in both directions: `false` is evidence of an active turn
         // and has to reach the merge to clear a `true` from an earlier tick.
         ...(meta.turnEnded === undefined ? {} : { turnEnded: meta.turnEnded === true })

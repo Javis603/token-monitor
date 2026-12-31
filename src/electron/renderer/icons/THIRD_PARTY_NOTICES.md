@@ -200,7 +200,7 @@ SOFTWARE.
 
 ## Phosphor Icons
 
-The system monitor uses the Bold variants of cpu, memory, graphics-card,
+The system monitor and dashboard device selector (`devices/fleet.svg`) use the Bold variants of cpu, memory, graphics-card,
 arrows-down-up, hard-drive and devices from https://github.com/phosphor-icons/core
 via https://github.com/iconify/icon-sets (ph).
 

@@ -4140,7 +4140,7 @@ function startCollector(options) {
       if (visible === watchTriggersCollection) return true;
       watchTriggersCollection = visible;
       if (visible) {
-        if (initialCollectionComplete || intervalActivity.hasActivity()) void runTick('window-visible', { todayOnly: true });
+        if (initialCollectionComplete || intervalActivity.hasActivity()) void runTick('window-visible', { todayOnly: true, refreshWsl: true });
       } else {
         clearTimeout(debounceTimer);
         debounceTimer = null;

@@ -75,7 +75,7 @@ function fixture(t, settings = {}, options = {}) {
   // Most cases exercise opening on hover; the default grow-only mode has its own cases.
   const preferences = { notchEnabled: true, edgeDockEnabled: false, notchHoverAction: 'open', ...settings };
   const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, createNativeWave: options.createNativeWave, prefersReducedMotion: options.prefersReducedMotion || (() => options.reducedMotion !== false), platform: options.platform || 'darwin' };
-  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
+  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchAccount: (provider, id) => ({ ok: true, provider, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
   t.after(() => controller.dispose());
   const setData = controller.setData;
   controller.setData = (value) => {
@@ -466,19 +466,19 @@ test('Notch owns only the panel shell and ignores obsolete detail reports', (t) 
 test('side and top IPC coexist, reject other senders and dispose only their own handlers', async (t) => {
   const { controller, ipcMain, deps, preferences, windows } = fixture(t);
   preferences.edgeDockEnabled = true;
-  const side = createEdgeDockController({ ...deps, onSwitchCodexAccount: () => ({ ok: true, side: true }) });
+  const side = createEdgeDockController({ ...deps, onSwitchAccount: () => ({ ok: true, side: true }) });
   t.after(() => side.stop());
   side.sync();
-  const sideHandler = ipcMain.handlers.get('edgeDock:switchCodexAccount');
-  const handler = ipcMain.handlers.get('topNotch:switchCodexAccount');
-  assert.deepEqual(await handler({ sender: windows[0].webContents }, { accountId: 'b' }), { ok: true, id: 'b' });
+  const sideHandler = ipcMain.handlers.get('edgeDock:switchAccount');
+  const handler = ipcMain.handlers.get('topNotch:switchAccount');
+  assert.deepEqual(await handler({ sender: windows[0].webContents }, { provider: 'antigravity', accountId: 'b' }), { ok: true, provider: 'antigravity', id: 'b' });
   assert.equal((await handler({ sender: {} }, { accountId: 'b' })).ok, false);
   controller.stop(); controller.sync();
   assert.equal(ipcMain.listenerCount('topNotch:ready'), 1);
-  assert.equal(ipcMain.handlers.get('edgeDock:switchCodexAccount'), sideHandler);
+  assert.equal(ipcMain.handlers.get('edgeDock:switchAccount'), sideHandler);
   controller.dispose();
-  assert.equal(ipcMain.handlers.has('topNotch:switchCodexAccount'), false);
-  assert.equal(ipcMain.handlers.get('edgeDock:switchCodexAccount'), sideHandler);
+  assert.equal(ipcMain.handlers.has('topNotch:switchAccount'), false);
+  assert.equal(ipcMain.handlers.get('edgeDock:switchAccount'), sideHandler);
 });
 
 test('empty custom summary hides both ears while retaining provider data and hover expansion', (t) => {
@@ -818,7 +818,7 @@ test('top and side reuse projection with independent ordered selections', () => 
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const fn = source.slice(source.indexOf('function createDockProjection('), source.indexOf('function updateEdgeDockCells('));
   const settings = { edgeDockItems: [{ type: 'stat', metric: 'today' }], notchItems: [{ type: 'stat', metric: 'sessions', groupBy: 'client' }] };
-  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, createEdgeDockCellBuilder, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null, codexPresentationActiveAccountId: null, desktopLiveRate: { sample: null, history: [] } };
+  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, createEdgeDockCellBuilder, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, accountSwitchCellOptions: () => ({ codexManagedAccounts: [] }), desktopLiveRate: { sample: null, history: [] } };
   vm.createContext(context);vm.runInContext(fn, context);
   const { buildCells, options } = context.createDockProjection(stats());
   assert.equal(buildCells(options)[0].id, 'stat:today');
@@ -2466,8 +2466,8 @@ test('summary readings and standalone rings follow the same pending or active Co
       settings: preferences, notchRateTimer: null, notchRateTrackers: new Map(), clearTimeout() {},
       notchSummaryMode, notchSummaryLayout: summaryLayout, trayLayoutApi: trayLayout, buildNotchData,
       compactTokenDisplayOptions: () => ({}), normalizeCurrency: value => value,
-      codexAccountsForRenderer: () => accounts, codexPresentationPendingAccountId: pending,
-      codexPresentationActiveAccountId: 'old-login', syncProvenanceActive: () => true
+      accountSwitchCellOptions: () => ({ codexManagedAccounts: accounts, activeCodexAccountId: activeId }),
+      syncProvenanceActive: () => true
     };
     vm.runInNewContext(code, context);
     for (const cells of [[], [expected]]) {
@@ -2484,6 +2484,53 @@ test('summary readings and standalone rings follow the same pending or active Co
   }
 });
 
+
+test('a Notch summary set to the current account follows the Antigravity CLI login and falls back to the lowest', () => {
+  const reading = trayLayout.createTrayLayoutItem('percent');
+  Object.assign(reading.source, { provider: 'antigravity', accountMode: 'active' });
+  const preferences = { deviceId: 'here', currency: 'USD', notchSummaryMode: 'custom',
+    notchCustomLayout: { version: trayLayout.VERSION, items: [reading] } };
+  const input = stats();
+  input.limits.providers = [['a', 70], ['b', 5]].map(([accountKey, remainingPercent]) => (
+    { provider: 'antigravity', status: 'ok', accountKey, windows: [{ kind: 'session', remainingPercent }] }));
+  input.limits.providers.push({ provider: 'antigravity', status: 'unavailable', accountKey: 'no-quota', windows: [] });
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const code = main.slice(main.indexOf('function notchDataFor('), main.indexOf('function toggleDockRateMode('));
+  for (const [activeAccountKey, expected] of [['a', 70], ['b', 5], ['no-row', 5], ['no-quota', 5], [null, 5]]) {
+    const context = {
+      settings: preferences, notchRateTimer: null, notchRateTrackers: new Map(), clearTimeout() {},
+      notchSummaryMode, notchSummaryLayout: summaryLayout, trayLayoutApi: trayLayout, buildNotchData,
+      compactTokenDisplayOptions: () => ({}), normalizeCurrency: value => value, syncProvenanceActive: () => true,
+      accountSwitchCellOptions: () => ({ codexManagedAccounts: [], antigravityCli: { activeAccountKey, accounts: [] } })
+    };
+    vm.runInNewContext(code, context);
+    assert.equal(context.notchDataFor(input, []).summary.items.find(item => item.type === 'text').measure.value, expected);
+  }
+});
+
+test('a custom tray layout drops the current Antigravity account with the last saved one, like the docks', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const code = app.slice(app.indexOf('function renderCustomTrayLayout('), app.indexOf('function barsDataUrlForMode('));
+  const reading = trayLayout.createTrayLayoutItem('percent');
+  Object.assign(reading.source, { provider: 'antigravity', accountMode: 'active' });
+  const input = stats();
+  input.limits.providers = [['a', 70], ['synced', 5]].map(([accountKey, remainingPercent]) => (
+    { provider: 'antigravity', status: 'ok', accountKey, windows: [{ kind: 'session', remainingPercent }] }));
+  for (const [accounts, expected] of [[[{ id: 'a' }], '70%'], [[], '5%']]) {
+    let value;
+    const context = {
+      state: { settings: {} }, localLiveCodexProvider: () => null, trayProviderImages: {}, pluginTrayViews: () => ({}),
+      legacyAccountOwners: { antigravity: { cli: { accounts, activeAccountKey: 'a' } } },
+      currentCurrency: () => 'USD', compactTokenDisplayOptions: () => ({}), displayLiveTokenRateSamples: () => ({}),
+      trayLayoutApi: { ...trayLayout, resolveTrayLayout: (...args) => {
+        value = trayLayout.resolveTrayLayout(...args).items[0].text;
+        return { items: [] };
+      } }
+    };
+    vm.runInNewContext(`${code}; renderCustomTrayLayout`, context)(input, { version: trayLayout.VERSION, items: [reading] });
+    assert.equal(value, expected);
+  }
+});
 
 test('unsupported platforms keep Notch disabled without reads, windows or polling', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 10000 });
@@ -2653,8 +2700,7 @@ test('restoring a rate summary starts a new baseline instead of reporting usage 
     notchRateTimer: null, notchRateTrackers: new Map(), notchController: { isRunning: () => false },
     clearTimeout() {}, notchSummaryMode, notchSummaryLayout: summaryLayout, trayLayoutApi: trayLayout, tokenRateApi,
     buildNotchData, compactTokenDisplayOptions: () => ({}), normalizeCurrency: value => value,
-    codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null,
-    codexPresentationActiveAccountId: null, syncProvenanceActive: () => false
+    accountSwitchCellOptions: () => ({ codexManagedAccounts: [] }), syncProvenanceActive: () => false
   };
   const project = vm.runInNewContext(`${code}; notchDataFor`, context);
   const input = (tokens, duration) => ({ periods: { today: {

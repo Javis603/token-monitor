@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { createCodexAccountControl } = require('../../src/electron/providers/codex/accountControl');
+const { createAccountControl } = require('../../src/electron/renderer/limits/accountControl');
 
 function fakeElement(tagName) {
   const classes = new Set();
@@ -56,15 +56,16 @@ test('shared Codex account control keeps hover, locking, active and failure beha
   let renderCount = 0;
   let resolveSwitch;
   const translations = {
-    'limits.codex.activeAccountHint': 'Local',
-    'limits.codex.switchAccount': 'Switch',
-    'limits.codex.switching': 'Switching',
-    'limits.codex.switchFailed': 'Failed',
-    'limits.codex.switchFailedShort': 'Failed',
-    'limits.codex.switchAccountTitle': 'Switch account',
-    'settings.codex.unnamedAccount': 'Unnamed'
+    'limits.account.activeAccountHint': 'Local',
+    'limits.account.switchAccount': 'Switch',
+    'limits.account.switching': 'Switching',
+    'limits.account.switchFailed': 'Failed',
+    'limits.account.switchFailedShort': 'Failed',
+    'limits.account.switchAccountTitle': 'Switch account',
+    'settings.account.unnamedAccount': 'Unnamed'
   };
-  const control = createCodexAccountControl({
+  const control = createAccountControl({
+    providerLabel: 'Codex',
     document: fakeDocument(),
     requestAnimationFrame: (callback) => callback(),
     translate: (key) => translations[key] || key,

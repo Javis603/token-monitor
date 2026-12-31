@@ -128,10 +128,14 @@ test('visible collection scans on reveal, then retains hidden writes for Smart c
   t.mock.timers.tick(2000);
   await f.handle.whenIdle();
   assert.equal(f.seen, 3, 'hiding cancels a pending watch scan');
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 4, 'the pending write survives the switch to Smart');
+
   f.change();
   t.mock.timers.tick(2000);
   await f.handle.whenIdle();
-  assert.equal(f.seen, 3);
+  assert.equal(f.seen, 4);
 
   f.interval();
   await f.handle.whenIdle();

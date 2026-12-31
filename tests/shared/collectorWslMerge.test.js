@@ -181,6 +181,29 @@ test('a coalesced manual refresh reads fresh WSL usage with a valid Today anchor
   assert.equal(lastSummary.today.clients.gemini, 15);
 });
 
+test('revealing a Live-while-visible surface refreshes enabled WSL usage', async (t) => {
+  let tokens = 9;
+  let summary;
+  const runtime = startCollector({
+    clients: 'claude,gemini', platform: 'win32', allTimeSince: '2025-01-01', intervalMs: 3600000,
+    visibilityAdaptive: true, watchEnabled: false, watchTriggersCollection: false,
+    wslScanEnabled: true, awaitWslScan: true, historyEnabled: false, limitsEnabled: false,
+    anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    runTokscale: windowsTokscale,
+    collectWslUsage: async () => ({ bundle: bundleWith(tokens), detected: ['gemini'] }),
+    probeWslState: () => 'ok',
+    onUpdate(result) { summary = result; }
+  });
+  t.after(async () => { runtime.stop(); await runtime.whenIdle(); });
+  await runtime.whenIdle();
+  assert.equal(summary.today.clients.gemini, 9);
+
+  tokens = 15;
+  assert.equal(runtime.setLiveWhileVisible(true), true);
+  await runtime.whenIdle();
+  assert.equal(summary.today.clients.gemini, 15);
+});
+
 test('wslScanEnabled:false skips the WSL scan entirely', async () => {
   let wslCalls = 0;
   const summary = await collectUsageOnce({

@@ -34,8 +34,12 @@
         <div class="lb-controls">
           <div class="lb-kinds" data-group="view"></div>
           <div class="lb-tabs" data-group="scope"></div>
-          <div class="lb-search" id="lbSearch" role="search"><input type="search" autocomplete="off" spellcheck="false" enterkeyhint="go"><div class="lb-found lb-glass" hidden></div></div>
+          <div class="lb-view-actions">
+            <button type="button" id="lbReplay" hidden></button>
+            <div class="lb-search" id="lbSearch" role="search"><input type="search" autocomplete="off" spellcheck="false" enterkeyhint="go"><div class="lb-found lb-glass" hidden></div></div>
+          </div>
         </div>
+        <div id="lbReplayHost" class="rank-host"></div>
         <div id="lbHead" class="lb-row lb-head"></div>
         <div id="lbRows" aria-live="off"></div>
         <div id="lbPin"></div>

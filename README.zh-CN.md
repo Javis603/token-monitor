@@ -34,7 +34,7 @@
 
 ## Token Monitor 是什么？
 
-一款桌面应用，实时显示 Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio 等 59+ 种 AI 编程工具的 Token 用量与 AI 工具额度，具备实时多设备同步与历史使用趋势功能，并支持按工具、设备、模型、会话或项目分项显示。它出现在你目光所及之处：主窗口、MacBook 刘海、菜单栏或系统托盘、屏幕边缘、悬浮小窗，以及原生 macOS 小部件。
+一款桌面应用，实时显示 Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio 等 60+ 种 AI 编程工具的 Token 用量与 AI 工具额度，具备实时多设备同步与历史使用趋势功能，并支持按工具、设备、模型、会话或项目分项显示。它出现在你目光所及之处：主窗口、MacBook 刘海、菜单栏或系统托盘、屏幕边缘、悬浮小窗，以及原生 macOS 小部件。
 
 ## 支持的工具
 
@@ -99,6 +99,7 @@
     <img src=".github/assets/tools-icon/manus.png" width="40" alt="Manus" title="Manus" />
     <img src=".github/assets/tools-icon/hark.png" width="40" alt="Hark" title="Hark" />
     <img src=".github/assets/tools-icon/opendesign.png" width="40" alt="OpenDesign" title="OpenDesign" />
+    <img src=".github/assets/tools-icon/vercel.png" width="40" alt="Vercel AI Gateway" title="Vercel AI Gateway" />
     <img src=".github/assets/tools-icon/thirdparty.gif" width="40" alt="第三方 API" title="第三方 API" />
 </p>
 
@@ -122,7 +123,7 @@
 
 <table>
 <tr>
-<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="额度与额度历史"><br><sub><b>额度 &amp; 额度历史</b>：多账号并列，悬停查看本周期消耗曲线与最近 14 天实测用量，Codex 可一键切换本机账号</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="额度与额度历史"><br><sub><b>额度 &amp; 额度历史</b>：多账号并列，悬停查看本周期消耗曲线与最近 14 天实测用量，Codex 与 Antigravity CLI 可一键切换本机账号</sub></td>
 <td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="会话视图"><br><sub><b>会话</b>：搜索、按 Token 排序、按工具筛选并展开单条提问明细</sub></td>
 </tr>
 </table>
@@ -200,8 +201,8 @@ brew install --cask token-monitor
 
 ### 额度、趋势与导出
 
-- **AI 工具额度检测**：涵盖 Claude Code、Codex、Cursor、OpenRouter、第三方 API、GLM、Kimi 等 36+ 家提供方的会话、每日、每周、账单与 credits 窗口，支持多个 OpenRouter／第三方 profile，以及余额型账户（Claude credits、DeepSeek 预付余额与消费历史、第三方余额）
-- **多账号与 Codex 账号切换**：同一提供方可追踪多个账号、各自显示额度；已加入追踪的 Codex 账号还能一键切换为本机使用账号，免重新登录授权
+- **AI 工具额度检测**：涵盖 Claude Code、Codex、Cursor、OpenRouter、第三方 API、GLM、Kimi 等 37+ 家提供方的会话、每日、每周、账单与 credits 窗口，支持多个 OpenRouter／第三方 profile，以及余额型账户（Claude credits、DeepSeek 预付余额与消费历史、第三方余额）
+- **多账号与本机账号切换**：同一提供方可追踪多个账号、各自显示额度；已加入追踪的 Codex 或 Antigravity CLI 账号还能一键切换为本机使用账号，免重新登录授权
 - **额度历史**：在额度视图或侧边栏悬停或点击账号，即可查看本周期的趋势与最近 14 天的实测用量；历史只存于本地、绝不上传
 - **网络代理**：在“设置 → 常规”设置代理，让 AI 工具额度、账号请求与桌面端 Hub 同步经代理发出
 - **Codex 重置预测**：可选开启的第三方重置预测，显示预计重置时间、重置类型（Regular 或 Banked）与上次重置时间
@@ -308,6 +309,7 @@ Token Monitor 对 Token 用量、账户额度和会话明细分别支持：
 | <img src=".github/assets/tools-icon/manus.png" width="28" alt="Manus" /> | Manus | Manus 积分（月度 + 每日／周期刷新额度 + 余额）；桌面会话（macOS／Windows）或手动网页会话（所有 OS） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/hark.png" width="28" alt="Hark" /> | Hark | Hark Pro 的每日与每月 token 池；macOS 桌面会话或粘贴的会话 cookie | — | ✅ | — |
 | <img src=".github/assets/tools-icon/opendesign.png" width="28" alt="OpenDesign" /> | OpenDesign | 当前工作区的 5 小时／每周订阅额度；手动 Cookie | — | ✅ | — |
+| <img src=".github/assets/tools-icon/vercel.png" width="28" alt="Vercel AI Gateway" /> | Vercel AI Gateway | Vercel AI Gateway API 密钥（通过 /v1/credits 读取 Gateway 余额、Token Pass 月度额度与 5 小时限额） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/thirdparty.gif" width="28" alt="第三方 API" /> | 第三方 API | New API / Sub2API 兼容账号预设方案（包括兼容的 One API 分支）、New API 密钥预设方案与自定义余额端点 | — | ✅ | — |
 
 <details>
@@ -353,7 +355,7 @@ Token Monitor 对 Token 用量、账户额度和会话明细分别支持：
 | 原生运行中／等待输入状态 | Claude Code, Codex, Antigravity | T3 Code 内的 Antigravity ACP 仅报告运行中和空闲状态。 |
 | 父会话／子代理分组 | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent；具有可验证父会话链接的 T3 Code 会话 | Claude Code 的分组通过 T3 Code 提供。 |
 | 同一对话的续接记录分组 | Codex；具有已验证线程链接的 T3 Code 会话 | — |
-| 切换本地账号 | Codex | 可切换至已添加到 Token Monitor 的账号。 |
+| 切换本地账号 | Codex、Antigravity CLI | 可切换至已添加到 Token Monitor 的账号。 |
 | 额度重置时间／倒计时 | 提供重置时间的来源，例如 Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | 可用额度重置券 | Claude Code, Codex | 显示剩余次数及到期时间，仅供查看。 |
 | 额度重置预测 | Codex | 可选的 codex-resets.com 第三方预测。 |
