@@ -30,7 +30,7 @@ class SystemElement extends FixtureElement {
 }
 
 /** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] @param {InstanceType<typeof FixtureElement>|null} [share] */
-function renderer(tokenMonitor, pane = null, share = null) {
+function renderer(tokenMonitor, pane = null, share = null, motion = new EventTarget()) {
   class Meter extends FixtureElement {
     constructor() { super('system-meter', null); }
     /** @param {string} selector */
@@ -83,7 +83,7 @@ function renderer(tokenMonitor, pane = null, share = null) {
       TokenMonitorLiveRateCard: { describe: () => ({ live: false, reading: '', rows: [] }) },
       tokenMonitor
     },
-    matchMedia: () => ({ addEventListener() {} }),
+    matchMedia: () => motion,
     queueMicrotask: pane ? queueMicrotask : () => {},
     setTimeout: pane || share ? setTimeout : () => {},
     clearTimeout
@@ -204,6 +204,36 @@ test('storage alone skips live sampling and shares the Home reading in mixed vie
   assert.equal(rail.lastChild.textContent, '—');
   assert.match(bubble.textContent, /system.unavailable/);
   assert.match(home.textContent, /system.storage.*—.*—/);
+});
+
+test('motion changes preserve the latest storage-only reading even when unavailable', async () => {
+  const motion = new EventTarget();
+  let reads = 0;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead(/** @type {{storageOnly?:boolean}} */ request) {
+      reads++;
+      if (request.storageOnly) return { storage: reads === 2 ? { total: 100, free: 10 } : null, refreshAfterMs: 30000 };
+      const local = { deviceId: 'local', at: Date.now(), storage: { total: 100, free: 32 } };
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote: [] };
+    }
+  }, null, null, motion);
+  const rail = (/** @type {string} */ key) => monitor.meter('rail', key, () => new FixtureElement('svg', null));
+  const cpu = rail('sysCpu'), storage = rail('sysStorage');
+  cpu.connectedCallback();
+  storage.connectedCallback();
+  monitor.visibility(false);
+  await settle();
+  assert.equal(storage.lastChild.textContent, '68%');
+  cpu.disconnectedCallback();
+  for (const expected of ['90%', '—']) {
+    monitor.visibility(false);
+    await settle();
+    assert.equal(storage.lastChild.textContent, expected);
+    motion.dispatchEvent(new Event('change'));
+    assert.equal(storage.lastChild.textContent, expected);
+  }
+  assert.equal(reads, 3);
 });
 
 test('storage-only Dock follows the shared deadline and wakes for live meters', async t => {

@@ -55,6 +55,9 @@
   const meters = new Set();
   /** @type {SystemSnapshot|undefined} */
   let snapshot;
+  // A storage-only Dock can receive newer capacity without a live snapshot.
+  /** @type {SystemReading['storage']} */
+  let meterStorage;
   let generation = 0;
   let active = false, session = 0;
   /** @type {ReturnType<typeof setTimeout>|undefined} */
@@ -737,10 +740,11 @@
     }
     paintRates(node,row);
   }
-  /** @param {HTMLElement} node @param {SystemReading['storage']} [storage] */
-  function paintMeter(node,storage=snapshot?.local?.storage) {
+  /** @param {HTMLElement} node */
+  function paintMeter(node) {
     const key = /** @type {string} */ (node.dataset.key), mode = node.getAttribute('mode');
     const row = snapshot?.local;
+    const storage = meterStorage;
     if (mode==='home') {
       if (row) paintHome(node,row);
       else node.replaceChildren(el('span','sm-dim',t('unavailable')));
@@ -816,6 +820,7 @@
   }
   function clearSnapshot() {
     snapshot = undefined;
+    meterStorage = undefined;
     for (const node of meters) paintMeter(node);
   }
   // Invalidate already painted readings on a binding push, even during a read.
@@ -861,7 +866,8 @@
       if (!enabled && visible.every(n=>n.dataset.key==='sysStorage')) {
         const result = await api.systemRead({storageOnly:true});
         if (started!==session || !result) return;
-        for (const node of visible) paintMeter(node,result.storage);
+        meterStorage = result.storage;
+        for (const node of visible) paintMeter(node);
         // Keep checking hidden or newly attached live meters at their normal cadence.
         if (!enabled && meters.size===visible.length && visible.every(n=>meters.has(n))) {
           delay = Math.max(delay,result.refreshAfterMs);
@@ -890,6 +896,7 @@
       if (started === session && next && acceptGeneration(next.generation)) {
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
+        meterStorage=next.local?.storage;
         for (const row of next.history) record(row);
         if (next.local) record(next.local);
         for (const row of next.remote) record(row);
