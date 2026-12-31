@@ -557,6 +557,17 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
 }
 .status { display: none; margin-top: 4px; color: var(--muted); font-size: 0.6875rem; }
 .status.error { display: block; }
+.stale-sources {
+  flex: none;
+  max-height: 4.5em;
+  overflow-y: auto;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  border-inline-start: 2px solid var(--orange);
+  padding-inline-start: 8px;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
 .title-controls {
   -webkit-app-region: no-drag;
   position: relative;

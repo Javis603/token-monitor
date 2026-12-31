@@ -15,7 +15,7 @@
   const LEADERBOARD = '.leaderboard-json';
   const SURFACES = {
     widget: [
-      SELECTS, PLUGIN_TABLE, LEADERBOARD, 'textarea', '.sync-content-dialog',
+      SELECTS, PLUGIN_TABLE, LEADERBOARD, 'textarea', '.sync-content-dialog', '.stale-sources',
       '.view-switcher-menu', '.live-token-rate-card-body', '.settings-help-popover',
       '.app-update-popover', '.app-update-popover-body', '.tray-composer-popover',
       '.tray-composer-picker-list', '.appearance-color-picker', '.vendor-color-list',

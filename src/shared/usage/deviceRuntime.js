@@ -18,6 +18,12 @@ function createDeviceRuntime(options = {}, deps = {}) {
   let updatedGeneration = 0;
   let historyGeneration = 0;
 
+  function forwardStaleSources(sources) {
+    try { options.onStaleSources?.(sources); } catch (error) {
+      try { options.onError?.(error, 'usage-status'); } catch (_) {}
+    }
+  }
+
   function forwardDiagnosticEvent(event) {
     if (!active) return;
     try {
@@ -84,6 +90,9 @@ function createDeviceRuntime(options = {}, deps = {}) {
     const configured = {
       ...nextUsageOptions,
       ...runtimeOptions,
+      ...(typeof options.onStaleSources === 'function' ? { onStaleSources(sources) {
+        if (active && generation === usageGeneration) forwardStaleSources(sources);
+      } } : {}),
       ...(typeof options.onSessionActivity === 'function' ? { onSessionActivity(patch) {
         if (!active || generation !== usageGeneration) return;
         if (!deviceState.updateActivity(patch, { epoch })) return;
@@ -176,6 +185,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
     // callbacks from a custom or non-cooperative collector harmless even if its
     // physical work takes longer to stop.
     usageGeneration += 1;
+    forwardStaleSources([]);
     const previousUsageRuntime = usageRuntime;
     previousUsageRuntime?.stop?.();
     let startBarrier = null;
@@ -211,11 +221,12 @@ function createDeviceRuntime(options = {}, deps = {}) {
   // Clearing `active` first is what severs the downstream callbacks; the child
   // stops are cleanup. `options` reaches the collector only: `skipCloseWatchers`
   // is its concern, not part of a teardown protocol the other two share.
-  function stop(options = {}) {
+  function stop(stopOptions = {}) {
     if (!active) return;
     active = false;
     deviceState.stop();
-    usageRuntime?.stop?.(options);
+    usageRuntime?.stop?.(stopOptions);
+    forwardStaleSources([]);
     limitsRuntime?.stop?.();
     sink?.stop?.();
   }

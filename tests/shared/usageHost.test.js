@@ -640,3 +640,22 @@ test('a real worker sends a bounded activity patch without transforming or captu
     assert.ok(JSON.stringify(patches[0]).length < 250);
   } finally { host.stop(); await host.whenIdle(); }
 });
+
+test('worker source warnings reach the owner independently of usage and stop at replacement', async () => {
+  FakeWorker.reset();
+  const coordinator = createUsageHostCoordinator({ Worker: FakeWorker });
+  const states = [];
+  const host = coordinator.create({ onStaleSources: sources => states.push(sources) });
+  await flush();
+  const worker = FakeWorker.last();
+  assert.equal(worker.workerData.callbacks.staleSources, true);
+  assert.equal(Object.hasOwn(worker.workerData.options, 'onStaleSources'), false);
+  const staleSources = [{ client: 'codex', consecutiveTimeouts: 2, lastSuccessAt: null, catchingUp: true }];
+  worker.reply({ type: 'staleSources', staleSources, diagnostics: { staleSources } });
+  assert.deepEqual(host.getDiagnostics().staleSources, staleSources);
+  host.stop();
+  worker.reply({ type: 'staleSources', staleSources: [] });
+  worker.reply({ type: 'stopped' });
+  await host.whenIdle();
+  assert.deepEqual(states, [staleSources]);
+});

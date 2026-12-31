@@ -32,5 +32,18 @@
     return STATUS_TAGS[status] || null;
   }
 
-  return { clientStatusTag };
+  function staleSourceText(sources, labels, locale, t) {
+    if (!sources?.length) return '';
+    const format = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' });
+    return sources.map(({ client, lastSuccessAt, catchingUp }) => {
+      const captured = Date.parse(lastSuccessAt);
+      const time = Number.isFinite(captured)
+        ? t('status.lastCapture', { time: format.format(captured) })
+        : t('status.noCapture');
+      const stale = t('status.staleSource', { client: labels[client] || client });
+      return [stale, time, catchingUp && t('status.catchingUp')].filter(Boolean).join(' · ');
+    }).join('\n');
+  }
+
+  return { clientStatusTag, staleSourceText };
 });

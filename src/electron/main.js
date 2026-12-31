@@ -2523,6 +2523,7 @@ let sseAbortController = null;
 let sseRetryTimer = null;
 let streamConnected = false;
 let streamFailure = null;
+let staleSources = [];
 let lastCollectedDevice = null;
 /** @type {ReturnType<typeof connectLeaderboard> | null} */
 let leaderboard = null;
@@ -3402,6 +3403,13 @@ function createDesktopDeviceRuntime(usageOptions, delivery) {
     transformUsage: usageTransform.transform,
     usageOptions,
     onSessionActivity: publishLocalSessionActivity,
+    onStaleSources(sources) {
+      if (!sources.length && !staleSources.length) return;
+      staleSources = sources;
+      // A failed scan may have no new accounting snapshot to publish.
+      syncStatsPublication.flush();
+      sendPush({ event: 'status', data: { connected: streamConnected, mode, ...streamFailure, staleSources } });
+    },
     hasRetainedSnapshots: () => rendererSnapshots.hasSnapshots(),
     onDiagnosticEvent: recordDiagnosticEvent,
     onError: usageOptions.onError,
@@ -4334,7 +4342,7 @@ function sendStatus(connected, extra) {
   // ahead of it: a batched remote reason arriving after a disconnect would mark
   // the stream connected again.
   syncStatsPublication.flush();
-  sendPush({ event: 'status', data: { connected: streamConnected, mode, ...(extra || {}) } });
+  sendPush({ event: 'status', data: { connected: streamConnected, mode, ...(extra || {}), staleSources } });
 }
 
 // `options` is forwarded verbatim to the runtime; the quit path passes
@@ -8651,7 +8659,7 @@ app.whenReady().then(() => {
       lookupModelPricing, getPricingRevision: () => pricingFingerprint({ pricingPath: customPricingPath() })
     });
   });
-  ipcMain.handle('stream:status', () => ({ connected: streamConnected, mode, ...(streamFailure || {}) }));
+  ipcMain.handle('stream:status', () => ({ connected: streamConnected, mode, ...streamFailure, staleSources }));
   ipcMain.handle('serviceStatus:get', (_event, options) => serviceStatusClient.getServiceStatus({
     force: Boolean(options?.force),
     providerIds: Array.isArray(options?.providerIds) ? options.providerIds : null

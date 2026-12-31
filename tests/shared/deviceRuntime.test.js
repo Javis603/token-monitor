@@ -389,3 +389,18 @@ test('Dots visibility delegates to the active producer without stopping it', asy
   runtime.stop();
   assert.equal(await runtime.setCodexDotsVisible(true), false);
 });
+
+test('source warnings clear on reconfigure and stop without sending any accounting records', () => {
+  const states = [];
+  const { runtime, usageOptionsHistory, records } = harness({ onStaleSources: sources => states.push(sources) });
+  const stale = [{ client: 'claude', consecutiveTimeouts: 1, lastSuccessAt: null, catchingUp: false }];
+  usageOptionsHistory[0].onStaleSources(stale);
+  runtime.reconfigureUsage({ clients: 'codex' });
+  usageOptionsHistory[0].onStaleSources(stale);
+  const next = [{ ...stale[0], client: 'codex' }];
+  usageOptionsHistory[1].onStaleSources(next);
+  runtime.stop();
+  usageOptionsHistory[1].onStaleSources(next);
+  assert.deepEqual(states, [stale, [], next, []]);
+  assert.deepEqual(records, []);
+});
