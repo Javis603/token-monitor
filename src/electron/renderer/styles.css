@@ -324,6 +324,7 @@ html.is-mac-legacy .shell {
   border-radius: 10px;
   clip-path: inset(0 round 10px);
 }
+
 .floating-bubble-tab {
   -webkit-app-region: no-drag;
   -webkit-appearance: none;
@@ -350,17 +351,17 @@ html.is-mac-legacy .shell {
   font-size: 13px;
   font-weight: 700;
   line-height: 1;
-  max-width: 100%;
+  flex: none;
+  width: max-content;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: clip;
-  padding: 0 2px;
 }
-.floating-bubble-tab span.bars { padding: 0; }
+.floating-bubble-tab span.bars { max-width: calc(100% - 8px); }
 .floating-bubble-tab span.bars img {
   display: block;
   width: auto;
   height: 24px;
+  max-width: 100%;
+  object-fit: contain;
 }
 .floating-bubble-tab.dragging { cursor: grabbing; }
 html.floating-bubble-collapsed-left,

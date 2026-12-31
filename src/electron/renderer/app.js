@@ -10135,24 +10135,33 @@ function reportFloatingBubbleSize() {
   if (!state.floatingBubble.collapsed) return;
   const el = els.floatingBubbleContent;
   const mode = state.settings?.floatingBubbleContent || 'icon';
-  // Height is constant; only the width tracks the content.
+  // Measure intrinsically even when the previous window is narrower. The
+  // generated image may already be scaled down to fit the display.
   let width = BUBBLE_CONTENT_MIN_W;
-  if (mode !== 'icon' && el) {
-    const pad = window.TokenMonitorTrayText.isGeneratedTrayIconMode(mode) ? 8 : BUBBLE_CONTENT_PAD_X * 2;
-    width = Math.max(BUBBLE_CONTENT_MIN_W, Math.ceil(el.scrollWidth) + pad);
+  if (el) {
+    el.style.zoom = '';
+    const image = el.querySelector('img');
+    if (image) {
+      if (!image.naturalHeight) return;
+      width = Math.max(width, image.naturalWidth * BUBBLE_GENERATED_IMAGE_CSS_HEIGHT / image.naturalHeight + 8);
+    } else if (mode !== 'icon') {
+      width = Math.max(width, el.getBoundingClientRect().width + BUBBLE_CONTENT_PAD_X * 2);
+      if (width > window.innerWidth) el.style.zoom = String(window.innerWidth / width);
+    }
   }
   window.tokenMonitor.setFloatingBubbleCollapsedSize?.({ width, height: BUBBLE_CONTENT_HEIGHT });
 }
 
 function refreshFloatingBubbleBitmapForDeviceScale() {
-  if (!state.floatingBubble.collapsed || !state.stats) return;
+  if (!state.floatingBubble.collapsed) return;
   const mode = state.settings?.floatingBubbleContent || 'icon';
-  if (!window.TokenMonitorTrayText.isGeneratedTrayIconMode(mode)) return;
+  if (!state.stats || !window.TokenMonitorTrayText.isGeneratedTrayIconMode(mode)) return reportFloatingBubbleSize();
   // Moving the collapsed window between displays can change devicePixelRatio
   // without changing its CSS dimensions. Repaint only when the backing height
   // actually changes, which also avoids a size-report/resize loop.
   const bitmapHeight = currentFloatingBubbleBitmapHeight();
   if (bitmapHeight !== floatingBubbleRenderedBitmapHeight) renderFloatingBubbleContent();
+  else reportFloatingBubbleSize();
 }
 
 const stopFloatingBubbleDeviceScaleWatcher = window.TokenMonitorTrayComposer.watchDeviceScaleChanges({
