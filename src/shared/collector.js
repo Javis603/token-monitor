@@ -103,6 +103,7 @@ const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
+const { mergeStepCodeGraphResult, mergeStepCodeScanResult } = require('./providers/stepcode/usage');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
 const { hostDeviceKind } = require('./deviceHardware');
 const {
@@ -447,15 +448,42 @@ function runTokscale({
   emptyResult = { entries: [] },
   // Flags clap must see before `--client`: when a binary rejects one of them,
   // that is the error it reports even if a fork-only client follows.
-  leadingFlags = []
+  leadingFlags = [],
+  now,
+  env: sourceEnv,
+  platform: sourcePlatform,
+  lookupModelPricing: pricingLookup
 }) {
   throwIfAborted(signal);
+  const normalizedClients = normalizeClientsCsv(clients);
+  const requestedIds = normalizedClients ? normalizedClients.split(',') : [];
+  const includesStepCode = requestedIds.includes('stepcode');
+  const externalClients = requestedIds.filter((client) => client !== 'stepcode').join(',');
+  const nowMs = now instanceof Date ? now.getTime()
+    : typeof now === 'number' && Number.isFinite(now) ? now
+      : typeof now === 'string' && Number.isFinite(Date.parse(now)) ? Date.parse(now) : Date.now();
+  const mergeStepCode = (result) => (
+    includesStepCode
+      ? mergeStepCodeScanResult(result, {
+        flags,
+        leadingFlags,
+        timeZone,
+        homeDir,
+        env: sourceEnv || process.env,
+        platform: sourcePlatform || process.platform,
+        customScanPaths,
+        nowMs,
+        lookupModelPricing: pricingLookup,
+        pricingTimeoutMs: Math.min(commandTimeoutMs || 1500, 1500)
+      })
+      : result
+  );
   const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
   if (liveScan) command.env = liveScanEnvironment(command.env);
-  const requested = tokscaleClientFilter(clients);
-  if (!requested) return Promise.resolve(emptyResult);
+  const requested = tokscaleClientFilter(externalClients);
+  if (!requested) return Promise.resolve().then(() => mergeStepCode(emptyResult));
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
-  if (!clientFilter) return Promise.resolve(emptyResult);
+  if (!clientFilter) return Promise.resolve().then(() => mergeStepCode(emptyResult));
   // Asking for the join is what makes the scan resolve and label workspaces, so
   // the Projects opt-out has to be applied here rather than on the way out: a
   // scan that still resolved them and had its answer discarded would keep
@@ -500,7 +528,7 @@ function runTokscale({
         onTerminationUnconfirmed
       })
     ))
-  ), signal, cursorLifecycleHeld || (offline && flags.includes('--home')));
+  ), signal, cursorLifecycleHeld || (offline && flags.includes('--home'))).then(mergeStepCode);
 }
 
 // The vendored fork reports several date windows from one parse
@@ -573,13 +601,31 @@ async function runTokscaleWindows({ windows, flags = [], ...input }) {
   return json.windows;
 }
 
-function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, env: sourceEnv, platform: sourcePlatform, lookupModelPricing: pricingLookup }) {
   throwIfAborted(signal);
+  const normalizedClients = normalizeClientsCsv(clients);
+  const requestedIds = normalizedClients ? normalizedClients.split(',') : [];
+  const includesStepCode = requestedIds.includes('stepcode');
+  const externalClients = requestedIds.filter((client) => client !== 'stepcode').join(',');
+  const mergeStepCode = (result) => (
+    includesStepCode
+      ? mergeStepCodeGraphResult(result, {
+        day,
+        timeZone,
+        homeDir,
+        env: sourceEnv || process.env,
+        platform: sourcePlatform || process.platform,
+        customScanPaths,
+        lookupModelPricing: pricingLookup,
+        pricingTimeoutMs: Math.min(commandTimeoutMs || 1500, 1500)
+      })
+      : result
+  );
   const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
-  const requested = tokscaleClientFilter(clients);
-  if (!requested) return Promise.resolve({ contributions: [] });
+  const requested = tokscaleClientFilter(externalClients);
+  if (!requested) return Promise.resolve().then(() => mergeStepCode({ contributions: [] }));
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
-  if (!clientFilter) return Promise.resolve({ contributions: [] });
+  if (!clientFilter) return Promise.resolve().then(() => mergeStepCode({ contributions: [] }));
   const runArgs = (filter) => [...(offline || offlinePricing ? ['--offline'] : []), 'graph', ...(day ? ['--since', day, '--until', day] : []), '--bucket-timezone', timeZone, '--client', filter, '--no-spinner'];
   const subprocessOptions = {
     operation: 'tokscale graph',
@@ -595,7 +641,7 @@ function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationO
         onTerminationUnconfirmed
       })
     ))
-  ), signal, cursorLifecycleHeld);
+  ), signal, cursorLifecycleHeld).then(mergeStepCode);
 }
 
 function lookupModelPricing(modelId, commandTimeoutMs = 15000) {
@@ -953,6 +999,10 @@ async function collectHistoryOnce(options) {
         ...(baseline ? { day: todayKey } : {}),
         timeZone: options.timeZone,
         commandTimeoutMs: options.commandTimeoutMs || HISTORY_TIMEOUT_MS,
+        ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+        ...(options.env ? { env: options.env } : {}),
+        ...(options.platform ? { platform: options.platform } : {}),
+        ...(options.lookupModelPricing ? { lookupModelPricing: options.lookupModelPricing } : {}),
         signal: options.signal
       });
       throwIfAborted(options.signal);
@@ -1118,7 +1168,11 @@ async function collectUsageOnce(options) {
     customScanPaths: options.customScanPaths,
     homeDir: options.homeDir,
     terminationOptions: options.subprocessTerminationOptions,
-    onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
+    onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan'),
+    now: collectedAt,
+    env: options.env || process.env,
+    platform: options.platform,
+    lookupModelPricing: options.lookupModelPricing || lookupModelPricing
   }));
   const scanTitleClears = new Set();
   const scanProjectIdentityCache = new Map();
@@ -1158,7 +1212,11 @@ async function collectUsageOnce(options) {
     customScanPaths: options.customScanPaths,
     homeDir: options.homeDir,
     terminationOptions: options.subprocessTerminationOptions,
-    onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
+    onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan'),
+    now: collectedAt,
+    env: options.env || process.env,
+    platform: options.platform,
+    lookupModelPricing: options.lookupModelPricing || lookupModelPricing
   }));
   // The full tick's Today, Month, All Time and native-range days from one scan,
   // in the calendar this collection captured. Null when the binary has no
@@ -1199,7 +1257,10 @@ async function collectUsageOnce(options) {
     customScanPaths: options.customScanPaths,
     homeDir: options.homeDir,
     terminationOptions: options.subprocessTerminationOptions,
-    onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-graph')
+    onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-graph'),
+    env: options.env || process.env,
+    platform: options.platform,
+    lookupModelPricing: options.lookupModelPricing || lookupModelPricing
   }));
   const runGraphFn = async (input) => {
     const graph = await runGraphScan({ ...input, antigravityAcpPaths, timeZone: periodWindows.timeZone });

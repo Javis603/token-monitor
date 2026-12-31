@@ -22,7 +22,10 @@ const LEGACY_CLIENT_ID_ALIASES = Object.freeze({
   kilocode: 'kilo',
   'devin-cli': 'devin',
   'devin-desktop': 'devin',
-  micode: 'mimo'
+  micode: 'mimo',
+  'step-code': 'stepcode',
+  'step_code': 'stepcode',
+  'step code': 'stepcode'
 });
 
 function normalizeTrackedClientId(value) {

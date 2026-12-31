@@ -243,6 +243,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'senpi-omo-sessions',
   'senpi-sessions',
   'senpi-task-children',
+  'stepcode-sessions',
   'tokscale-antigravity-cache',
   't3-antigravity-acp',
   'tokscale-cursor-cache',

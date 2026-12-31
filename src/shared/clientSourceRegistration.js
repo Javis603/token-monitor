@@ -110,6 +110,7 @@ const SOURCE_MARKERS = [
   { marker: '.opencodereview/sessions', client: 'opencodereview', hostCheckId: 'opencodereview-sessions' },
   { marker: '.raven/telemetry', client: 'raven' },
   { marker: '.augment/sessions', client: 'augment', hostCheckId: 'augment-sessions' },
+  { marker: '.stepcode/agent/sessions', client: 'stepcode', hostCheckId: 'stepcode-sessions' },
   ...CLAUDE_DESKTOP_SOURCES
 ];
 
