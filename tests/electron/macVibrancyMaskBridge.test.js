@@ -88,6 +88,7 @@ test('raw upload passes the expected CoreGraphics arguments and releases in orde
   assert.equal(data.values[2], 16);
   const image = calls.find((call) => call.symbol === 'CGImageCreate');
   assert.deepEqual(image.values, [2, 2, 8, 32, 8, 102, 8194, 101, 0, false, 0]);
+  assert.deepEqual(declared(native), { size: { width: 2, height: 2 }, insets: undefined, resizing: undefined });
   assert.deepEqual(calls.filter((call) => call.symbol === 'CFRelease').map((call) => call.values[0]), [103, 102, 101, 100]);
   const masked = calls.find((call) => call.selector === 'setMaskImage:');
   assert.deepEqual(masked.values, [40, 'setMaskImage:', 105]);

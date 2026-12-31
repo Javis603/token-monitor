@@ -157,7 +157,7 @@ for (const options of [{ exists: () => false }, { release: '10.0.19045' }]) {
   test(`unavailable helper falls back without spawning: ${options.release || 'missing build'}`, () => {
     const f = fixture(options); const a = f.attach(); const b = f.attach();
     assert.equal(f.children.length, 0);
-    assert.deepEqual(a.material, [false]);
+    assert.deepEqual([a.material, b.material], [[false], [false]], 'each is told, whether it was there at the time or came later');
     assert.equal(f.logs.length, 1);
     a.adapter.dispose(); b.adapter.dispose();
   });
@@ -208,6 +208,21 @@ for (const failure of ['startup timeout', 'helper exit', 'helper error']) {
     assert.equal(f.logs.length, 1, 'late responses from the old helper cannot fail the new one');
   });
 }
+
+test('glass asked for while the helper is down is refused at once and comes with the next one', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = fixture(); const a = f.attach();
+  f.children[0].emit('exit', 1);
+  const late = f.attach();
+  t.after(() => { a.adapter.dispose(); late.adapter.dispose(); });
+  assert.deepEqual(late.material, [false]);
+  late.adapter.update(shape); await settle();
+  t.mock.timers.tick(1000);
+  const next = f.children[1];
+  next.report({ type: 'ready', protocol: 1 }); await settle();
+  next.report({ type: 'attached', id: '2' });
+  assert.deepEqual(late.material, [false, true]);
+});
 
 test('a helper that keeps failing is given up until every surface is gone', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });

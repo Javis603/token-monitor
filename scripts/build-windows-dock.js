@@ -53,8 +53,9 @@ function windowsDockOutdated({ root } = {}) {
 // A checkout that moves on leaves the helper it was built with behind. The dock still
 // runs on its tint alone, so a build that fails is reported and does not stop the app.
 function ensureWindowsDock({ root, platform = process.platform, build = buildWindowsDock, warn = console.warn } = {}) {
-  if (platform !== 'win32' || !windowsDockOutdated({ root })) return false;
+  if (platform !== 'win32') return false;
   try {
+    if (!windowsDockOutdated({ root })) return false;
     build({ root });
     return true;
   } catch (error) {

@@ -1630,6 +1630,7 @@ function createDisplayDock(deps, fixedDisplay) {
     windows.stage.setIgnoreMouseEvents(true);
     pointerModes.stage = 'ignore';
     stageResting = stageStays;
+    setSurfaceHidden('stage', stageResting);
     if (stageStays) showStage(windows.stage);
   }
 
@@ -1654,6 +1655,7 @@ function createDisplayDock(deps, fixedDisplay) {
     loadSurfacePage('stage');
     if (!stageResting) return;
     stageResting = false;
+    setSurfaceHidden('stage', false);
     render('stage');
   }
 
@@ -1843,6 +1845,7 @@ function createDisplayDock(deps, fixedDisplay) {
     resetStage();
     setOpacity(windows.stage, 0);
     stageResting = true;
+    setSurfaceHidden('stage', true);
     windows.stage.setIgnoreMouseEvents(true);
     pointerModes.stage = 'ignore';
     // It keeps no canvas the size of a corner while nobody looks at it.
@@ -2007,6 +2010,7 @@ function createDisplayDock(deps, fixedDisplay) {
         else {
           backdrops.get(win)?.dispose();
           backdrops.delete(win);
+          materialPending.delete(win);
           nativeMaterial[surface] = false;
         }
       }

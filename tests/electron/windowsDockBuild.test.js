@@ -41,6 +41,14 @@ test('a helper that cannot be built is reported and does not stop the app', (t) 
   assert.match(warnings.join('\n'), /outdated.*file in use/);
 });
 
+test('a checkout without all of the sources is reported and does not stop the app', (t) => {
+  const root = checkout(t, { built: 1500, changed: 1000 });
+  fs.rmSync(path.join(root, 'src/windows-dock/NativeCurve.cs'));
+  const warnings = [];
+  assert.equal(ensureWindowsDock({ root, platform: 'win32', build: () => assert.fail(), warn: (line) => warnings.push(line) }), false);
+  assert.match(warnings.join('\n'), /NativeCurve\.cs/);
+});
+
 test('no other platform builds it', (t) => {
   assert.equal(ensureWindowsDock({ root: checkout(t, { changed: 1000 }), platform: 'darwin', build: () => assert.fail() }), false);
 });

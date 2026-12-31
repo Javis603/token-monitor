@@ -6,6 +6,7 @@ const test = require('node:test');
 const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
+const { createWindowsDockBackdrop } = require('../../src/electron/edgeDock/windowsBackdrop');
 const { EDGE_DOCK_METRICS, EDGE_DOCK_TIMING, edgeDockBubbleBounds, edgeDockCellLayout, edgeDockPlacementForDrop, normalizeSavedEdgeDockOffset, scaledEdgeDockMetrics } = require('../../src/electron/edgeDock/geometry');
 const { toPolygons, toSvgPath } = require('../../src/electron/renderer/edgeDock/shapes');
 const { historyRowKey } = require('../../src/electron/limits/historyIdentity');
@@ -5290,6 +5291,46 @@ test('the Windows rail waits for the glass of its stage', (t) => {
   advance(100);
   assert.equal(railOnScreen(), stage);
   assert.equal(sentPayload(stage, 'rail').glass, true);
+});
+
+test('without its helper the Windows stage takes over on its tint as fast as ever', (t) => {
+  const windowsBackdrop = createWindowsDockBackdrop({ app: { isPackaged: false }, platform: 'win32', release: '10.0.22631', helperPath: '/none.exe', exists: () => false });
+  const { fixture, advance } = passageFixture(t, { nativeGlass: true, windowsBackdrop });
+  carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+  const stage = fixture.windowFor('stage');
+  assert.equal(railOnScreen(), stage);
+  assert.equal(sentPayload(stage, 'rail').glass, false);
+});
+
+test('a Windows stage that loses its glass at rest is not waited for on that account', (t) => {
+  const windowsBackdrop = { attach: () => ({ update() {}, setOpacity() {}, reorder() {}, dispose() {} }) };
+  const { fixture, advance, hand, rail } = passageFixture(t, { nativeGlass: true, windowsBackdrop });
+  hand.down = false;
+  advance(400);
+  const stage = fixture.windowFor('stage');
+  fixture.settings.edgeDockWindowsBackdrop = 'transparent';
+  fixture.controller.sync();
+  hand.down = true;
+  fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetX: 32, grabOffsetY: fixture.screen.point.y - rail.bounds.y, gestureId: 8 });
+  carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+  assert.equal(railOnScreen(), stage);
+});
+
+test('the page of the Windows stage is told when nobody sees it, and before it is painted again', (t) => {
+  const { fixture, advance, hand, rail } = passageFixture(t);
+  const stage = railWindows().find((win) => win !== rail);
+  const told = () => stage.webContents.messages.filter(({ channel }) => ['edgeDock:visibility', 'edgeDock:paintRequest'].includes(channel))
+    .map(({ channel, payload }) => channel === 'edgeDock:visibility' ? payload.hidden : 'paint');
+  carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+  assert.deepEqual(told(), [false, 'paint']);
+  carryTo(fixture, advance, [[1168, 60], [1168, 300]]);
+  hand.down = false;
+  advance(1000);
+  assert.deepEqual(told(), [false, 'paint', true]);
+  hand.down = true;
+  fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetX: 32, grabOffsetY: fixture.screen.point.y - rail.bounds.y, gestureId: 8 });
+  carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+  assert.deepEqual(told(), [false, 'paint', true, false, 'paint']);
 });
 
 test('the Windows window taking over is painted unseen, above the one that goes', (t) => {

@@ -2785,8 +2785,9 @@ if (detachedSpendTooltip) root.addEventListener('scroll', () => {
 // so a timer bounds each.
 const FRAME_WAIT_MS = 50;
 const RESIZE_WAIT_MS = 250;
-// Main has stopped waiting by then.
+// Main has stopped waiting by then, so an answer without frames goes out before.
 const PAINT_WAIT_MS = 500;
+const ANSWER_BY_MS = 450;
 // Windows puts the first picture at a new size on screen a few frames after the page has
 // painted it. Until then the window still holds the last one, cut to its new size. Frames
 // and not a time: none come while the pictures before them are held up.
@@ -2804,9 +2805,23 @@ function nextFrame(callback) {
   requestAnimationFrame(once);
 }
 
-function afterFrames(count, callback) {
-  if (count === 0) callback();
-  else nextFrame(() => afterFrames(count - 1, callback));
+// One timer for all of them: only frames that did come are counted.
+function afterFrames(count, waited, callback) {
+  let left = count;
+  const finish = () => {
+    left = 0;
+    clearTimeout(timer);
+    callback();
+  };
+  // However late it starts, there is time for the frames of a page that does get them.
+  const timer = setTimeout(finish, Math.min(count * FRAME_WAIT_MS, Math.max(count * 20, ANSWER_BY_MS - waited)));
+  const frame = () => {
+    if (left === 0) return;
+    left -= 1;
+    if (left === 0) finish();
+    else requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
 }
 
 let paintRequest = 0;
@@ -2819,7 +2834,7 @@ bridge.onPaintRequest?.(({ token, width, height }) => {
     const sized = Math.abs(window.innerWidth - width) <= 1.5 && Math.abs(window.innerHeight - height) <= 1.5;
     // A size may round differently and never match, but without its cells there is nothing to show.
     if (!pendingSystemRender && (sized || waited >= RESIZE_WAIT_MS)) {
-      afterFrames(PAINTED_FRAMES, () => bridge.windowPainted(token));
+      afterFrames(PAINTED_FRAMES, waited, () => bridge.windowPainted(token));
     } else nextFrame(check);
   };
   check();

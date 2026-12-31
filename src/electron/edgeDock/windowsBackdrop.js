@@ -160,7 +160,9 @@ function createWindowsDockBackdrop({
       let hidden = false;
       const surface = { win, onMaterial, resend() { lastState = ''; hidden = false; send(); } };
       surfaces.set(id, surface);
-      start();
+      // The others heard of a failure as it happened. A helper that comes back reports this one too.
+      if (failed) onMaterial(false);
+      else start();
       const send = (force = false) => {
         if (disposed || failed || !shape || win.isDestroyed()) return;
         try {

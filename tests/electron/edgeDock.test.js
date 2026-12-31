@@ -3786,7 +3786,7 @@ test('shape-only frames preserve the reading destination until its full payload 
 });
 
 // The page's answer to main asking whether it has painted, on a clock the test turns.
-function paintRequestFixture({ sized = true, platform = 'darwin' } = {}) {
+function paintRequestFixture({ sized = true, platform = 'darwin', frames = true } = {}) {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const source = dock.slice(dock.indexOf('const FRAME_WAIT_MS'), dock.indexOf('// Main sets the native outline to go with'));
   const clock = { now: 0, timers: new Map(), next: 0 };
@@ -3796,7 +3796,7 @@ function paintRequestFixture({ sized = true, platform = 'darwin' } = {}) {
   const page = Function('query', 'window', 'bridge', 'performance', 'requestAnimationFrame', 'setTimeout', 'clearTimeout',
     `let pendingSystemRender = null; ${source}; return { importing(value) { pendingSystemRender = value; } };`)(
     new URLSearchParams({ platform }), window, { onPaintRequest: callback => { ask = callback; }, windowPainted: token => painted.push([token, clock.now]) },
-    { now: () => clock.now }, callback => { clock.timers.set(++clock.next, [clock.now + 16, callback]); },
+    { now: () => clock.now }, callback => { if (frames) clock.timers.set(++clock.next, [clock.now + 16, callback]); },
     (callback, ms) => { clock.timers.set(++clock.next, [clock.now + ms, callback]); return clock.next; }, id => clock.timers.delete(id));
   const advance = (ms) => {
     for (const end = clock.now + ms; clock.now < end;) {
@@ -3827,6 +3827,27 @@ test('a page on Windows gives what it painted the time to reach the screen', () 
   assert.deepEqual(painted, []);
   advance(5);
   assert.deepEqual(painted, [[1, 96]]);
+});
+
+test('a page on Windows that gets no frames and never its size answers before main gives up', () => {
+  const { painted, advance, ask } = paintRequestFixture({ sized: false, platform: 'win32', frames: false });
+  ask(1);
+  advance(249);
+  assert.deepEqual(painted, []);
+  advance(230);
+  assert.equal(painted.length, 1, `${painted}`);
+});
+
+test('a page on Windows that settles late still waits for its frames', () => {
+  const { page, painted, advance, ask } = paintRequestFixture({ platform: 'win32' });
+  page.importing({});
+  ask(1);
+  advance(380);
+  page.importing(null);
+  advance(95);
+  assert.deepEqual(painted, []);
+  advance(20);
+  assert.equal(painted.length, 1);
 });
 
 test('a page still importing its system readings has not painted, however long that takes', () => {
