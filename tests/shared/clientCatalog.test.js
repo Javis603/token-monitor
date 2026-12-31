@@ -21,6 +21,7 @@ const {
   CLIENT_IDS,
   DEFAULT_CLIENT_IDS,
   FORK_ONLY_CLIENT_IDS,
+  NATIVE_CLIENT_IDS,
   CLIENT_LABELS,
   KNOWN_CLIENT_LIST
 } = require('../../src/shared/clientCatalog');
@@ -44,6 +45,7 @@ test('resolved catalog entries expose boolean tracking flags', () => {
   for (const client of CLIENT_CATALOG) {
     assert.equal(typeof client.defaultTracked, 'boolean', `${client.id} defaultTracked`);
     assert.equal(typeof client.forkOnly, 'boolean', `${client.id} forkOnly`);
+    assert.ok(client.native === undefined || typeof client.native === 'boolean', `${client.id} native`);
   }
 });
 
@@ -51,7 +53,7 @@ test('derived KNOWN_CLIENTS keeps the established id order', () => {
   assert.equal(KNOWN_CLIENTS, CLIENT_IDS.join(','));
   assert.equal(
     KNOWN_CLIENTS,
-    'claude,codex,opencode,hermes,openclaw,cursor,antigravity,gemini,cline,amp,droid,kimi,qwen,grok,copilot,pi,omp,senpi,goose,zed,kilo,commandcode,mimo,muse,zcode,kiro,codebuddy,workbuddy,proma,catpaw,qoder,qodercn,reasonix,dsh,cherrystudio,lmstudio,unsloth,devin,fx,mcode,mistral,prime-agent,jcode,junie,opencodereview,raven,augment'
+    'claude,codex,opencode,hermes,openclaw,cursor,antigravity,gemini,cline,amp,droid,kimi,qwen,grok,copilot,pi,omp,senpi,goose,zed,kilo,commandcode,mimo,muse,zcode,kiro,codebuddy,workbuddy,proma,catpaw,qoder,qodercn,reasonix,dsh,cherrystudio,lmstudio,unsloth,devin,fx,mcode,mistral,prime-agent,jcode,junie,opencodereview,raven,augment,stepcode'
   );
 });
 
@@ -59,12 +61,16 @@ test('derived DEFAULT_CLIENTS keeps the existing default-tracked CSV', () => {
   assert.equal(DEFAULT_CLIENTS, DEFAULT_CLIENT_IDS.join(','));
   assert.equal(
     DEFAULT_CLIENTS,
-    'claude,codex,opencode,hermes,openclaw,cursor,antigravity,gemini,cline,amp,droid,kimi,qwen,grok,copilot,pi,omp,senpi,goose,zed,kilo,commandcode,mimo,muse,zcode,kiro,codebuddy,workbuddy,proma,qoder,qodercn,reasonix,dsh,cherrystudio,lmstudio,unsloth,devin,fx,mcode,mistral,prime-agent,jcode,junie,opencodereview,raven,augment'
+    'claude,codex,opencode,hermes,openclaw,cursor,antigravity,gemini,cline,amp,droid,kimi,qwen,grok,copilot,pi,omp,senpi,goose,zed,kilo,commandcode,mimo,muse,zcode,kiro,codebuddy,workbuddy,proma,qoder,qodercn,reasonix,dsh,cherrystudio,lmstudio,unsloth,devin,fx,mcode,mistral,prime-agent,jcode,junie,opencodereview,raven,augment,stepcode'
   );
 });
 
 test('derived FORK_ONLY_CLIENT_IDS lists exactly the clients the tokscale fork owns', () => {
   assert.deepEqual([...FORK_ONLY_CLIENT_IDS], ['catpaw', 'qodercn']);
+});
+
+test('derived NATIVE_CLIENT_IDS lists exactly the clients Token Monitor parses itself', () => {
+  assert.deepEqual([...NATIVE_CLIENT_IDS], ['stepcode']);
 });
 
 test('default-tracked clients are a subset of the catalog, in catalog order', () => {

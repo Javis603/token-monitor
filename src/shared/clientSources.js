@@ -28,6 +28,7 @@ const {
 } = require('./providers/devin/paths');
 const { cursorCacheDir } = require('./providers/cursor/usageEvents');
 const { senpiWatchSources } = require('./providers/senpi/paths');
+const { STEPCODE_SOURCE_CHECK_ID, resolveStepCodeSessionsDir } = require('./providers/stepcode/paths');
 
 // Windows only: libuv asserts that the filename ReadDirectoryChangesW hands
 // back starts with the directory string it was given, and calls abort() when it
@@ -601,6 +602,15 @@ function clientSourceRoots(clientsCsv, options = {}) {
   // platform (clients.rs PathRoot::Home), holding per-session
   // `usage-v2.json` snapshots, v2 session logs and the shared `index.json` titles file.
   add('fx', ...simpleHostSourceRoots('fx', home));
+  // Step Code keeps pi-style JSONL transcripts under
+  // `<agentDir>/sessions/<encoded-project>/`. Token Monitor reads them natively
+  // (`providers/stepcode/usage.js`), so the watch/health root follows the CLI's
+  // own STEP_CODING_AGENT_SESSION_DIR / STEP_CODING_AGENT_DIR /
+  // STEPCODE_CONFIG_DIR resolution.
+  add('stepcode', [
+    STEPCODE_SOURCE_CHECK_ID,
+    resolveStepCodeSessionsDir({ homeDir: home, env, platform })
+  ]);
   const customScanPaths = normalizeCustomScanPaths(options.customScanPaths, { platform });
   for (const [client, dirs] of Object.entries(customScanPaths)) {
     if (!enabled.has(client)) continue;

@@ -45,6 +45,11 @@
   // any other id, but it is absent from tokscale's --help client list and does
   // not honour TOKSCALE_EXTRA_DIRS. This is an axis of its own, not a
   // collection "mode": self-synced clients are tracked in selfSyncThrottle.js.
+  //
+  // `native: true` means Token Monitor itself reads the client's transcripts and
+  // folds a synthesized tokscale-shaped report into every scan. The id is never
+  // sent to the tokscale binary, so it needs neither a fork build nor a
+  // capability probe. Step Code is the first native client.
   const CLIENT_CATALOG = Object.freeze([
     { id: 'claude', label: 'Claude' },
     { id: 'codex', label: 'Codex' },
@@ -98,7 +103,8 @@
     { id: 'junie', label: 'Junie' },
     { id: 'opencodereview', label: 'OpenCodeReview' },
     { id: 'raven', label: 'Raven' },
-    { id: 'augment', label: 'Augment Code' }
+    { id: 'augment', label: 'Augment Code' },
+    { id: 'stepcode', label: 'Step Code', native: true }
   ].map((client) => Object.freeze({
     defaultTracked: true,
     forkOnly: false,
@@ -120,6 +126,9 @@
   const FORK_ONLY_CLIENT_IDS = Object.freeze(
     CLIENT_CATALOG.filter((client) => client.forkOnly).map((client) => client.id)
   );
+  const NATIVE_CLIENT_IDS = Object.freeze(
+    CLIENT_CATALOG.filter((client) => client.native).map((client) => client.id)
+  );
 
   // Renderer-facing projections. CLIENT_LABELS carries the non-catalog ids too
   // because it is a lookup, while KNOWN_CLIENT_LIST is a display list.
@@ -137,6 +146,7 @@
     CLIENT_IDS,
     DEFAULT_CLIENT_IDS,
     FORK_ONLY_CLIENT_IDS,
+    NATIVE_CLIENT_IDS,
     CLIENT_LABELS,
     KNOWN_CLIENT_LIST
   };

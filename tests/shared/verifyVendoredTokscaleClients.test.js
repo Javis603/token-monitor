@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const test = require('node:test');
 const { verifyVendoredTokscaleClients } = require('../../scripts/verify-vendored-tokscale-clients');
 const { KNOWN_CLIENTS } = require('../../src/shared/clientTracking');
-const { FORK_ONLY_CLIENT_IDS } = require('../../src/shared/clientCatalog');
+const { FORK_ONLY_CLIENT_IDS, NATIVE_CLIENT_IDS } = require('../../src/shared/clientCatalog');
 const { tokscaleClientFilter } = require('../../src/shared/collector');
 
 // Every effective client id tokscale itself is expected to recognize — every
@@ -16,7 +16,8 @@ const { tokscaleClientFilter } = require('../../src/shared/collector');
 // scope too: enabling one sends its id to the same binary, which exits 2 on an
 // id it does not recognize.
 const FORK_ONLY = new Set(FORK_ONLY_CLIENT_IDS);
-const TOKSCALE_ONLY_CLIENTS = KNOWN_CLIENTS.split(',').filter((client) => !FORK_ONLY.has(client));
+const NATIVE = new Set(NATIVE_CLIENT_IDS);
+const TOKSCALE_ONLY_CLIENTS = KNOWN_CLIENTS.split(',').filter((client) => !FORK_ONLY.has(client) && !NATIVE.has(client));
 const ALL_TOKSCALE_SUPPORTED = tokscaleClientFilter(TOKSCALE_ONLY_CLIENTS.join(',')).split(',');
 
 function helpTextFor(clients) {

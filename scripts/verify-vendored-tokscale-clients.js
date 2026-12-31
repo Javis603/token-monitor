@@ -32,7 +32,7 @@ const path = require('node:path');
 const { resolveManifestEntry, resolveTargetBinPath, loadManifest, manifestMode } = require('./vendoredTokscale');
 const { parseSupportedClients } = require('../src/shared/tokscaleCapabilities');
 const { KNOWN_CLIENTS } = require(path.join(__dirname, '..', 'src', 'shared', 'clientTracking'));
-const { FORK_ONLY_CLIENT_IDS } = require(path.join(__dirname, '..', 'src', 'shared', 'clientCatalog'));
+const { FORK_ONLY_CLIENT_IDS, NATIVE_CLIENT_IDS } = require(path.join(__dirname, '..', 'src', 'shared', 'clientCatalog'));
 const { tokscaleClientFilter } = require(path.join(__dirname, '..', 'src', 'shared', 'collector'));
 
 // Clients parsed by Token Monitor's tokscale fork (`forkOnly` in the client
@@ -40,6 +40,7 @@ const { tokscaleClientFilter } = require(path.join(__dirname, '..', 'src', 'shar
 // they never appear in --help's possible values; they are verified by a real
 // scan instead.
 const FORK_ONLY_CLIENTS = new Set(FORK_ONLY_CLIENT_IDS);
+const NATIVE_CLIENTS = new Set(NATIVE_CLIENT_IDS);
 
 function supportedClients(binPath, spawn = spawnSync) {
   const result = spawn(binPath, ['--help'], { encoding: 'utf8', timeout: 10_000 });
@@ -85,7 +86,7 @@ function verifyVendoredTokscaleClients({
   // an id it does not recognize, so a binary missing one breaks that client's
   // scans outright. Scoping this to the default-on list would leave every
   // opt-in client — and its alias sub-sources — unguarded.
-  const tokscaleOnlyClients = KNOWN_CLIENTS.split(',').filter((client) => !FORK_ONLY_CLIENTS.has(client));
+  const tokscaleOnlyClients = KNOWN_CLIENTS.split(',').filter((client) => !FORK_ONLY_CLIENTS.has(client) && !NATIVE_CLIENTS.has(client));
   const clients = tokscaleClientFilter(tokscaleOnlyClients.join(',')).split(',');
   const supported = supportedClients(binPath, spawn);
   const unsupported = clients.filter((client) => !supported.has(client));

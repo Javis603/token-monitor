@@ -37,7 +37,7 @@ Keep `summary`, `ids` (inline catalog list) and task-oriented `read_when` entrie
 
 ## Adding a tracked client
 
-1. Add `id`, `label`, `defaultTracked` and `forkOnly` to `CLIENT_CATALOG` in `src/shared/clientCatalog.js` in display order. Renderer and Discord labels derive from it. Update the persisted CSV expectations in `clientCatalog.test.js` and the client lists in `clientTracking.test.js`.
+1. Add `id`, `label`, `defaultTracked`, `forkOnly` and `native` (only when Token Monitor parses the client itself) to `CLIENT_CATALOG` in `src/shared/clientCatalog.js` in display order. Renderer and Discord labels derive from it. Update the persisted CSV expectations in `clientCatalog.test.js` and the client lists in `clientTracking.test.js`.
 2. Register [source roots](#source-roots) and check [partition invariants](#partition-invariants) in both directions. Add a `normalizeClientName()` branch in `src/shared/usage.js` when tokscale spellings differ from the id. When the tokscale id itself differs, add a `TOKSCALE_CLIENT_GROUPS` entry in `src/shared/tokscaleClientMapping.js` whose `aliases` and `scanIds` list the tokscale ids. Add [metadata](#session-metadata) only for fields absent from the scan.
 3. Prove the [token contract](#token-contract) using the selected binary, including for fork-only clients.
 4. Add [presentation and documentation](#presentation-and-documentation), including the client CSV in `.env.example`. Follow the limits checklist only if the change also registers a quota provider.
@@ -66,6 +66,8 @@ The first two are correctness: break either and a watch tick zeroes a client's p
 Add a representative session to `TOKEN_CONTRACT_CASES` in `scripts/verify-vendored-tokscale.js`. Verify JSON buckets and normalized totals. Check explicit totals and whether reasoning is included in output or additive. Keep `usage.js` and `history.js` consistent. See `tests/shared/tokscaleTokenContracts.test.js`.
 
 For fork-only parsing, add a module and `CLIENTS` entry under `crates/tokscale-core/src/token_monitor/` in the fork, test it there and update the vendor pin. Set `forkOnly: true` to use scan verification instead of help discovery and exclude custom paths. Exclude clients ignoring `--home` from WSL via `WSL_EXCLUDED_CLIENTS`. For supplemental sources, prove existing totals are unchanged and new usage counts once.
+
+For a **native** client, Token Monitor reads the transcripts itself because neither upstream nor the fork parses them. Set `native: true` (never combined with `forkOnly`), keep the id out of tokscale argv in `runTokscale`/`runTokscaleGraph`, and merge a tokscale-shaped report before the shared decoder sees it. The client still needs source roots, health ids, watch bounds, presentation and a token contract fixture in JS. The native ids are excluded from `verify-vendored-tokscale-clients.js` and from the binary token-contract gate. See [Step Code](stepcode.md).
 
 ### Session metadata
 

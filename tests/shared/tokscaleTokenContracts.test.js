@@ -5,7 +5,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { CLIENT_CATALOG } = require('../../src/shared/clientCatalog');
+const { CLIENT_CATALOG, NATIVE_CLIENT_IDS } = require('../../src/shared/clientCatalog');
 const { TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, applicableTokenContracts, assertTokenContract, hermeticEnv } = require('../../scripts/verify-vendored-tokscale');
 
 // Existing Tokscale-parsed clients before this gate was introduced. Keep this
@@ -16,9 +16,11 @@ const LEGACY_CLIENT_IDS = new Set(
   'claude,codex,opencode,hermes,openclaw,cursor,antigravity,cline,amp,droid,kimi,qwen,grok,copilot,pi,omp,zed,kilo,commandcode,mimo,zcode,kiro,codebuddy,workbuddy,reasonix,dsh,cherrystudio,lmstudio,unsloth,devin'.split(',')
 );
 
+const NATIVE_CLIENT_ID_SET = new Set(NATIVE_CLIENT_IDS);
+
 function missingContracts(clientIds) {
   const covered = new Set(TOKEN_CONTRACT_CASES.map(({ client }) => client));
-  return clientIds.filter((id) => !LEGACY_CLIENT_IDS.has(id) && !covered.has(id));
+  return clientIds.filter((id) => !LEGACY_CLIENT_IDS.has(id) && !NATIVE_CLIENT_ID_SET.has(id) && !covered.has(id));
 }
 
 test('every newly added Tokscale-parsed client has a runnable token contract fixture', () => {

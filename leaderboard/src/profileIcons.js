@@ -42,6 +42,7 @@ export { default as qwen } from '../../assets/icons/qwen.svg';
 export { default as raven } from '../../assets/icons/raven.svg';
 export { default as reasonix } from '../../assets/icons/reasonix.svg';
 export { default as senpi } from '../../assets/icons/senpi.svg';
+export { default as stepcode } from '../../assets/icons/stepcode.svg';
 export { default as unsloth } from '../../assets/icons/unsloth.svg';
 export { default as workbuddy } from '../../assets/icons/workbuddy.svg';
 export { default as xai } from '../../assets/icons/xai.svg';
