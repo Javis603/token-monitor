@@ -768,7 +768,7 @@ mod tests {
             read(b"z\x10\xff\xff\xff\xff\xff\xff\xff\xff"),
             BigIntObject(u64::MAX.to_string())
         );
-        for tag in [b'z', b'Z'] {
+        for tag in *b"zZ" {
             for sign in [0, 1] {
                 let mut bytes = record(&[tag, 0x80 | sign, 4]);
                 bytes.extend([255; MAX_BIGINT_BYTES]);
@@ -809,7 +809,7 @@ mod tests {
         reject_prefixes(&bytes);
 
         let mut body = b"A\x07".to_vec();
-        for tag in [b'D', b'n'] {
+        for tag in *b"Dn" {
             body.push(tag);
             body.extend(42.5f64.to_le_bytes());
         }
@@ -854,7 +854,7 @@ mod tests {
         ] {
             assert!(deserialize_blink(&record(body)).is_err(), "{body:?}");
         }
-        for tag in [b'A', b'a', b'c', b'"', b'S', b'B', b'Z', b'z', b'^'] {
+        for tag in *b"Aac\"SBZz^" {
             assert!(deserialize_blink(&record(&[tag, 255, 255, 255, 255, 15])).is_err());
         }
     }
