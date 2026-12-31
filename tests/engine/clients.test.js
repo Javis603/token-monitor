@@ -3,18 +3,12 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
-const { verifyClients } = require('./clients');
+const { parseSupportedClients, verifyClients } = require('./clients');
 const { KNOWN_CLIENTS } = require('../../src/shared/clientTracking');
 const { FORK_ONLY_CLIENT_IDS } = require('../../src/shared/clientCatalog');
 const { tokscaleClientFilter } = require('../../src/shared/collector');
 
-// Every effective client id tokscale itself is expected to recognize — every
-// KNOWN_CLIENTS entry except the fork-only ones (proma, catpaw, qodercn), plus
-// their TOKSCALE_CLIENT_ALIASES expansion (e.g. antigravity -> antigravity,
-// antigravity-cli) — since that's the exact CSV runTokscale/runTokscaleGraph
-// send, not just the logical client entries. Opt-in clients (qodercn) are in
-// scope too: enabling one sends its id to the same binary, which exits 2 on an
-// id it does not recognize.
+// Include the aliases and opt-in clients that a real report can request.
 const FORK_ONLY = new Set(FORK_ONLY_CLIENT_IDS);
 const TOKSCALE_ONLY_CLIENTS = KNOWN_CLIENTS.split(',').filter((client) => !FORK_ONLY.has(client));
 const ALL_TOKSCALE_SUPPORTED = tokscaleClientFilter(TOKSCALE_ONLY_CLIENTS.join(',')).split(',');
@@ -26,6 +20,48 @@ function helpTextFor(clients) {
 function spawnReturning(helpText) {
   return () => ({ status: 0, stdout: helpText, stderr: '' });
 }
+
+test('parseSupportedClients accepts wrapped possible values output', () => {
+  const supported = parseSupportedClients(
+    '  --client <CLIENTS> [possible values: claude,\n    antigravity-cli, dsh, synthetic]\n'
+  );
+  assert.deepEqual([...supported], ['claude', 'antigravity-cli', 'dsh', 'synthetic']);
+});
+
+test('parseSupportedClients ignores an unrelated flag\'s possible-values list that appears first', () => {
+  const help =
+    '  --format <FORMAT> [possible values: json, table]\n' +
+    '  --client <CLIENTS> [possible values: claude, dsh]\n';
+  const supported = parseSupportedClients(help);
+  assert.deepEqual([...supported], ['claude', 'dsh']);
+});
+
+test('parseSupportedClients rejects help text that never mentions --client', () => {
+  assert.throws(
+    () => parseSupportedClients('  --format <FORMAT> [possible values: json, table]\n'),
+    /did not mention --client/
+  );
+});
+
+test('parseSupportedClients does not borrow a later flag\'s possible-values list', () => {
+  const help =
+    '  --client <CLIENTS>\n' +
+    '  --format <FORMAT> [possible values: json, table]\n';
+  assert.throws(
+    () => parseSupportedClients(help),
+    /did not list --client possible values/
+  );
+});
+
+test('parseSupportedClients does not borrow a later short+long flag\'s possible-values list', () => {
+  const help =
+    '  --client <CLIENTS>\n' +
+    '  -f, --format <FORMAT> [possible values: json, table]\n';
+  assert.throws(
+    () => parseSupportedClients(help),
+    /did not list --client possible values/
+  );
+});
 
 test('the executable must advertise each known client and alias', () => {
   assert.deepEqual(verifyClients('tm-engine', spawnReturning(helpTextFor(ALL_TOKSCALE_SUPPORTED))), new Set(ALL_TOKSCALE_SUPPORTED));

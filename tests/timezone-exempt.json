@@ -499,7 +499,6 @@
   "tests/shared/t3SessionIdentity.test.js",
   "tests/shared/tokscale421Sources.test.js",
   "tests/shared/tokscaleBlankEnv.test.js",
-  "tests/shared/tokscaleCapabilities.test.js",
   "tests/shared/tokscaleCompatibilityFixtures.test.js",
   "tests/shared/tokscaleConfig.test.js",
   "tests/shared/tokscaleCustomPricing.test.js",
