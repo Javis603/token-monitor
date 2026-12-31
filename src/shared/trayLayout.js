@@ -817,7 +817,10 @@
   }
 
   function preferredWindow(provider, kind) {
-    const windows = meteredWindows(provider).filter((window) => !kind || window.kind === kind);
+    const all = meteredWindows(provider).filter((window) => !kind || window.kind === kind);
+    const windows = typeof trayTextApi?.deeprelayHeadlineCandidates === 'function'
+      ? trayTextApi.deeprelayHeadlineCandidates(provider, all)
+      : all;
     if (windows.length < 2) return windows[0] || null;
     const canonicalLabels = kind === 'weekly' ? new Set(['', 'weekly'])
       : kind === 'billing' ? new Set(['', 'total'])

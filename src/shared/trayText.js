@@ -196,18 +196,20 @@
     });
   }
 
-  function preferredWindow(provider, kind) {
-    const all = meteredWindows(provider, kind);
+  function deeprelayHeadlineCandidates(provider, windows) {
+    if (normalizedProviderId(provider?.provider) !== 'deeprelay') return windows;
     // DeepRelay web searches are informational and never gate the account, so
-    // they stay out of the automatic headline whenever a token allowance (or
-    // the enforced usage backstop) is available to report.
-    const headline = normalizedProviderId(provider?.provider) === 'deeprelay'
-      ? all.filter((window) => {
-        const id = String(window.limitId || '').trim().toLowerCase();
-        return DEEPRELAY_TOKEN_LIMIT_IDS.has(id) || id === 'deeprelay-usage-backstop';
-      })
-      : [];
-    const windows = headline.length ? headline : all;
+    // they stay out of automatic headlines whenever a token allowance (or the
+    // enforced usage backstop) is available to report.
+    const headline = windows.filter((window) => {
+      const id = String(window.limitId || '').trim().toLowerCase();
+      return DEEPRELAY_TOKEN_LIMIT_IDS.has(id) || id === 'deeprelay-usage-backstop';
+    });
+    return headline.length ? headline : windows;
+  }
+
+  function preferredWindow(provider, kind) {
+    const windows = deeprelayHeadlineCandidates(provider, meteredWindows(provider, kind));
     if (windows.length < 2) return windows[0] || null;
 
     // A compact, unlabeled icon cannot explain two pools of the same kind. Prefer
@@ -491,6 +493,7 @@
 
   return {
     compactLimitSelection,
+    deeprelayHeadlineCandidates,
     remainingPercent,
     formatCompactNumber,
     formatConfiguredSessionLimits,

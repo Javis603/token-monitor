@@ -1020,3 +1020,50 @@ test('tray selection distinguishes Alibaba plans sharing an account key', () => 
     assert.equal(selected.window.remainingPercent, row.windows[0].remainingPercent);
   }
 });
+
+test('custom tray layout keeps DeepRelay web searches out of automatic primary while allowing exact selection', () => {
+  const searches = {
+    kind: 'billing',
+    limitId: 'deeprelay-web-searches',
+    label: 'Web searches',
+    remainingPercent: 0
+  };
+  const monthlyInput = {
+    kind: 'billing',
+    limitId: 'deeprelay-monthly-input',
+    label: 'Monthly Input',
+    remainingPercent: 90
+  };
+  const provider = {
+    provider: 'deeprelay',
+    status: 'ok',
+    windows: [
+      monthlyInput,
+      { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', remainingPercent: 95 },
+      { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', showMeter: false, remainingPercent: null },
+      { kind: 'weekly', limitId: 'deeprelay-weekly-output', label: 'Weekly Output', showMeter: false, remainingPercent: null },
+      searches
+    ]
+  };
+  const limitsStats = { limits: { providers: [provider] } };
+
+  const layout = {
+    version: 3,
+    items: [{
+      id: 'primary-pct',
+      type: 'text',
+      metric: 'percent',
+      source: { provider: 'deeprelay', accountMode: 'all', accountKey: '', window: 'primary', valueMode: 'remaining' }
+    }]
+  };
+  const [resolved] = resolveTrayLayout(normalizeTrayLayout(layout), limitsStats, { nowMs: now }).items;
+  assert.equal(resolved.text, '90%');
+
+  const primarySelection = selectSource(limitsStats, { provider: 'deeprelay', window: 'primary' });
+  assert.equal(primarySelection.window.limitId, 'deeprelay-monthly-input');
+  const billingSelection = selectSource(limitsStats, { provider: 'deeprelay', window: 'billing' });
+  assert.equal(billingSelection.window.limitId, 'deeprelay-monthly-input');
+  const explicitSearches = selectSource(limitsStats, { provider: 'deeprelay', window: windowKey(searches) });
+  assert.equal(explicitSearches.window.limitId, 'deeprelay-web-searches');
+  assert.equal(explicitSearches.remaining, 0);
+});
