@@ -1,0 +1,126 @@
+name: Build engine
+
+on:
+  workflow_call:
+    inputs:
+      upload:
+        description: Stage assets for this trusted main run only
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  inputs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      hash: ${{ steps.recipe.outputs.hash }}
+      matrix: ${{ steps.recipe.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - id: recipe
+        run: |
+          echo "hash=$(node scripts/engine/identity.js)" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(node scripts/engine/targets.js)" >> "$GITHUB_OUTPUT"
+
+  host:
+    name: Rust checks and pinned binary parity
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check the pinned workspace
+        working-directory: engine
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          cargo build --locked -p tm-cli
+      - name: Compare against the actual shipped fork, including macOS CatPaw
+        env:
+          TM_ENGINE_BIN: ${{ github.workspace }}/engine/target/debug/tm-engine
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run ensure:tokscale
+          node --test 'tests/engine/*.test.js'
+
+  build:
+    name: ${{ matrix.target }}
+    needs: inputs
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.inputs.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      TRIPLE: ${{ matrix.triple }}
+      ASSET: ${{ matrix.asset }}
+      BINARY: ${{ matrix.binary }}
+      LINKER: ${{ matrix.linker }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Verify checkout identity and install the target for the pinned toolchain
+        env:
+          EXPECTED_HASH: ${{ needs.inputs.outputs.hash }}
+        run: |
+          test "$(node ../scripts/engine/identity.js)" = "$EXPECTED_HASH"
+          rustup target add "$TRIPLE"
+          test "$(rustc --version | cut -d' ' -f2)" = "$(node -p 'require("./build-recipe.json").rust')"
+      - name: Install the recipe's Linux cross compiler without shared caches
+        if: matrix.linker == 'zig'
+        run: |
+          zig="$(node -p 'require("./build-recipe.json").zig')"
+          zigbuild="$(node -p 'require("./build-recipe.json").cargoZigbuild')"
+          python3 -m pip install --no-cache-dir --target "$RUNNER_TEMP/tools" "ziglang==$zig"
+          echo "$RUNNER_TEMP/tools/ziglang" >> "$GITHUB_PATH"
+          cargo install --locked --version "=$zigbuild" cargo-zigbuild
+      - name: Build locked engine
+        run: |
+          command=build
+          if [[ "$LINKER" == zig ]]; then
+            command=zigbuild
+            test "$(zig version)" = "$(node -p 'require("./build-recipe.json").zig')"
+          elif [[ "$LINKER" == clang ]]; then
+            MACOSX_DEPLOYMENT_TARGET="$(node -p 'require("./build-recipe.json").macosDeploymentTarget')"
+            export MACOSX_DEPLOYMENT_TARGET
+          fi
+          package="$(node -p 'require("./build-recipe.json").package')"
+          profile="$(node -p 'require("./build-recipe.json").profile')"
+          features="$(node -p 'require("./build-recipe.json").features.join(",")')"
+          args=(--locked --profile "$profile" -p "$package" --target "$TRIPLE")
+          if [[ -n "$features" ]]; then args+=(--features "$features"); fi
+          cargo "$command" "${args[@]}"
+          mkdir -p ../dist
+          cp "target/$TRIPLE/$profile/$BINARY" "../dist/$ASSET"
+          test -s "../dist/$ASSET"
+      - name: Stage a trusted binary for this run
+        if: >-
+          inputs.upload && github.repository == 'Javis603/token-monitor' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 3

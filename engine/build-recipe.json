@@ -1,0 +1,27 @@
+{
+  "revision": 2,
+  "rust": "1.100.1",
+  "package": "tm-cli",
+  "binary": "tm-engine",
+  "profile": "release",
+  "features": [],
+  "sqlite": "bundled",
+  "tls": {
+    "default": "rustls-tls-native-roots+rustls-tls-webpki-roots",
+    "cursor": "native-tls",
+    "linux": "native-tls-vendored"
+  },
+  "macosDeploymentTarget": "10.13",
+  "zig": "0.13.0",
+  "cargoZigbuild": "0.25.1",
+  "targets": {
+    "darwin-arm64": { "triple": "aarch64-apple-darwin", "runner": "macos-latest", "linker": "clang" },
+    "darwin-x64": { "triple": "x86_64-apple-darwin", "runner": "macos-latest", "linker": "clang" },
+    "linux-arm64": { "triple": "aarch64-unknown-linux-gnu", "runner": "ubuntu-latest", "linker": "zig" },
+    "linux-arm64-musl": { "triple": "aarch64-unknown-linux-musl", "runner": "ubuntu-latest", "linker": "zig" },
+    "linux-x64": { "triple": "x86_64-unknown-linux-gnu", "runner": "ubuntu-latest", "linker": "zig" },
+    "linux-x64-musl": { "triple": "x86_64-unknown-linux-musl", "runner": "ubuntu-latest", "linker": "zig" },
+    "win32-arm64": { "triple": "aarch64-pc-windows-msvc", "runner": "windows-latest", "linker": "msvc" },
+    "win32-x64": { "triple": "x86_64-pc-windows-msvc", "runner": "windows-latest", "linker": "msvc" }
+  }
+}

@@ -3,3 +3,7 @@
 # against source-file content — regexes with hardcoded \n — fail. text=auto
 # lets git keep detected binaries (icons, tokscale binaries) untouched.
 * text=auto eol=lf
+
+# Engine source identity is computed over LF text. Frozen cache shards are bytes.
+engine/** text=auto eol=lf
+engine/**/*.bin -text
