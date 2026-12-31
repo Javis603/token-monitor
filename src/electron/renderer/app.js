@@ -17285,6 +17285,18 @@ els.trayContentInput.addEventListener('change', () => {
   refreshTrayComposers();
   saveSettings({ trayContent: els.trayContentInput.value });
 });
+const trayFollowInput = document.getElementById('trayFollowAppInput');
+let focusedTrayProvider = '';
+window.tokenMonitor.onTrayFocus(provider => {
+  focusedTrayProvider = provider;
+  if (state.settings?.trayFollowApp) void maybeUpdateBarsIcon({ refreshComposers: false });
+});
+trayFollowInput.addEventListener('change', () => {
+  state.settings.trayFollowApp = trayFollowInput.checked;
+  saveSettings({ trayFollowApp: trayFollowInput.checked });
+  void maybeUpdateBarsIcon();
+});
+
 els.showTrayProviderBadgeInput.addEventListener('change', () => {
   state.settings.showTrayProviderBadge = els.showTrayProviderBadgeInput.checked;
   void maybeUpdateBarsIcon();
@@ -18376,6 +18388,11 @@ function renderCustomTrayItemCanvas(item, height = 44, colors = {}, options = {}
       roundedRectPath(ctx, barLayout.barsX, y, barLayout.barsWidth, barLayout.barHeight, barLayout.radius);
       ctx.fillStyle = trackColor;
       ctx.fill();
+      if (row.followed && !row.available) {
+        ctx.fillStyle = fillColor;
+        ctx.fillRect(barLayout.barsX + barLayout.barsWidth / 2 - 4, y + barLayout.barHeight / 2 - 1, 8, 2);
+        return;
+      }
       const fillWidth = trayBarFillWidth(row.percent, barLayout.barsWidth);
       if (!fillWidth) return;
       ctx.save();
@@ -18506,7 +18523,12 @@ function renderCustomTrayLayout(stats, layout, height = 44, colors = {}, options
     accountKey && codexProviders.some((provider) => provider.accountKey === accountKey)
   )) || '';
   const cli = legacyAccountOwners?.antigravity.cli;
+  const followProvider = options.followProvider || '';
   const resolved = trayLayoutApi.resolveTrayLayout(layout, stats, {
+    followProvider,
+    followLocalProviders: followProvider ? localDeviceLimitsProviders() : null,
+    followAccountKey: followProvider === 'antigravity' ? cli?.activeAccountKey || ''
+      : followProvider === 'codex' ? selectedCodexKey : '',
     currency: currentCurrency(),
     ...compactTokenDisplayOptions(),
     nowMs: Date.now(),
@@ -18597,7 +18619,9 @@ function customTrayFrame(mode, items, colors, showProviderBadge) {
     if (provider) images.push(trayProviderImages[provider]);
     if (item.type === 'icon') return ['icon', provider];
     if (item.type === 'spacer') return ['spacer', item.variant, item.size];
-    if (item.type === 'bars') return ['bars', provider, item.rows.slice(0, 2).map(row => row.percent)];
+    if (item.type === 'bars') return ['bars', provider, item.rows.slice(0, 2).map(row => (
+      row.followed && !row.available ? 'dash' : row.percent
+    ))];
     if (item.type === 'stack') {
       return ['stack', provider, item.fontStyle, item.alignment,
         item.rows.slice(0, 2).map(row => [row.text, row.available])];
@@ -18652,7 +18676,8 @@ async function maybeUpdateBarsIcon(options = {}) {
     return Boolean(frame && frame.key === lastCustomTrayFrame?.key
       && frame.images.every((image, index) => image === lastCustomTrayFrame.images[index]));
   } : undefined;
-  const dataUrl = trayDataUrlForMode(mode, 44, colors, { trayInk: true, skipCustomFrame });
+  const followProvider = state.settings?.trayFollowApp ? focusedTrayProvider : '';
+  const dataUrl = trayDataUrlForMode(mode, 44, colors, { trayInk: true, skipCustomFrame, followProvider });
   if (dataUrl === undefined) return;
   lastCustomTrayFrame = frame;
   try {
@@ -18974,6 +18999,10 @@ function syncCustomTrayClockTimer() {
 }
 
 function refreshTrayComposers(options) {
+  trayFollowInput.checked = state.settings?.trayFollowApp === true;
+  document.getElementById('trayFollowAppRow').classList.toggle('hidden',
+    state.appInfo?.platform !== 'darwin' || state.settings?.trayContent !== 'custom' ||
+    !state.settings.trayCustomLayout?.items?.some(item => item.style === 'doubleBar'));
   if (isSettingsSurfaceVisible()) syncTrayProviderIconDemand();
   const surfaces = [
     { id: 'tray', root: els.trayComposer, visible: true },
@@ -19068,6 +19097,7 @@ function trayProviderIconDemand() {
   if (isSettingsSurfaceVisible()) {
     for (const { provider } of statsForTrayComposer().limits.providers) demand.add(provider);
   }
+  if (state.settings?.trayFollowApp && focusedTrayProvider) demand.add(focusedTrayProvider);
   return [...demand].filter((id) => trayIconProviderIds.has(id));
 }
 

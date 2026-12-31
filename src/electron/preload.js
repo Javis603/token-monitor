@@ -159,6 +159,12 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ipcRenderer.on('window:summonCancelled', listener);
     return () => ipcRenderer.removeListener('window:summonCancelled', listener);
   },
+  onTrayFocus: callback => {
+    const listener = (_, provider) => callback(provider);
+    ipcRenderer.on('tray:focus', listener);
+    ipcRenderer.send('tray:requestFocus');
+    return () => ipcRenderer.removeListener('tray:focus', listener);
+  },
   onSettingsPush: (callback) => {
     const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
     ipcRenderer.on('settings:push', listener);

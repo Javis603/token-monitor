@@ -2,7 +2,7 @@ import type { createDefaultSettings } from './defaults.mts';
 
 type Presentation = Pick<ReturnType<typeof createDefaultSettings>,
   | 'currency' | 'language' | 'compactTokenUnits'
-  | 'trayMode' | 'trayContent' | 'trayCustomLayout' | 'floatingBubbleCustomLayout' | 'showTrayProviderBadge'
+  | 'trayMode' | 'trayContent' | 'trayCustomLayout' | 'floatingBubbleCustomLayout' | 'showTrayProviderBadge' | 'trayFollowApp'
   | 'modelAliases' | 'modelAliasGrouping' | 'opencodeLocalLimitsEnabled' | 'antigravityQuotaSource'
   | 'sessionTitlesEnabled' | 'hubSyncSessionTitles' | 'projectsEnabled'
 >;
@@ -18,6 +18,7 @@ export function planSettingsPublication(previous: Presentation, current: Present
     || JSON.stringify(current.modelAliases) !== JSON.stringify(previous.modelAliases);
   const titlesChanged = current.sessionTitlesEnabled !== previous.sessionTitlesEnabled;
   const trayChanged = formatChanged || current.trayContent !== previous.trayContent
+    || current.trayFollowApp !== previous.trayFollowApp
     || current.showTrayProviderBadge !== previous.showTrayProviderBadge
     || JSON.stringify(current.trayCustomLayout || {}) !== JSON.stringify(previous.trayCustomLayout || {})
     || JSON.stringify(current.floatingBubbleCustomLayout || {}) !== JSON.stringify(previous.floatingBubbleCustomLayout || {});

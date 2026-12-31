@@ -219,6 +219,9 @@ function trayMarkDeliveryFixture(loadImage) {
       TokenMonitorTrayComposer: { syncTrayComposerSurfaces() {} }
     },
     els: {},
+    trayFollowInput: {},
+    focusedTrayProvider: '',
+    document: { getElementById: () => ({ classList: { toggle() {} } }) },
     trayComposers: {},
     createTrayComposer() {},
     syncCustomTrayClockTimer() {},
@@ -253,6 +256,14 @@ test('only standalone marks drawn without a badge are eligible for the launch ca
   await context.deliverTrayProviderIcons(true);
   await context.deliverTrayProviderIcons(false);
   assert.deepEqual(flags, [false, true]);
+});
+
+test('the focused app requests its icon even with settings closed', () => {
+  const { context } = trayMarkDeliveryFixture(() => Promise.resolve({}));
+  context.focusedTrayProvider = 'codex';
+  assert.deepEqual([...context.trayProviderIconDemand()], []);
+  context.state.settings.trayFollowApp = true;
+  assert.deepEqual([...context.trayProviderIconDemand()], ['codex']);
 });
 
 test('opening the tray composer requests the providers used by its quota preview', async () => {

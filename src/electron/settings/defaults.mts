@@ -272,6 +272,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     // just swap the app icon for the top tool's.
     trayContent: platform === 'darwin' ? 'tokens' : 'icon',
     trayCustomLayout: trayLayout.createDefaultTrayLayout(),
+    trayFollowApp: false,
     showTrayProviderBadge: false,
     windowToggleShortcut: '',
     currency: currency.normalizeCurrency(env.TOKEN_MONITOR_CURRENCY || 'USD'),
