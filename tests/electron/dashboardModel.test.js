@@ -1460,6 +1460,20 @@ test('buildQuotaAccounts keeps unlimited DeepRelay allowances and shows their us
     assert.equal(window.remainingPercent, null);
     assert.ok(window.resetsAt);
   }
+
+  const jaAccounts = model.buildQuotaAccounts({
+    limits: {
+      providers: [{
+        provider: 'deeprelay',
+        status: 'ok',
+        accountKey: 'dr-1',
+        windows: [
+          { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', detail: 'Unlimited', used: 12000, showMeter: false, remainingPercent: null, resetsAt: resetsWeekly }
+        ]
+      }]
+    }
+  }, { limitProviders: 'deeprelay', compactTokenUnits: 'localized', locale: 'ja' }, Date.now());
+  assert.equal(jaAccounts[0].windows[0].value, 'Unlimited · 1.2万 used');
 });
 
 test('buildLiveVelocityModel computes exact per-device totals from real tracker samples including unattributed devices', () => {

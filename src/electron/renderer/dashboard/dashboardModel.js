@@ -1035,7 +1035,11 @@
         : false
     );
 
-    const formatCompact = (/** @type {number} */ value) => compactTokens.formatCompactTokens(value, 'western', 'en');
+    const formatCompact = (/** @type {number} */ value) => compactTokens.formatCompactTokens(
+      value,
+      settings?.compactTokenUnits,
+      settings?.locale || settings?.language || 'en'
+    );
     const shapedProviders = providers.map((/** @type {any} */ provider) => {
       if (String(provider?.provider || '').toLowerCase() !== 'deeprelay'
         || !Array.isArray(provider.windows)
