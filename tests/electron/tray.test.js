@@ -1455,6 +1455,54 @@ test('DeepRelay exhausted monthly token allowance gates compact selection', () =
   assert.equal(healthy.primaryWindow.kind, 'weekly');
 });
 
+test('DeepRelay exhausted usage backstop gates compact selection and Edge Dock', () => {
+  const backstop = {
+    kind: 'billing',
+    metric: 'spend',
+    limitId: 'deeprelay-usage-backstop',
+    label: 'Usage backstop',
+    used: 100,
+    limit: 100,
+    remaining: 0,
+    remainingPercent: 0
+  };
+  const tokenWindows = [
+    { kind: 'billing', limitId: 'deeprelay-monthly-input', label: 'Monthly Input', remainingPercent: 85 },
+    { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', remainingPercent: 90 },
+    { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', remainingPercent: 80 },
+    { kind: 'weekly', limitId: 'deeprelay-weekly-output', label: 'Weekly Output', remainingPercent: 90 }
+  ];
+  const selection = compactLimitSelection({
+    provider: 'deeprelay',
+    status: 'ok',
+    windows: [...tokenWindows, backstop]
+  });
+  assert.equal(selection.exhaustedWindow, backstop);
+
+  const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
+  const cells = buildEdgeDockCells({
+    limits: {
+      providers: [{
+        provider: 'deeprelay',
+        status: 'ok',
+        windows: [...tokenWindows, backstop]
+      }]
+    }
+  }, { items: [{ type: 'limit', provider: 'deeprelay' }] });
+  assert.equal(cells.length, 1);
+  assert.equal(cells[0].remainingPercent, 0);
+
+  const otherSpend = compactLimitSelection({
+    provider: 'openrouter',
+    status: 'ok',
+    windows: [
+      { kind: 'billing', metric: 'spend', limitId: 'openrouter-spend', label: 'Credits', remainingPercent: 0 },
+      { kind: 'weekly', limitId: 'other-weekly', label: 'Weekly', remainingPercent: 80 }
+    ]
+  });
+  assert.equal(otherSpend.exhaustedWindow, null);
+});
+
 test('tray session quota text keeps lowest-remaining account selection when showing used percent', () => {
   const limitStats = {
     limits: {

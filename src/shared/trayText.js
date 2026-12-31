@@ -291,11 +291,21 @@
     // the rest of the account, which is why preferredWindow() exists. And a
     // legacy spend row arriving through an old hub carries no metric marker, so
     // it has to be excluded by identity, not by the metric flag alone.
+    // DeepRelay's usage backstop is the exception: its spend cap is enforced by
+    // the server, so hitting 0% blocks requests like an exhausted token window.
     const spend = balanceDisplay.spendWindow(provider);
+    const backstopWindow = normalizedProviderId(provider.provider) === 'deeprelay'
+      ? (provider.windows || []).find((window) => (
+        window?.limitId === 'deeprelay-usage-backstop'
+        && window.additional !== true
+        && window.showMeter !== false
+      ))
+      : null;
     const exhaustedWindow = ['session', 'daily', 'weekly', 'billing']
       .map((kind) => gatingWindow(provider, kind))
       .filter((window) => window && !window.metric && window !== spend)
-      .find((window) => remainingPercent(window, provider) === 0) || null;
+      .find((window) => remainingPercent(window, provider) === 0)
+      || (backstopWindow && remainingPercent(backstopWindow, provider) === 0 ? backstopWindow : null);
     // The tightest metered pool, whatever its kind and including additional
     // pools. The headline does not report this — a 100% session beside a 9%
     // weekly still reads 100% — but a warn-colour surface needs it so an
