@@ -81,6 +81,7 @@ function fixture() {
     matches(selector) {
       return selector.split(', ').some(part => {
         switch (part) {
+          case 'textarea': return this.tagName === 'TEXTAREA';
           case 'dialog': return this.tagName === 'dialog';
           case 'dialog[open]': return this.tagName === 'dialog' && this.attributes.has('open');
           case 'dialog:not([open])': return this.tagName === 'dialog' && !this.attributes.has('open');
@@ -190,6 +191,79 @@ function addScroller(f, parent, className = 'notch-active-list') {
   parent.append(element);
   return element;
 }
+
+test('Overview work tabs reuse one scroller as session batches grow and collapse', () => {
+  const f = fixture();
+  const panel = new f.Element();
+  panel.className = 'dash-work-list';
+  f.body.append(panel);
+  const manager = scrollbar.mount(f.win, 'dashboard');
+  f.tick();
+  assert.ok(panel.classList.contains('tm-overlay-scroll'));
+  assert.ok(f.observed.has(panel));
+  assert.equal(f.body.querySelectorAll(LAYER).length, 0);
+
+  function render(rowClass, count) {
+    const previous = [...panel.children];
+    for (const row of previous) row.remove();
+    for (let i = 0; i < count; i++) {
+      const row = new f.Element();
+      row.className = rowClass;
+      panel.append(row);
+    }
+    // Mirror :has(> .dash-session-row) on the retained panel.
+    panel.computedStyle = rowClass === 'dash-session-row' ? { overflowY: 'auto' } : {};
+    panel.scrollHeight = Math.max(panel.clientHeight, count * 4);
+    f.mutate(panel, panel.children, previous);
+    f.tick();
+  }
+  render('dash-session-row', 48);
+  const [layer] = f.body.querySelectorAll(LAYER);
+  const [track] = layer.querySelectorAll(TRACK);
+  assert.equal(track.dataset.axis, 'y');
+  assert.equal(parseFloat(track.style.left) + parseFloat(track.style.width), panel.clientWidth - 1);
+  const length = () => parseFloat(track.children[0].style['--tm-thumb-length']);
+  const initial = length();
+  panel.scrollTop = panel.scrollHeight - panel.clientHeight;
+  f.emit('scroll', panel);
+  f.tick();
+  render('dash-session-row', 96);
+  assert.equal(length(), initial / 2);
+  f.advance(799);
+  assert.ok(layer.classList.contains('is-visible'));
+  f.advance(1);
+  assert.equal(layer.classList.contains('is-visible'), false);
+
+  render('dash-session-row', 4); // Running fits.
+  assert.equal(layer.isConnected, false);
+  render('dash-project-row', 30);
+  assert.equal(f.body.querySelectorAll(LAYER).length, 0);
+  render('dash-device-row', 30);
+  assert.equal(f.body.querySelectorAll(LAYER).length, 0);
+  render('dash-session-row', 48);
+  assert.equal(f.body.querySelectorAll(LAYER).length, 1);
+  manager.destroy();
+});
+
+test('textarea edits update overflow without a resize or child mutation and leave room for the grip', () => {
+  const f = fixture();
+  const field = new f.Element('TEXTAREA');
+  field.computedStyle = { overflowY: 'auto', resize: 'vertical' };
+  f.body.append(field);
+  const manager = scrollbar.mount(f.win, 'widget');
+  f.tick();
+  assert.ok(field.classList.contains('tm-overlay-scroll'));
+  field.scrollHeight = 250;
+  f.emit('input', field);
+  f.tick();
+  const [track] = f.body.querySelectorAll(TRACK);
+  assert.ok(parseFloat(track.style.top) + parseFloat(track.style.height) <= field.clientHeight - 12);
+  field.scrollHeight = field.clientHeight;
+  f.emit('input', field);
+  f.tick();
+  assert.equal(f.body.querySelectorAll(LAYER).length, 0);
+  manager.destroy();
+});
 
 test('scroll reveal times out, hover holds the pill and capture keeps dragging outside the track', () => {
   const f = fixture();
@@ -367,7 +441,7 @@ test('global scrollbar CSS styles the fallback and retains panel-specific hiding
       '.session-tool-filter-items', '.tray-composer-items'
     ],
     'dashboard/dashboard.css': [
-      '.dash-stage', '.dash-quotas-list', '.dash-topo-col-scroll', '.dash-velocity-models',
+      '.dash-stage', '.dash-quotas-list', '.dash-velocity-models',
       '.dash-legend', '.dash-heatmap-wrap', '.dash-period-seg'
     ],
     'edgeDock/dock.css': ['.edge-dock-accounts', '.edge-dock-session-list', '.edge-dock-card .live-rate-models'],
@@ -414,17 +488,76 @@ test('sync opts in newly inserted spend tooltips before synchronous layout measu
   assert.match(spendJs, /replaceChildren\([\s\S]*TokenMonitorOverlayScrollbar\?\.sync\(root\)[\s\S]*getBoundingClientRect\(\)/);
 });
 
-test('all six windows use the baseline and history keeps its existing hidden scrollbar', () => {
+test('renderer scroll rules hide the native bar or opt into the overlay in each owning window', () => {
+  const files = fs.readdirSync(renderer, { recursive: true });
+  const windows = files.filter(file => file.endsWith('.html')).map(file => {
+    const html = read(file);
+    const profile = html.match(/overlayScrollbar\.js"\s+data-surfaces="([^"]+)"/)?.[1];
+    const styles = [...html.matchAll(/href="([^"]+\.css)"/g)].map(([, href]) => path.join(path.dirname(file), href));
+    // Capture the selector actually used for discovery, including shared groups.
+    const f = fixture();
+    const selectors = new Set();
+    f.body.querySelectorAll = query => {
+      for (const selector of query.split(/,\s*/)) selectors.add(selector);
+      return [];
+    };
+    scrollbar.mount(f.win, profile)?.destroy();
+    const classes = new Set([...html.matchAll(/class="([^"]+)"/g)].flatMap(([, names]) => names.split(/\s+/)));
+    return { file, html, styles, selectors, classes, profile };
+  });
+
+  // Include two-value shorthands, style.overflowY, object literals and setProperty().
+  const scroll = /\boverflow(?:-?[xy])?['"]?\s*[:=,]\s*['"\x60]?(?:(?:hidden|clip|visible)\s+)?(?:auto|scroll|overlay)\b/i;
+  const missing = [];
+  for (const file of files.filter(file => /\.(?:css|html|[cm]?[jt]s)$/.test(file))) {
+    const source = read(file).replace(/\/\*[\s\S]*?\*\//g, '');
+    if (!file.endsWith('.css')) {
+      // Keep new inline scroll styles in a stylesheet so discovery can be audited.
+      if (scroll.test(source)) missing.push(file + ' inline overflow');
+      continue;
+    }
+    // System styles are imported on demand by systemMonitor/load.mjs.
+    const system = file === path.join('systemMonitor', 'index.css') || file === path.join('systemMonitor', 'processPanel.css');
+    const owners = windows.filter(win => win.styles.includes(file));
+    const rules = [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const hidden = rules.filter(([, , body]) => /scrollbar-width:\s*none\b/.test(body))
+      .flatMap(([, group]) => group.trim().split(/\s*,\s*/));
+    for (const [, group, body] of rules) {
+      if (!scroll.test(body)) continue;
+      for (const selector of group.trim().split(/\s*,\s*/)) {
+        if (hidden.some(base => selector === base ||
+          (selector.startsWith(base) && /^(?:\.[\w-]+)+$/.test(selector.slice(base.length))))) continue;
+        // A conditional scroller must be discoverable before its children arrive.
+        const base = selector.replace(/:has\(.*\)$/, '');
+        const target = base.split(/\s+/).at(-1);
+        // styles.css is the widget sheet and also supplies shared controls.
+        const pages = system ? windows.filter(win => win.profile === (base.startsWith('system-meter ') ? 'notch' : 'dashboard'))
+          : file !== 'styles.css' ? owners : owners.filter(({ file, html, classes }) =>
+          file === 'index.html' || classes.has(base.match(/^\.([\w-]+)/)?.[1])
+          || (target.startsWith('.select-control-') && html.includes('selectControl.js'))
+          || (target.startsWith('.leaderboard-') && html.includes('leaderboardView.js')));
+        if (!pages.length) missing.push(file + ' unmounted ' + selector);
+        for (const page of pages) {
+          if (!page.selectors.has(base) && !page.selectors.has(target)) missing.push(page.file + ' ' + selector);
+        }
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('all windows mount the matching overlay profile except intentionally barless history', () => {
   for (const [file, profile] of Object.entries({
     'index.html': 'widget',
     'dashboard/dashboard.html': 'dashboard',
     'edgeDock/index.html': 'notch',
     'edgeDock/spendTooltip.html': 'spend',
     'plugins/page.html': 'plugin',
+    'onboarding/index.html': 'onboarding',
     'limits/history.html': null
   })) {
     const html = read(file);
-    assert.match(html, /href="(?:\.\.\/)?styles\.css"/);
+    if (profile !== 'onboarding') assert.match(html, /href="(?:\.\.\/)?styles\.css"/);
     if (profile) assert.ok(html.includes(`overlayScrollbar.js" data-surfaces="${profile}"`), file);
     else assert.doesNotMatch(html, /overlayScrollbar\.js/);
   }

@@ -329,6 +329,12 @@ test('surface header shows plain intro and dims cards while off, then switches t
   assert.equal(edgeHelp.hidden, false);
   assert.equal(edgeTab.classList.contains('is-enabled'), true);
 
+  for (const [side, label] of [['top', 'Top'], ['bottom', 'Bottom'], ['right', 'Right'], ['sideways', 'Right']]) {
+    f.prefs.edgeDockSide = side;
+    f.controller.sync();
+    assert.equal(edgeSub.textContent, `Auto-hide · ${label}`);
+  }
+
   // Notch collapsed-summary dependent subblock hides when notchSummaryInput is off.
   f.controller.open('notch');
   const notchPage = f.root.querySelector('#display-page-notch');

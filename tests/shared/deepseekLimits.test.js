@@ -40,7 +40,15 @@ test('selectFundedRow prefers the largest funded row, tie -> USD', () => {
   assert.equal(sel.paid, 4.61);
 });
 
-test('selectFundedRow falls back to USD then first when nothing is funded', () => {
+test('selectFundedRow switches to a newly funded currency even when tracking another one', () => {
+  const sel = selectFundedRow([
+    { currency: 'CNY', total_balance: '0', topped_up_balance: '0' },
+    { currency: 'USD', total_balance: '4', topped_up_balance: '4' }
+  ], 'CNY');
+  assert.equal(sel.currency, 'USD');
+});
+
+test('selectFundedRow defaults to USD without a tracked currency when nothing is funded', () => {
   const sel = selectFundedRow([
     { currency: 'CNY', total_balance: '0', topped_up_balance: '0' },
     { currency: 'USD', total_balance: '0', topped_up_balance: '0' }
@@ -84,6 +92,31 @@ test('fetchDeepSeekLimits returns ok with balance + spend, never leaks the key',
   assert.equal(r.balance.trackingSince, new Date(t0).toISOString());
   assert.match(r.accountKey, /^sha256:/);
   assert.ok(!JSON.stringify(r).includes('sk-secret-123'));
+});
+
+test('fetchDeepSeekLimits keeps CNY spend through depletion and a top-up with an empty USD balance', async () => {
+  const io = memStoreDeps();
+  const start = new Date(2026, 5, 7, 8).getTime();
+  let now = start;
+  for (const [amount, spent] of [[10, 0], [7, 3], [0, 10], [8, 10], [7, 11]]) {
+    const { balance, windows } = await fetchDeepSeekLimits({ deepseekApiKey: 'sk-cny' }, {
+      ...io,
+      now: () => now,
+      fetch: async () => balanceResponse([
+        { currency: 'USD', total_balance: '0', topped_up_balance: '0' },
+        { currency: 'CNY', total_balance: String(amount), topped_up_balance: String(amount) }
+      ])
+    });
+    assert.equal(windows[0].currency, 'CNY');
+    assert.equal(balance.currency, 'CNY');
+    assert.equal(balance.amount, amount);
+    assert.equal(balance.trackingSince, new Date(start).toISOString());
+    assert.equal(balance.todaySpend, spent);
+    assert.equal(balance.weekSpend, spent);
+    assert.equal(balance.monthSpend, spent);
+    assert.equal(balance.allTimeSpend, spent);
+    now += 60_000;
+  }
 });
 
 test('fetchDeepSeekLimits migrates the legacy default store into the versioned path', async () => {

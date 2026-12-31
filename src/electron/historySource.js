@@ -132,9 +132,8 @@ async function resolveCompleteHistory(options = {}) {
 // posting the existing device record and Hubs expose /api/devices. Fixed ranges
 // still require the current producer's explicit History capability, so an older
 // Hub that strips it fails closed instead of turning disabled History into zero.
-async function resolveCompleteHistoryWithDevices(options = {}) {
+async function resolveDeviceRecords(options) {
   const {
-    aggregateHistory,
     embeddedHub,
     fetchImpl = globalThis.fetch,
     hubUrl,
@@ -145,7 +144,6 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
     sessions = true,
     timeoutMs = 15_000
   } = options;
-  const aggregate = typeof aggregateHistory === 'function' ? aggregateHistory : () => parseCompleteHistory(null);
   let records;
   switch (completeHistorySource(options)) {
     case 'empty':
@@ -185,14 +183,61 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
       break;
     }
   }
-  const devices = Array.isArray(records) ? records : [];
+  return Array.isArray(records) ? records : [];
+}
+
+async function resolveCompleteHistoryWithDevices(options = {}) {
+  const devices = await resolveDeviceRecords(options);
+  const aggregate = typeof options.aggregateHistory === 'function' ? options.aggregateHistory : () => parseCompleteHistory(null);
   return {
     history: parseCompleteHistory(aggregate(devices)),
     deviceHistories: parseDeviceHistories(devices)
   };
 }
 
+function leaderboardLocalDevice({ localDevice: local, historyScan }, localDeviceId) {
+  if (local?.deviceId !== localDeviceId || local.historyAvailable !== true) return null;
+  if (local.history?.summary?.activeDaysComplete === true) return local;
+  // Successful empty scans omit history to preserve the last synced snapshot.
+  // All Time can include WSL usage with no corresponding days to upload.
+  if (local.history === undefined && historyScan?.lastHistorySuccessAt && historyScan.lastHistoryFailureCode === null) {
+    return { ...local, history: { daily: [] } };
+  }
+  return null;
+}
+
+// A hint for the join screen. Never fetch the Hub or build a preview on a stats push.
+function leaderboardHistoryState(options, localDeviceId) {
+  if (options.historyEnabled === false) return 'disabled';
+  if (!leaderboardLocalDevice(options, localDeviceId)) return 'loading';
+  const source = completeHistorySource(options);
+  if (source === 'icloud' && !options.icloudSync.getDevices({ omitPendingHandoff: true })
+    .some(row => row.deviceId === localDeviceId)) return 'loading';
+  return source === 'empty' ? 'unavailable' : 'ready';
+}
+
+async function resolveLeaderboardDevices(options, localDeviceId) {
+  const source = completeHistorySource(options);
+  if (source === 'empty') return [];
+  // Synced copies can lag behind what this computer already uploaded. Sending
+  // one and then restoring the full scan looks like a rewrite of old days.
+  const records = source === 'icloud'
+    ? await options.icloudSync.getDevices({ omitPendingHandoff: true })
+    : await resolveDeviceRecords({ ...options, localDevice: null, sessions: false });
+  const devices = parseDeviceHistories(records);
+  // Respect iCloud's visibility decision even when a local scan has finished.
+  if (source === 'icloud' && !devices.some(row => row.deviceId === localDeviceId)) return devices;
+  const peers = devices.filter(row => row.deviceId !== localDeviceId);
+  // Only the local collector can vouch for completeness. A peer can lose its
+  // lifetime totals to the sync size limit while its daily rows remain usable.
+  const local = leaderboardLocalDevice(options, localDeviceId);
+  if (!local) return peers;
+  return [...parseDeviceHistories([local]), ...peers];
+}
+
 module.exports = {
+  leaderboardHistoryState,
+  resolveLeaderboardDevices,
   completeHistorySource,
   devicesWithLocalHistory,
   parseDeviceHistories,

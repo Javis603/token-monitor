@@ -1,19 +1,20 @@
 {
   "name": "token-monitor",
   "productName": "Token Monitor",
-  "version": "0.114.0",
+  "version": "0.117.0",
   "description": "Live token & cost widget for Claude Code, Codex & Hermes — local-first, optional multi-device sync.",
   "main": "src/electron/launch.js",
   "scripts": {
-    "start": "npm run ensure:tokscale && electron .",
+    "start": "npm run ensure:tokscale && npm run ensure:windows-dock && electron .",
     "hub": "node src/agent/hubCli.js",
     "tm": "node scripts/tm.js",
     "agent": "node src/agent/cli.js",
     "agent:once": "node src/agent/cli.js once",
     "pack:cli": "node scripts/pack-cli.js",
-    "widget": "npm run ensure:tokscale && electron .",
-    "dev": "npm run ensure:tokscale && electron .",
+    "widget": "npm run ensure:tokscale && npm run ensure:windows-dock && electron .",
+    "dev": "npm run ensure:tokscale && npm run ensure:windows-dock && electron .",
     "ensure:tokscale": "node scripts/ensure-vendored-tokscale.js",
+    "ensure:windows-dock": "node scripts/build-windows-dock.js --if-outdated",
     "test": "node --test \"tests/**/*.test.js\"",
     "test:coverage": "c8 npm test",
     "build:mac-widget": "node scripts/build-macos-widget.js",
@@ -84,6 +85,21 @@
       "node_modules/@koromix/koffi-*/**/*.node"
     ],
     "dmg": {
+      "background": "assets/dmg-background.png",
+      "iconSize": 98,
+      "contents": [
+        {
+          "x": 140,
+          "y": 144,
+          "type": "file"
+        },
+        {
+          "x": 400,
+          "y": 144,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ],
       "format": "ULFO",
       "writeUpdateInfo": false
     },
@@ -198,7 +214,7 @@
     "koffi": "^3.5.0",
     "markdown-it": "^15.0.3",
     "semver": "^7.8.6",
-    "tokscale": "^4.27.1",
+    "tokscale": "^4.27.2",
     "undici": "^7.30.4"
   },
   "devDependencies": {

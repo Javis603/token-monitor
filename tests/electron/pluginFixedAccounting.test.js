@@ -6,6 +6,9 @@ const { createBusinessDataService } = require('../../src/electron/plugins/busine
 const auth = { active: true, pluginId: 'probe' };
 
 test('fixed accounting reads the current native scan for all three resources without History', async t => {
+  // The fixture holds calendar time still, so the query budget cannot refill.
+  // Keep projection and filter costs independent of machine load as well.
+  t.mock.method(performance, 'now', () => 0);
   const ranges = require('../../src/electron/renderer/fixedPeriodRanges');
   let now = new Date(2026, 11, 9, 12).getTime();
   let calls = 0;

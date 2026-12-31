@@ -39,7 +39,8 @@
   // than of a usage period: it is the one item that lists work every client can
   // answer for, including the clients that have no limits provider at all.
   const SESSIONS_METRIC = 'sessions';
-  const STAT_METRICS = Object.freeze([...USAGE_PERIODS, 'liveRate', SESSIONS_METRIC, 'cacheHit']);
+  const STAT_METRICS = Object.freeze([...USAGE_PERIODS, 'liveRate', SESSIONS_METRIC, 'cacheHit',
+    'sysCpu', 'sysRam', 'sysGpu', 'sysNet', 'sysDisk', 'sysFleet']);
   const STAT_METRIC_SET = new Set(STAT_METRICS);
   // Earlier development builds split tokens and cost into separate metrics.
   const LEGACY_METRICS = Object.freeze({
@@ -54,6 +55,9 @@
   const MAX_ITEMS = 24;
   const MAX_HIDDEN_ACCOUNTS = 32;
   const PROVIDER_IDS = new Set(limitProviders?.LIMIT_PROVIDER_IDS || []);
+
+  // Providers whose CLI login on this device is one of the tracked accounts.
+  const hasLocalLogin = (provider) => provider === 'codex' || provider === 'antigravity';
 
   function normalizedId(value) {
     return String(value || '').trim().toLowerCase();
@@ -126,12 +130,11 @@ const SESSION_CELL_DETAILS = Object.freeze(['clients', 'rate']);
         showUsage: raw.showUsage !== false,
         showSessions: raw.showSessions !== false,
         windowKey: groupLabel ? JSON.stringify(['group', groupLabel]) : normalizeWindowKey(raw.windowKey),
-        // Codex has a meaningful local "current account", so its glance value
-        // follows that account unless the user explicitly asks for the tightest
-        // visible account. Other providers have no local-login identity.
+        // A provider with a local login follows that account unless the user
+        // explicitly asks for the tightest visible account.
         accountMode: supportsSpecificAccount(provider) && raw.accountMode === 'specific'
           ? 'specific'
-          : provider === 'codex' && raw.accountMode !== 'lowest' ? 'active' : 'lowest',
+          : hasLocalLogin(provider) && raw.accountMode !== 'lowest' ? 'active' : 'lowest',
         ...(supportsSpecificAccount(provider) ? { accountKey: typeof raw.accountKey === 'string'
           ? raw.accountKey.trim().slice(0, 200) : '' } : {})
       };
@@ -183,7 +186,7 @@ const SESSION_CELL_DETAILS = Object.freeze(['clients', 'rate']);
       showUsage: true,
       showSessions: true,
       windowKey: '',
-      accountMode: provider === 'codex' ? 'active' : 'lowest'
+      accountMode: hasLocalLogin(provider) ? 'active' : 'lowest'
     }));
   }
 
@@ -212,6 +215,7 @@ const SESSION_CELL_DETAILS = Object.freeze(['clients', 'rate']);
     STAT_METRICS,
     USAGE_PERIODS,
     defaultEdgeDockItems,
+    hasLocalLogin,
     itemId,
     limitWindowKey,
     limitWindowKeys,

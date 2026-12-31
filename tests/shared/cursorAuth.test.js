@@ -3,7 +3,6 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
-const { referencedTerminationOptions } = require('../helpers/referencedTerminationTimers');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -519,7 +518,15 @@ test('runCursorSync still reports the process exit for real failures', async () 
   }
 });
 
-test('runCursorSync timeout requests termination and waits for child close', async () => {
+// The sync deadline uses performance.now() before spawn. MockTimers only
+// controls the callbacks, so keep the startup budget intact until we tick.
+function mockSyncClock(t) {
+  t.mock.method(performance, 'now', () => 0);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+}
+
+test('runCursorSync timeout requests termination and waits for child close', async (t) => {
+  mockSyncClock(t);
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
@@ -535,7 +542,9 @@ test('runCursorSync timeout requests termination and waits for child close', asy
   let settled = false;
   pending.catch(() => { settled = true; });
 
-  await waitFor(() => signals.includes('SIGTERM'));
+  t.mock.timers.tick(1);
+  assert.deepEqual(signals, ['SIGTERM']);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(settled, false, 'timeout delivery is not physical process exit');
   child.emit('close', null, 'SIGTERM');
 
@@ -546,7 +555,8 @@ test('runCursorSync timeout requests termination and waits for child close', asy
   });
 });
 
-test('runCursorSync stops waiting when forced termination never reports close', async () => {
+test('runCursorSync stops waiting when forced termination never reports close', async (t) => {
+  mockSyncClock(t);
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
@@ -559,17 +569,22 @@ test('runCursorSync stops waiting when forced termination never reports close', 
     spawn: () => child,
     tokscaleCommand: () => ({ bin: 'tokscale', prefixArgs: [], env: {} }),
     timeoutMs: 1,
-    terminationOptions: referencedTerminationOptions({ graceMs: 1, closeGraceMs: 1 }),
+    terminationOptions: { graceMs: 1, closeGraceMs: 1 },
     onTerminationUnconfirmed: (error) => diagnostics.push(error.code)
   });
 
+  t.mock.timers.tick(1);
+  assert.deepEqual(signals, ['SIGTERM']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.deepEqual(diagnostics, []);
+  t.mock.timers.tick(1);
   await assert.rejects(pending, (error) => {
     assert.equal(error.code, 'termination-unconfirmed');
     assert.match(error.cause?.message || '', /timed out after 1ms/);
     assert.equal(error.syncFailureStage, 'timeout');
     return true;
   });
-  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
   assert.deepEqual(diagnostics, ['termination-unconfirmed']);
 
   child.emit('close', null, 'SIGKILL');
@@ -700,11 +715,18 @@ test('headless sync never imports encrypted credentials, even after an authorize
   assert.equal(keychainConsent(options).accountId, id);
 });
 
-test('Cursor sync includes lifecycle queueing in its timeout', async () => {
-  const blocked = runCursorLogout({ accountId: 'test', runSubcommand: () => new Promise(resolve => setTimeout(resolve, 40)) });
-  await assert.rejects(runCursorSync({ timeoutMs: 5, runSubcommand: async () => assert.fail('expired sync') }),
-    { syncFailureStage: 'timeout' });
-  await blocked;
+test('Cursor sync includes lifecycle queueing in its timeout', async (t) => {
+  mockSyncClock(t);
+  const { promise, resolve } = Promise.withResolvers();
+  const blocked = runCursorLogout({ accountId: 'test', runSubcommand: () => promise });
+  try {
+    const pending = runCursorSync({ timeoutMs: 5, runSubcommand: async () => assert.fail('expired sync') });
+    t.mock.timers.tick(5);
+    await assert.rejects(pending, { syncFailureStage: 'timeout' });
+  } finally {
+    resolve();
+    await blocked;
+  }
 });
 
 test('aborting desktop import also stops its Keychain helper', { skip: process.platform !== 'darwin' }, async () => {

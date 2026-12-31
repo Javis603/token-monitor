@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Clips a window's native material (NSVisualEffectView) to an arbitrary shape.
@@ -7,8 +8,13 @@
 // behaviour bridge: failures are reported so the controller can remove the
 // rectangular material before revealing the renderer-backed fallback.
 
+/** @typedef {{ buffer: Buffer, pixelWidth: number, pixelHeight: number }} BitmapMask BGRA */
+/** @typedef {{ apply(viewHandle: number, mask: Buffer | BitmapMask, width: number, height: number, refreshShadow?: boolean): boolean }} MaskApi */
+
+/** @type {MaskApi | false | null} */
 let api = null;
 
+/** @param {typeof import('koffi')} koffi @returns {MaskApi} */
 function createApi(koffi) {
   const objc = koffi.load('/usr/lib/libobjc.A.dylib');
   koffi.load('/System/Library/Frameworks/AppKit.framework/AppKit');
@@ -21,11 +27,14 @@ function createApi(koffi) {
   const sendBytes = objc.func('objc_msgSend', 'uintptr_t', ['uintptr_t', 'uintptr_t', 'void *', 'uint64_t']);
   const sendSize = objc.func('objc_msgSend', 'void', ['uintptr_t', 'uintptr_t', 'double', 'double']);
   const sendVoid = objc.func('objc_msgSend', 'void', ['uintptr_t', 'uintptr_t']);
+  const readDouble = objc.func('objc_msgSend', 'double', ['uintptr_t', 'uintptr_t']);
   const selectors = Object.fromEntries([
     'window', 'contentView', 'superview', 'subviews', 'count', 'objectAtIndex:', 'isKindOfClass:',
-    'dataWithBytes:length:', 'alloc', 'initWithData:', 'initWithCGImage:size:', 'setSize:', 'setMaskImage:', 'release', 'invalidateShadow'
+    'dataWithBytes:length:', 'alloc', 'initWithData:', 'initWithCGImage:size:', 'setSize:', 'setMaskImage:', 'release', 'invalidateShadow',
+    'backingScaleFactor', 'setCapInsets:', 'setResizingMode:'
   ].map((name) => [name, sel(name)]));
   const effectViewClass = getClass('NSVisualEffectView');
+  /** @type {Record<string, ReturnType<import('koffi').LibraryHandle['func']>> | undefined} */
   let bitmapApi;
 
   // The mask bitmap is already BGRA at device scale. Handing it to CoreGraphics
@@ -36,6 +45,7 @@ function createApi(koffi) {
     const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
     const cf = koffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation');
     const size = koffi.struct('TokenMonitorMaskSize', { width: 'double', height: 'double' });
+    const insets = koffi.struct('TokenMonitorMaskInsets', { top: 'double', left: 'double', bottom: 'double', right: 'double' });
     bitmapApi = {
       dataCreate: cf.func('CFDataCreate', 'uintptr_t', ['uintptr_t', 'void *', 'int64_t']),
       release: cf.func('CFRelease', 'void', ['uintptr_t']),
@@ -43,12 +53,17 @@ function createApi(koffi) {
       colorSpace: cg.func('CGColorSpaceCreateDeviceRGB', 'uintptr_t', []),
       imageCreate: cg.func('CGImageCreate', 'uintptr_t',
         ['uintptr_t', 'uintptr_t', 'uintptr_t', 'uintptr_t', 'uintptr_t', 'uintptr_t', 'uint32_t', 'uintptr_t', 'uintptr_t', 'bool', 'int32_t']),
-      initImage: objc.func('objc_msgSend', 'uintptr_t', ['uintptr_t', 'uintptr_t', 'uintptr_t', size])
+      initImage: objc.func('objc_msgSend', 'uintptr_t', ['uintptr_t', 'uintptr_t', 'uintptr_t', size]),
+      setInsets: objc.func('objc_msgSend', 'void', ['uintptr_t', 'uintptr_t', insets])
     };
     return bitmapApi;
   }
 
-  function imageFromBitmap(mask, width, height) {
+  // AppKit draws a mask pixel for pixel, so one coarser than the window would cover only
+  // a part of it. Declared at the size its pixels have there, it can be stretched to fit:
+  // that takes insets, which here are too small to see.
+  /** @param {BitmapMask} mask @param {number} width @param {number} height @param {number} windowScale */
+  function imageFromBitmap(mask, width, height, windowScale) {
     const api = loadBitmapApi();
     const { buffer, pixelWidth, pixelHeight } = mask;
     const owned = [];
@@ -67,7 +82,14 @@ function createApi(koffi) {
       const image = api.imageCreate(pixelWidth, pixelHeight, 8, 32, pixelWidth * 4, space, 8194, provider, 0, false, 0);
       if (!image) return 0;
       owned.push(image);
-      return api.initImage(send(getClass('NSImage'), selectors.alloc), selectors['initWithCGImage:size:'], image, { width, height });
+      const coarse = pixelWidth < Math.round(width * windowScale) || pixelHeight < Math.round(height * windowScale);
+      const size = coarse ? { width: pixelWidth / windowScale, height: pixelHeight / windowScale } : { width, height };
+      const result = api.initImage(send(getClass('NSImage'), selectors.alloc), selectors['initWithCGImage:size:'], image, size);
+      if (result && coarse) {
+        api.setInsets(result, selectors['setCapInsets:'], { top: 0.01, left: 0.01, bottom: 0.01, right: 0.01 });
+        sendIndex(result, selectors['setResizingMode:'], 1); // NSImageResizingModeStretch
+      }
+      return result;
     } finally {
       // NSImage retains the CGImage, which retains the space, provider and
       // data, so our references can go even when initImage fails or throws.
@@ -77,6 +99,7 @@ function createApi(koffi) {
     }
   }
 
+  /** @param {number} view @param {number[]} [found] */
   function effectViews(view, found = []) {
     if (sendBool(view, selectors['isKindOfClass:'], effectViewClass)) found.push(view);
     const subviews = send(view, selectors.subviews);
@@ -95,8 +118,8 @@ function createApi(koffi) {
       const views = effectViews(frameView);
       if (views.length === 0) return false;
       let image;
-      if (mask && !Buffer.isBuffer(mask) && mask.buffer) {
-        image = imageFromBitmap(mask, width, height);
+      if (!Buffer.isBuffer(mask)) {
+        image = imageFromBitmap(mask, width, height, readDouble(nsWindow, selectors.backingScaleFactor));
       } else {
         // Legacy PNG path, kept for callers that already hold encoded data.
         const data = sendBytes(getClass('NSData'), selectors['dataWithBytes:length:'], mask, mask.length);
@@ -128,6 +151,11 @@ function loadApi() {
   return api;
 }
 
+/**
+ * @param {Pick<import('electron').BrowserWindow, 'getNativeWindowHandle'> & Partial<Pick<import('electron').BrowserWindow, 'isDestroyed' | 'hasShadow'>>} win
+ * @param {Buffer | BitmapMask} mask @param {number} width @param {number} height in DIPs
+ * @param {{ platform?: string, api?: MaskApi }} [options]
+ */
 function applyVibrancyMask(win, mask, width, height, options = {}) {
   if ((options.platform || process.platform) !== 'darwin') return false;
   if (!win || win.isDestroyed?.() || !mask) return false;

@@ -78,5 +78,13 @@
     options: grouped ? { showIcon: false } : {}
   });
 
-  return { renderWindows, antigravityQuotaGroups, rowPolicy };
+  /** @param {any} provider @param {any} options */
+  function accountControlOptions(provider, options) {
+    if (!options.accountRow || !deps.antigravityAccounts || !provider.accountKey) return null;
+    const { control, matchesActive, switchTarget } = deps.antigravityAccounts;
+    const active = matchesActive(provider);
+    return { control, active, switchAccount: active ? null : switchTarget(provider) };
+  }
+
+  return { renderWindows, antigravityQuotaGroups, rowPolicy, accountControlOptions };
 });

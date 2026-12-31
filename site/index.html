@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title data-i18n="meta.title">Token Monitor: AI Tools usage at a glance</title>
-    <meta name="description" content="Token Monitor is a local-first desktop app that shows live tokens, cost, limits, sessions, and history from 56+ AI coding tools and providers." data-i18n-attr="content:meta.description">
+    <meta name="description" content="Token Monitor is a local-first desktop app that shows live tokens, cost, limits, sessions, and history from 59+ AI coding tools and providers." data-i18n-attr="content:meta.description">
     <meta property="og:site_name" content="Token Monitor">
     <meta property="og:title" content="Token Monitor" data-i18n-attr="content:meta.ogTitle">
-    <meta property="og:description" content="Live tokens, cost, limits, sessions, and history from 56+ AI coding tools and providers." data-i18n-attr="content:meta.ogDescription">
+    <meta property="og:description" content="Live tokens, cost, limits, sessions, and history from 59+ AI coding tools and providers." data-i18n-attr="content:meta.ogDescription">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://javis-ai.com/token-monitor/">
     <meta property="og:image" content="https://javis-ai.com/token-monitor/assets/og-card.png">
@@ -17,7 +17,7 @@
     <meta property="og:image:alt" content="Token Monitor desktop dashboard showing live tokens, velocity, active sessions, and quota limits across AI coding tools">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Token Monitor: AI Tools usage at a glance" data-i18n-attr="content:meta.title">
-    <meta name="twitter:description" content="Live tokens, cost, limits, sessions, and history from 56+ AI coding tools and providers." data-i18n-attr="content:meta.ogDescription">
+    <meta name="twitter:description" content="Live tokens, cost, limits, sessions, and history from 59+ AI coding tools and providers." data-i18n-attr="content:meta.ogDescription">
     <meta name="twitter:image" content="https://javis-ai.com/token-monitor/assets/og-card.png">
     <meta name="twitter:image:alt" content="Token Monitor desktop dashboard showing live tokens, velocity, active sessions, and quota limits across AI coding tools">
     <meta name="theme-color" content="#06070a">
@@ -30,6 +30,13 @@
     <script>
       document.documentElement.classList.add("js");
       document.documentElement.lang = preferredLanguage();
+      // Land on incoming anchors without sweeping through each preview.
+      if (window.location.hash) {
+        document.documentElement.style.scrollBehavior = "auto";
+        window.addEventListener("pageshow", () => {
+          requestAnimationFrame(() => document.documentElement.style.removeProperty("scroll-behavior"));
+        }, { once: true });
+      }
       function recommendedDownloadPlatform(nav) {
         var agent = nav.userAgent || "";
         var hint = String(nav.userAgentData?.platform || nav.platform || agent).toLowerCase();
@@ -70,6 +77,7 @@
     <link rel="stylesheet" href="styles/site/surfaces.css?v=20261201-v102">
     <link rel="stylesheet" href="styles/site/closing.css?v=20261201-v102">
     <script src="scripts/i18n.js?v=20261201-v102" defer></script>
+    <script src="scripts/landingText.js" defer></script>
     <script src="scripts/main.js?v=20261201-v102" defer></script>
     <script type="application/ld+json">
       {
@@ -83,7 +91,7 @@
         "downloadUrl": "https://github.com/Javis603/token-monitor/releases/latest",
         "image": "https://javis-ai.com/token-monitor/assets/og-card.png",
         "license": "https://github.com/Javis603/token-monitor/blob/main/LICENSE",
-        "description": "Local-first desktop app that shows live tokens, cost, limits, sessions, and history from 56+ AI coding tools and providers.",
+        "description": "Local-first desktop app that shows live tokens, cost, limits, sessions, and history from 59+ AI coding tools and providers.",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -139,10 +147,10 @@
     <main id="main">
       <section class="hero" id="top">
         <div class="hero-rays" aria-hidden="true"></div>
-        <div class="hero-grain" aria-hidden="true"></div>
 
         <div class="shell hero-head">
           <a class="release-badge" href="https://github.com/Javis603/token-monitor/releases/latest" data-ambient-motion>
+            <span class="release-rim" aria-hidden="true"></span>
             <span class="release-tag" data-release-tag>v0.105.0</span>
             <span class="release-divider" aria-hidden="true"></span>
             <span class="release-label" data-i18n="hero.release">Release notes</span>
@@ -152,7 +160,7 @@
             <span data-i18n="hero.titleA">Your AI usage</span>
             <span class="hero-title-quiet" data-i18n="hero.titleB">across every machine</span>
           </h1>
-          <p class="hero-lede" data-i18n="hero.lede">Track token usage, costs, limits, and session activity across 56+ AI tools.</p>
+          <p class="hero-lede" data-i18n="hero.lede">Track token usage, costs, limits, and session activity across 59+ AI tools.</p>
           <div class="hero-downloads">
             <div class="hero-actions">
               <a class="btn btn-primary" href="https://github.com/Javis603/token-monitor/releases/latest" data-smart-download aria-label="Download the latest Token Monitor release" data-i18n-attr="aria-label:cta.download.aria.generic">
@@ -181,6 +189,20 @@
               <a class="hero-meta-github" href="https://github.com/Javis603/token-monitor"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.18-3.37-1.18-.45-1.15-1.1-1.45-1.1-1.45-.9-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.95 0-1.09.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.03A9.55 9.55 0 0 1 12 6.99c.85 0 1.7.11 2.5.34 1.9-1.3 2.74-1.03 2.74-1.03.55 1.38.2 2.4.1 2.65.64.7 1.03 1.6 1.03 2.69 0 3.85-2.34 4.7-4.57 4.95.36.31.68.92.68 1.86v2.76c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg><span>GitHub</span></a>
             </p>
           </div>
+          <script>
+            {
+              const messages = /* hero-messages */{};
+              const copy = messages[document.documentElement.lang];
+              if (copy) {
+                const label = document.querySelector(".hero-head [data-smart-label]");
+                label.dataset.i18n = "cta.download." + document.documentElement.dataset.platform;
+                for (const node of document.querySelectorAll(".site-header [data-i18n], .hero-head [data-i18n]")) {
+                  const text = copy[node.dataset.i18n];
+                  if (text && node.textContent !== text) node.textContent = text;
+                }
+              }
+            }
+          </script>
         </div>
 
         <!-- One stage, switching between the App's real surfaces. -->
@@ -228,17 +250,20 @@
                 <span class="hero-stage-halo-line"></span>
                 <span class="hero-stage-halo-spot"></span>
               </span>
+              <button class="hero-activate" type="button" hidden>
+                <span data-i18n="hero.try">Try live demo</span>
+              </button>
             </div>
           </div>
         </div>
 
-        <div class="shell hero-tools" data-react-island="tools-directory" data-ambient-motion></div>
+        <div class="shell hero-tools" data-react-island="tools-directory" data-ambient-motion data-reveal-item="tools"></div>
         <noscript><p class="shell noscript-note">Tracks Claude Code, Codex, OpenCode, Cursor, Antigravity, Gemini CLI, Hermes Agent, GitHub Copilot, Cline, Zed, OpenRouter, and 45+ more tools and providers. <a href="https://github.com/Javis603/token-monitor#supported-tools">See the full list on GitHub</a>.</p></noscript>
       </section>
 
-      <section class="section" id="desktop" data-reveal>
+      <section class="section" id="desktop">
         <div class="shell">
-          <header class="section-head">
+          <header class="section-head" data-reveal-item="heading">
             <p class="section-kicker"><span data-i18n="desktop.sec.kicker">Notch · Edge Dock · Menu bar</span></p>
             <h2 data-i18n="desktop.sec.title">It lives around your work, not in a tab.</h2>
             <p class="section-lede desktop-lede" data-i18n="desktop.sec.lede">Sessions beside the notch, quotas on the screen edge, the full window one click away. Hover the notch or a ring below — this is the App itself, on a Mac desktop.</p>
@@ -246,17 +271,27 @@
           </header>
         </div>
         <div class="desk-wrap shell">
-          <div class="desk-screen">
-            <div class="desk-scene" data-react-island="live-desktop"></div>
+          <div class="desk-screen" data-reveal-item="screen">
+            <div class="desk-scene" data-react-island="live-desktop">
+              <div class="compact-desktop-placeholder" aria-hidden="true">
+                <div class="compact-desktop-controls">
+                  <div class="pill-switch">
+                    <button type="button" disabled class="is-active" data-i18n="desktop.compact.notch">Notch</button>
+                    <button type="button" disabled data-i18n="desktop.compact.dock">Edge Dock</button>
+                  </div>
+                </div>
+                <div class="compact-desktop-stage" data-demo-surface="notch"></div>
+              </div>
+            </div>
             <button type="button" class="btn btn-primary desktop-retry" data-i18n="desktop.retry" hidden>Reload page to retry the preview</button>
           </div>
           <noscript><p class="noscript-note">Interactive macOS Notch, Edge Dock, and menu bar preview requires JavaScript. <a href="docs/app.html">Read the App guide</a>.</p></noscript>
         </div>
       </section>
 
-      <section class="section" id="everywhere" data-reveal>
+      <section class="section" id="everywhere">
         <div class="shell">
-          <header class="section-head">
+          <header class="section-head" data-reveal-item="heading">
             <p class="section-kicker"><span data-i18n="surfaces.sec.kicker">Everywhere you look</span></p>
             <h2 data-i18n="surfaces.sec.title">Menu bar, bubble, desktop widgets.</h2>
             <p class="section-lede" data-i18n="surfaces.sec.lede">Compose your own menu bar readout, float a bubble over full-screen editors, pin native macOS widgets, or share today's stack on Discord.</p>
@@ -266,9 +301,9 @@
         </div>
       </section>
 
-      <section class="section" id="plugins" data-reveal>
+      <section class="section" id="plugins">
         <div class="shell">
-          <header class="section-head">
+          <header class="section-head" data-reveal-item="heading">
             <p class="section-kicker"><span data-i18n="plugins.sec.kicker">Plugins · experimental</span></p>
             <h2 data-i18n="plugins.sec.title">Put your own data on every surface.</h2>
             <p class="section-lede" data-i18n="plugins.sec.lede">Plugins add cards to the main window, Notch, Edge Dock, menu bar and floating bubble, with an optional local Node backend. Start from the official ones or let your coding agent write one.</p>
@@ -278,9 +313,9 @@
         </div>
       </section>
 
-      <section class="section" id="privacy" data-reveal>
+      <section class="section" id="privacy">
         <div class="shell">
-          <header class="section-head">
+          <header class="section-head" data-reveal-item="heading">
             <p class="section-kicker"><span data-i18n="privacy.sec.kicker">Sync &amp; privacy</span></p>
             <h2 data-i18n="privacy.sec.title">Local first. Synced only if you want.</h2>
             <p class="section-lede" data-i18n="privacy.sec.lede">Use Token Monitor on one device or sync via iCloud Drive or your own hub. Prompts, replies and source code stay on your device.</p>
@@ -290,8 +325,8 @@
         </div>
       </section>
 
-      <section class="section closing" id="download" data-reveal>
-        <div class="shell closing-inner">
+      <section class="section closing" id="download">
+        <div class="shell closing-inner" data-reveal-item="closing">
           <div class="closing-glow" aria-hidden="true"></div>
           <img class="closing-icon" loading="lazy" src="assets/app-small.webp" alt="" width="88" height="88">
           <h2 data-i18n="download.title">See where every token goes.</h2>

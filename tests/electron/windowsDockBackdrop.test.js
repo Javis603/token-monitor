@@ -14,7 +14,15 @@ class Child extends EventEmitter {
     this.stderr = new PassThrough();
     this.stdin = new EventEmitter();
     this.messages = [];
-    this.stdin.write = (line) => { this.messages.push(JSON.parse(line)); return !this.blocked; };
+    // The pipe has a write once it says so, a turn later unless it is `blocked`.
+    this.writes = 0;
+    this.stdin.write = (lines, done) => {
+      this.writes += 1;
+      this.messages.push(...lines.trim().split('\n').map((line) => JSON.parse(line)));
+      if (this.blocked) this.written = done;
+      else queueMicrotask(() => done?.());
+      return true;
+    };
     this.stdin.destroy = () => { this.destroyed = true; };
     this.stdin.end = () => { this.ended = true; };
   }
@@ -53,7 +61,7 @@ function fixture(options = {}) {
   return { service, attach, children, logs, conversions };
 }
 
-const settle = () => new Promise((resolve) => queueMicrotask(resolve));
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 const shape = { key: 'rail:right', commands: [['M', 0, 10], ['C', 0, 20, 32, 30, 64, 40], ['Z']] };
 
 test('helper paths point at the project build or packaged resources', () => {
@@ -85,20 +93,20 @@ test('one helper serves every surface and converts curves and negative origins t
   assert.equal(child.messages.at(-1).opacity, 0);
 });
 
-test('backpressure retains the latest state instead of queuing stale animation frames', async (t) => {
-  const f = fixture(); const a = f.attach(); const child = f.children[0];
-  t.after(() => { a.adapter.dispose(); child.emit('exit', 0); });
+test('frames drawn while a write is on its way are not queued behind it: the newest of each surface follows, at once', async (t) => {
+  const f = fixture(); const a = f.attach(); const b = f.attach(); const child = f.children[0];
+  t.after(() => { a.adapter.dispose(); b.adapter.dispose(); child.emit('exit', 0); });
   child.report({ type: 'ready', protocol: 1 });
   child.blocked = true;
   a.adapter.update(shape); await settle();
-  for (const opacity of [.2, .4, .8, 1]) { a.adapter.setOpacity(opacity); await settle(); }
+  for (const opacity of [.2, .4, .8, 1]) { a.adapter.setOpacity(opacity); b.adapter.update(shape); b.adapter.setOpacity(opacity / 2); await settle(); }
   assert.equal(child.messages.length, 1);
-  child.blocked = false; child.stdin.emit('drain');
-  assert.equal(child.messages.length, 2);
-  assert.equal(child.messages.at(-1).opacity, 1);
+  child.blocked = false; child.written();
+  assert.deepEqual(child.messages.slice(1).map(({ id, opacity }) => [id, opacity]), [['1', 1], ['2', .5]]);
+  assert.equal(child.writes, 2);
 });
 
-test('steady hover updates do not re-present unchanged glass, while native movement and stacking still resync', async (t) => {
+test('steady hover updates do not re-present unchanged glass, while a native resize and stacking still resync', async (t) => {
   const f = fixture(); const a = f.attach(); const child = f.children[0];
   t.after(() => { a.adapter.dispose(); child.emit('exit', 0); });
   child.report({ type: 'ready', protocol: 1 });
@@ -110,10 +118,26 @@ test('steady hover updates do not re-present unchanged glass, while native movem
   assert.equal(child.messages.length, initial, 'no repeated native update for the same visible surface');
   a.adapter.reorder(); await settle();
   assert.equal(child.messages.length, initial + 1, 'an explicit raise still repairs stacking');
-  a.win.emit('move'); await settle();
-  assert.equal(child.messages.length, initial + 2, 'sub-DIP native moves still reach the helper');
+  a.win.emit('resize'); await settle();
+  assert.equal(child.messages.length, initial + 2, 'sub-DIP native resizes still reach the helper');
+  a.win.bounds = { ...a.win.bounds, x: a.win.bounds.x + 40 };
+  a.win.emit('move'); a.adapter.update(shape); await settle();
+  assert.equal(child.messages.length, initial + 2, 'the helper follows a move by itself');
   a.adapter.setOpacity(.5); await settle();
   assert.equal(child.messages.at(-1).opacity, .5, 'real fade steps are retained');
+});
+
+test('hidden glass is not moved or raised with its window', async (t) => {
+  const f = fixture(); const a = f.attach(); const child = f.children[0];
+  t.after(() => { a.adapter.dispose(); child.emit('exit', 0); });
+  child.report({ type: 'ready', protocol: 1 });
+  a.adapter.update(shape); await settle();
+  assert.equal(child.messages.length, 1, 'it is made all the same');
+  for (let i = 0; i < 20; i++) { a.adapter.reorder(); a.win.emit('resize'); a.adapter.update({ ...shape, key: `rail:${i}` }); await settle(); }
+  assert.equal(child.messages.length, 1);
+  a.adapter.setOpacity(1); await settle();
+  assert.equal(child.messages.length, 2);
+  assert.match(child.messages[1].shapeKey, /^rail:19/, 'shown again it is where and what the window is by then');
 });
 
 test('fractional-DPI rounding does not stretch the curve to a rounded getBounds rectangle', async (t) => {
@@ -133,7 +157,7 @@ for (const options of [{ exists: () => false }, { release: '10.0.19045' }]) {
   test(`unavailable helper falls back without spawning: ${options.release || 'missing build'}`, () => {
     const f = fixture(options); const a = f.attach(); const b = f.attach();
     assert.equal(f.children.length, 0);
-    assert.deepEqual(a.material, [false]);
+    assert.deepEqual([a.material, b.material], [[false], [false]], 'each is told, whether it was there at the time or came later');
     assert.equal(f.logs.length, 1);
     a.adapter.dispose(); b.adapter.dispose();
   });
@@ -159,35 +183,86 @@ test('startup timeout shuts down the helper and restores the tinted fallback', (
   assert.equal(f.children[0].killed, true);
 });
 
-for (const failure of ['startup timeout', 'helper exit']) {
-  test(`a new surface generation retries after ${failure}, without retrying a live failed generation`, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+for (const failure of ['startup timeout', 'helper exit', 'helper error']) {
+  test(`the glass comes back after a ${failure}`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     const f = fixture(); const a = f.attach(); const b = f.attach(); const child = f.children[0];
     t.after(() => { a.adapter.dispose(); b.adapter.dispose(); });
     if (failure === 'startup timeout') t.mock.timers.tick(5000);
-    else { child.report({ type: 'ready', protocol: 1 }); child.emit('exit', 1); }
-    assert.deepEqual(a.material, [false]);
-    assert.deepEqual(b.material, [false]);
-    a.adapter.dispose();
-    const remaining = f.attach();
-    t.after(() => remaining.adapter.dispose());
-    remaining.adapter.update(shape); remaining.adapter.setOpacity(1); await settle();
-    assert.equal(f.children.length, 1, 'no retry while failed surfaces still exist');
-    b.adapter.dispose(); remaining.adapter.dispose();
-
-    const fresh = f.attach();
-    t.after(() => fresh.adapter.dispose());
-    assert.equal(f.children.length, 2, 'all surfaces stopping allows a new helper');
+    else {
+      child.report({ type: 'ready', protocol: 1 });
+      if (failure === 'helper exit') child.emit('exit', 1);
+      else child.report({ type: 'error', message: 'Dock content window no longer exists' });
+    }
+    assert.deepEqual([a.material, b.material], [[false], [false]]);
+    // What the surfaces do meanwhile is what the next helper hears first.
+    a.adapter.update(shape); a.adapter.setOpacity(1); b.adapter.update(shape); await settle();
+    t.mock.timers.tick(1000);
+    assert.equal(f.children.length, 2, 'a new helper for the surfaces there are');
     const next = f.children[1];
-    fresh.adapter.update(shape); fresh.adapter.setOpacity(1); await settle();
-    child.report({ type: 'ready', protocol: 1 }); child.report({ type: 'error', message: 'stale helper' });
-    next.report({ type: 'ready', protocol: 1 });
-    assert.equal(next.messages.length, 1, 'new generation updates reach the helper');
-    next.report({ type: 'attached', id: next.messages[0].id });
-    assert.deepEqual(fresh.material, [true], 'new generation restores glass');
-    assert.equal(f.logs.length, 1, 'late responses from the old helper cannot fail the new generation');
+    child.report({ type: 'error', message: 'stale helper' });
+    next.report({ type: 'ready', protocol: 1 }); await settle();
+    assert.deepEqual(next.messages.map(({ id, opacity }) => [id, opacity]), [['1', 1], ['2', 0]]);
+    next.report({ type: 'attached', id: '1' }); next.report({ type: 'attached', id: '2' });
+    assert.deepEqual([a.material, b.material], [[false, true], [false, true]]);
+    assert.equal(f.logs.length, 1, 'late responses from the old helper cannot fail the new one');
   });
 }
+
+test('glass asked for while the helper is down is refused at once and comes with the next one', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = fixture(); const a = f.attach();
+  f.children[0].emit('exit', 1);
+  const late = f.attach();
+  t.after(() => { a.adapter.dispose(); late.adapter.dispose(); });
+  assert.deepEqual(late.material, [false]);
+  late.adapter.update(shape); await settle();
+  t.mock.timers.tick(1000);
+  const next = f.children[1];
+  next.report({ type: 'ready', protocol: 1 }); await settle();
+  next.report({ type: 'attached', id: '2' });
+  assert.deepEqual(late.material, [false, true]);
+});
+
+test('a helper that keeps failing is given up until every surface is gone', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = fixture(); const a = f.attach();
+  a.adapter.update(shape); await settle();
+  for (let round = 0; round < 10; round += 1) {
+    f.children.at(-1).emit('exit', 1);
+    t.mock.timers.tick(10_000);
+  }
+  assert.equal(f.children.length, 4);
+  a.adapter.dispose();
+  const fresh = f.attach();
+  t.after(() => fresh.adapter.dispose());
+  assert.equal(f.children.length, 5);
+});
+
+test('one that ran for long is not held to earlier failures', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = fixture(); const a = f.attach();
+  t.after(() => a.adapter.dispose());
+  for (let round = 0; round < 10; round += 1) {
+    f.children.at(-1).report({ type: 'ready', protocol: 1 });
+    t.mock.timers.tick(60_000);
+    f.children.at(-1).emit('exit', 1);
+    t.mock.timers.tick(10_000);
+  }
+  assert.equal(f.children.length, 11);
+});
+
+test('a surface tells the helper it is going before its window can go', async (t) => {
+  const f = fixture(); const kept = f.attach(); const going = f.attach(); const [child] = f.children;
+  t.after(() => kept.adapter.dispose());
+  child.report({ type: 'ready', protocol: 1 });
+  going.adapter.update(shape); going.adapter.setOpacity(1);
+  going.adapter.dispose();
+  going.win.destroyed = true;
+  assert.deepEqual(child.messages, [{ op: 'dispose', id: '2' }], 'in the same turn, and in place of what it still had to say');
+  await settle();
+  assert.equal(child.messages.length, 1);
+});
 
 test('closing all surfaces ends stdin, bounds shutdown and isolates the next helper generation', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

@@ -131,3 +131,70 @@ test('pausing or removing saved OAuth leaves the same account’s CLI reading av
   runtime.clear({ provider }, 'settings-change');
   assert.deepEqual(runtime.getSnapshot().providers, []);
 });
+
+test('switching in Token Monitor cancels a late CLI result before publishing the new login', async t => {
+  const provider = 'antigravity';
+  const snapshot = email => ({
+    accountEmail: email, sourceDetail: 'cli',
+    windows: [{ name: 'Gemini weekly', kind: 'weekly', remainingFraction: 0.75 }]
+  });
+  const started = Promise.withResolvers();
+  const old = Promise.withResolvers();
+  let pending = false;
+  let email = 'a@example.test';
+  const runtime = createLimitsRuntime({ limitProviders: [provider], antigravityQuotaSource: 'auto' }, {
+    autoStart: false, autoRetry: false,
+    antigravityCliQuota: async ({ signal }) => {
+      if (!pending) return snapshot(email);
+      started.resolve(signal);
+      return old.promise;
+    }
+  });
+  t.after(() => runtime.stop());
+  const refresh = () => runtime.refresh({ provider }, 'manual');
+  await refresh();
+  assert.equal(runtime.getSnapshot().providers[0].accountEmail, email);
+  pending = true;
+  const inflight = refresh();
+  const signal = await started.promise;
+  runtime.clear({ provider, source: 'cli' }, 'system-account-switch');
+  assert.ok(signal.aborted);
+  assert.equal((await inflight).superseded, true);
+  assert.deepEqual(runtime.getSnapshot().providers, []);
+  pending = false;
+  email = 'b@example.test';
+  const fresh = runtime.refresh({ provider }, 'system-account-switch');
+  old.resolve(snapshot('a@example.test'));
+  await fresh;
+  assert.deepEqual(runtime.getSnapshot().providers.map(row => row.accountEmail), [email]);
+});
+
+test('a CLI switch discards the late probe, retires an anonymous reading and keeps identified quota while offline', async t => {
+  const provider = 'antigravity';
+  const profile = (accountEmail, remainingFraction) => ({
+    accountEmail, windows: remainingFraction == null ? [] : [{ name: 'Gemini', kind: 'weekly', remainingFraction }]
+  });
+  const a = 'a@example.test';
+  const b = 'b@example.test';
+  const started = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  let read = async () => [profile(undefined, 0.3), profile(b, 0.6)];
+  const runtime = createLimitsRuntime({ deviceId: 'local', limitProviders: [provider], antigravityQuotaSource: 'cli' }, {
+    autoStart: false, autoRetry: false, antigravityCliQuota: deps => read(deps)
+  });
+  t.after(() => runtime.stop());
+  const rows = () => runtime.getSnapshot().providers.map(row =>
+    [row.accountEmail, row.windows[0]?.remainingPercent, row.status]);
+  await runtime.refresh({ provider }, 'manual');
+  assert.equal(rows().length, 2);
+  read = ({ signal }) => { started.resolve(signal); return late.promise; };
+  const inflight = runtime.refresh({ provider }, 'manual');
+  const signal = await started.promise;
+  read = async () => [profile(b), profile(a)];
+  const switched = runtime.refresh({ provider }, 'system-account-switch');
+  assert.ok(signal.aborted);
+  late.resolve([profile(a, 0.01)]);
+  assert.equal((await inflight).superseded, true);
+  await switched;
+  assert.deepEqual(rows().sort(), [[a, undefined, 'unavailable'], [b, 60, 'unavailable']]);
+});
