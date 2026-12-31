@@ -36,7 +36,7 @@
   // answer for, including the clients that have no limits provider at all.
   const SESSIONS_METRIC = 'sessions';
   const STAT_METRICS = Object.freeze([...USAGE_PERIODS, 'liveRate', SESSIONS_METRIC, 'cacheHit',
-    'sysCpu', 'sysRam', 'sysGpu', 'sysNet', 'sysDisk', 'sysFleet']);
+    'sysCpu', 'sysRam', 'sysGpu', 'sysNet', 'sysDisk', 'sysStorage', 'sysFleet']);
   const STAT_METRIC_SET = new Set(STAT_METRICS);
   // Earlier development builds split tokens and cost into separate metrics.
   const LEGACY_METRICS = Object.freeze({

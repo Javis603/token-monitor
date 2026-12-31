@@ -3,6 +3,7 @@ import { deviceReader } from './device.mts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import storage from '../../shared/system/storage.js';
 import monitor from '../../shared/system/monitor.js';
 import { processIcons } from './processIcons.mts';
 import { samplerClient } from './samplerClient.mts';
@@ -89,6 +90,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       return closed ? null : info;
     }
     if (request?.prefs) return prefs();
+    if (request?.storageOnly === true) return storage.poll();
     const rank = request?.rank === true;
     if (rank) {
       clearTimeout(rankTimeout);
@@ -124,7 +126,9 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       if (closed) return null;
       // Sampling, table and icon reads can outlive a change of Hub or device.
       if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
-      return {...snapshot,...details};
+      const local = request?.needStorage === true && snapshot.local
+        ? {...snapshot.local, storage:storage.current()} : snapshot.local;
+      return {...snapshot,local,...details};
     } finally {
       // A slow Dashboard table can outlive a concurrent Dock read.
       if (rank && --rankReads === 0 && !closed) {

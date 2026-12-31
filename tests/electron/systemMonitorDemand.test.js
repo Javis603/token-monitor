@@ -30,7 +30,7 @@ class SystemElement extends FixtureElement {
 }
 
 /** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] @param {InstanceType<typeof FixtureElement>|null} [share] */
-function renderer(tokenMonitor, pane = null, share = null) {
+function renderer(tokenMonitor, pane = null, share = null, motion = new EventTarget()) {
   class Meter extends FixtureElement {
     constructor() { super('system-meter', null); }
     /** @param {string} selector */
@@ -83,8 +83,8 @@ function renderer(tokenMonitor, pane = null, share = null) {
       TokenMonitorLiveRateCard: { describe: () => ({ live: false, reading: '', rows: [] }) },
       tokenMonitor
     },
-    matchMedia: () => ({ addEventListener() {} }),
-    queueMicrotask() {},
+    matchMedia: () => motion,
+    queueMicrotask: pane ? queueMicrotask : () => {},
     setTimeout: pane || share ? setTimeout : () => {},
     clearTimeout
   });
@@ -95,10 +95,10 @@ function renderer(tokenMonitor, pane = null, share = null) {
 
 /** @param {{mode: string, key?: string, visible?: boolean}[]} surfaces */
 function requestsFor(surfaces) {
-  /** @type {{needIo: boolean, fleet: boolean}[]} */
+  /** @type {{needIo: boolean, needStorage: boolean, fleet: boolean}[]} */
   const requests = [];
   const monitor = renderer({
-    /** @param {{prefs?: boolean, needIo: boolean, fleet: boolean}} request */
+    /** @param {{prefs?: boolean, needIo: boolean, needStorage: boolean, fleet: boolean}} request */
     async systemRead(request) {
       if (!request.prefs) requests.push(request);
       return null;
@@ -106,7 +106,7 @@ function requestsFor(surfaces) {
     onSystemPrefs() {}
   });
   for (const { mode, key, visible = true } of surfaces) {
-    const meter = monitor.meter(mode, key);
+    const meter = monitor.meter(mode, key, () => new FixtureElement('svg', null));
     meter.visible = visible;
     meter.connectedCallback();
   }
@@ -159,22 +159,150 @@ test('Settings retries a failed consent read without restarting the monitor', as
   assert.equal(share.disabled, false);
 });
 
-test('visible Home requests GPU and disk I/O even when it is the only reading surface', () => {
-  assert.deepEqual(requestsFor([{ mode: 'home' }]).map(request => request.needIo), [true]);
+test('only visible Home adds storage and I/O demand to a CPU meter', () => {
+  for (const visible of [true, false]) {
+    const [request] = requestsFor([{ mode: 'home', visible }, { mode: 'bubble', key: 'sysCpu' }]);
+    assert.equal(request.needIo, visible);
+    assert.equal(request.needStorage, visible);
+  }
 });
 
-test('hidden Home does not add I/O demand to a CPU-only surface', () => {
-  assert.deepEqual(requestsFor([
-    { mode: 'home', visible: false },
-    { mode: 'bubble', key: 'sysCpu' }
-  ]).map(request => request.needIo), [false]);
+test('storage alone skips live sampling and shares the Home reading in mixed views', async () => {
+  const storage = { total: 1000e9, free: 320e9 };
+  /** @type {{storageOnly?:boolean,needStorage?:boolean}[]} */
+  const requests = [];
+  let available = true;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    /** @param {{storageOnly?:boolean,needStorage?:boolean}} request */
+    async systemRead(request) {
+      requests.push(request);
+      if (request.storageOnly) return { storage, refreshAfterMs: 30000 };
+      const local = { deviceId:'local', at:Date.now(), ram:1, total:4, storage:available && request.needStorage ? storage : null };
+      return { generation:1, localDeviceId:'local', local, history:[], remote:[] };
+    }
+  });
+  const rail = monitor.meter('rail', 'sysStorage', () => new FixtureElement('svg', null));
+  const bubble = monitor.meter('bubble', 'sysStorage');
+  rail.connectedCallback();
+  bubble.connectedCallback();
+  monitor.visibility(false);
+  await settle();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].storageOnly, true);
+  assert.equal(rail.lastChild.textContent, '68%');
+  assert.match(bubble.textContent, /system.storage68%.*680 GB \/ 1000 GB.*320 GB/);
+
+  const home = monitor.meter('home');
+  home.connectedCallback();
+  monitor.visibility(false);
+  await settle();
+  assert.match(home.textContent, /system.storage.*68%.*320 GB/);
+  available = false;
+  monitor.visibility(false);
+  await settle();
+  assert.equal(rail.lastChild.textContent, '—');
+  assert.match(bubble.textContent, /system.unavailable/);
+  assert.match(home.textContent, /system.storage.*—.*—/);
 });
 
-test('the Fleet bubble requests full readings while the count-only rail skips local I/O', () => {
+test('motion changes preserve the latest storage-only reading even when unavailable', async () => {
+  const motion = new EventTarget();
+  let reads = 0;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead(/** @type {{storageOnly?:boolean}} */ request) {
+      reads++;
+      if (request.storageOnly) return { storage: reads === 2 ? { total: 100, free: 10 } : null, refreshAfterMs: 30000 };
+      const local = { deviceId: 'local', at: Date.now(), storage: { total: 100, free: 32 } };
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote: [] };
+    }
+  }, null, null, motion);
+  const rail = (/** @type {string} */ key) => monitor.meter('rail', key, () => new FixtureElement('svg', null));
+  const cpu = rail('sysCpu'), storage = rail('sysStorage');
+  cpu.connectedCallback();
+  storage.connectedCallback();
+  monitor.visibility(false);
+  await settle();
+  assert.equal(storage.lastChild.textContent, '68%');
+  cpu.disconnectedCallback();
+  for (const expected of ['90%', '—']) {
+    monitor.visibility(false);
+    await settle();
+    assert.equal(storage.lastChild.textContent, expected);
+    motion.dispatchEvent(new Event('change'));
+    assert.equal(storage.lastChild.textContent, expected);
+  }
+  assert.equal(reads, 3);
+});
+
+test('storage-only Dock follows the shared deadline and wakes for live meters', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let polls = 0, live = 0;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead(/** @type {{storageOnly?:boolean}} */ request) {
+      if (!request.storageOnly) { live++; return null; }
+      polls++;
+      return { storage: null, refreshAfterMs: polls === 1 ? 0 : 12000 };
+    }
+  }, new SystemElement('section', null));
+  const rail = (/** @type {string} */ key) => monitor.meter('rail', key, () => new FixtureElement('svg', null));
+  rail('sysStorage').connectedCallback();
+  await settle();
+  assert.equal(polls, 1);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(polls, 2);
+  t.mock.timers.tick(11999);
+  await settle();
+  assert.equal(polls, 2);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(polls, 3);
+  rail('sysCpu').connectedCallback();
+  await settle();
+  assert.equal(live, 1);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(live, 2);
+});
+
+test('network meters use basic counters unless another visible meter needs GPU or disk', () => {
+  for (const mode of ['rail', 'bubble']) {
+    const network = { mode, key: 'sysNet' };
+    assert.equal(requestsFor([network])[0].needIo, false);
+    for (const key of ['sysGpu', 'sysDisk']) {
+      assert.equal(requestsFor([network, { mode: 'rail', key }])[0].needIo, true);
+    }
+  }
+});
+
+test('the Fleet bubble requests I/O and storage while the count-only rail skips both', () => {
   const fleetDemand = (/** @type {string} */ mode) => requestsFor([{ mode, key: 'sysFleet' }])
-    .map(({ fleet, needIo }) => ({ fleet, needIo }));
-  assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true }]);
-  assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false }]);
+    .map(({ fleet, needIo, needStorage }) => ({ fleet, needIo, needStorage }));
+  assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true, needStorage: true }]);
+  assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false, needStorage: false }]);
+});
+
+test('Fleet strips keep storage between GPU and download even when a peer has no capacity', async () => {
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const row = { at: Date.now(), cpu: 25, ram: 2 ** 30, gpu: 24, rx: 4500, read: 69000 };
+      const local = { ...row, deviceId: 'local', storage: { total: 1000, free: 320 } };
+      const remote = [{ ...row, deviceId: 'peer', storage: { total: 500, free: 500 } }, { ...row, deviceId: 'unknown' }];
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote };
+    }
+  });
+  const bubble = monitor.meter('bubble', 'sysFleet');
+  bubble.connectedCallback();
+  monitor.visibility(false);
+  await settle();
+  const strips = bubble.querySelectorAll('.sm-strip');
+  assert.deepEqual(Array.from(strips[0].children, item => item.textContent), ['25%', '1G', '24%', '68%', '4.5K', '69K']);
+  assert.equal(strips[1].children[3].textContent, '0%');
+  assert.equal(strips[2].children[3].textContent, '—');
 });
 
 test('Settings suppresses demand from the covered Home module until closed', () => {
@@ -247,6 +375,64 @@ test('Fleet defaults to local first and follows the selected metric except durin
   assert.equal(options()[1].textContent, 'CPU');
 });
 
+test('Fleet separates available storage from I/O and ranks both directions of transfers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new SystemElement('section', null);
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const local = { deviceId: 'local', at: Date.now(), ram: 1, total: 4, rx: 50, tx: 0, read: 40, write: 0 };
+      const remote = [
+        { ...local, deviceId: 'a', rx: 0, tx: 80, storage: { total: 1000e9, free: 320e9 } },
+        { ...local, deviceId: 'b', read: 0, write: 70, storage: { total: 500e9, free: 50e9 } }
+      ];
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', []);
+  await settle();
+  const cards = () => pane.querySelectorAll('button.sm-card');
+  const sort = (/** @type {string} */ field) => {
+    pane.querySelectorAll('.sm-fleet-sort .sm-option').find(
+      (/** @type {HTMLElement} */ option) => option.dataset.focus === 'compare:' + field
+    ).onclick();
+    return cards()[0].dataset.key;
+  };
+  assert.equal(cards()[0].querySelectorAll('.sm-peer-number')[3].textContent, '—');
+  assert.match(cards()[1].querySelectorAll('.sm-peer-number')[3].textContent, /68%/);
+  assert.equal(cards()[0].querySelectorAll('.sm-transfer').length, 4);
+  assert.equal(sort('storage'), 'b');
+  assert.equal(sort('rx'), 'a');
+  assert.equal(sort('read'), 'b');
+});
+
+test('Fleet groups network and disk traces by shared scale and preserves remote gaps', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new SystemElement('section', null);
+  const peer = { deviceId: 'peer', at: Date.now() - 5000, ram: 1, total: 4, rx: 100, tx: 50, read: 0, write: 80 };
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const history = [
+        { ...peer, at: peer.at - 40000 }, { ...peer, at: peer.at - 30000, tx: null },
+        { ...peer, at: peer.at - 10000 }
+      ];
+      return { generation: 1, localDeviceId: 'local', local: null, remote: [peer], history };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', []);
+  await settle();
+  const cards = pane.querySelectorAll('.sm-transfer');
+  assert.deepEqual(cards.map((/** @type {HTMLElement} */ card) => card.dataset.field), ['rx', 'tx', 'read', 'write']);
+  const plots = pane.querySelectorAll('.sm-transfer-plot');
+  const paths = plots.map((/** @type {HTMLElement} */ plot) =>
+    Array.from(plot.querySelectorAll('.sm-spark-line'), line => line.getAttribute('d')));
+  assert.deepEqual(paths, [
+    ['M20 0L30 0M50 0L60 0', 'M50 50L60 50'],
+    ['M20 100L30 100M50 100L60 100', 'M20 0L30 0M50 0L60 0']
+  ]);
+});
+
 test('Fleet restores stable device order after live speed sorting and Hub reordering', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pane = new SystemElement('section', null);
@@ -278,6 +464,37 @@ test('Fleet restores stable device order after live speed sorting and Hub reorde
   assert.deepEqual(order(), ['a', 'b', 'local']);
   tabs()[0].onclick();
   assert.deepEqual(order(), ['local', 'a', 'b']);
+});
+
+test('remote details show the selected device’s storage separately from disk I/O', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new SystemElement('section', null);
+  let at = Date.now() - 5000;
+  let hasStorage = true;
+  /** @type {boolean[]} */
+  const demand = [];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead(/** @type {{needStorage:boolean}} */ request) {
+      demand.push(request.needStorage);
+      const local = { deviceId: 'local', at, ram: 1, total: 4, storage: { total: 1000e9, free: 320e9 } };
+      const remote = [{ ...local, deviceId: 'peer', storage: hasStorage ? { total: 500e9, free: 80e9 } : null }];
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote };
+    }
+  }, pane);
+  monitor.dashboard(true, 'peer', []);
+  await settle();
+  assert.match(pane.querySelector('.sm-stats').textContent, /system.storage84%/);
+  assert.equal(monitor.label('sysDisk'), 'system.diskIO');
+  assert.equal(pane.querySelectorAll('.sm-tile').length, 5);
+  hasStorage = false;
+  at += 3000;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-stats .sm-storage'), null);
+  monitor.dashboard(true, 'local', []);
+  await settle();
+  assert.deepEqual(demand, [false, false, true]);
 });
 
 test('Dashboard keeps keyboard focus through sort, range and remote time changes', async t => {

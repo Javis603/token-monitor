@@ -1,6 +1,7 @@
 /* Scoped to the native Dashboard tab and the compact desktop surfaces. */
 #systemPane, system-meter {
   --sm-secondary: light-dark(#a13978, #ee91c9);
+  --sm-storage: light-dark(#95620c, #ebbf72);
   --sm-line: color-mix(in srgb,currentColor 10%,transparent);
   --sm-fill: color-mix(in srgb,currentColor 4%,transparent);
   color: var(--text);
@@ -56,6 +57,7 @@ system-meter[hidden], #systemPane.hidden { display:none!important; }
 .sm-stats div { flex:1; }
 .sm-stats div+div { border-left:1px solid var(--sm-line); padding-left:14px; }
 .sm-stats b { display:block; color:var(--text); margin-top:6px; font-size:1.25em; font-weight:550; }
+.sm-stats .sm-storage small {display:inline-block;margin-inline-start:8px;font-weight:400;color:var(--readable-muted)}
 .sm-rank,.sm-peer { display:grid; gap:12px; }
 .sm-task > span:last-child { text-align:right; }
 .sm-track { background:var(--sm-line); height:4px; border-radius:8px; overflow:hidden; }
@@ -73,14 +75,17 @@ system-meter .sm-process img,system-meter .sm-process-fallback { width:15px; hei
 
 .sm-peer { grid-template-columns:minmax(0,1fr); }
 .sm-peer .sm-between small { white-space:nowrap; }
-.sm-strip { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:center; gap:3px; font-size:12px; }
-.sm-item { display:flex; align-items:center; flex-direction:column; justify-content:center; gap:5px; white-space:nowrap; }
+.sm-strip { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; align-items:center; gap:3px; container-type:inline-size; }
+.sm-item { display:flex; align-items:center; flex-direction:column; justify-content:center; gap:5px; white-space:nowrap; font-size:clamp(10px,4.8cqi,12px); }
 system-meter { display:block; min-width:0; }
 system-meter[mode=rail] { display:flex; flex-direction:column; align-items:center; gap:inherit; }
 .edge-dock-mark.sm-rail-mark { background:none; }
 system-meter[mode=rail][data-key=sysFleet] > svg { width:24px; height:24px; }
 .edge-dock-rail.is-compact system-meter[mode=rail][data-key=sysFleet] > svg { width:22px; height:22px; }
 .sm-rail-mark svg { position:static; transform:none; }
+system-meter[mode=bubble][data-key=sysStorage] { display:grid; gap:10px; }
+system-meter[data-key=sysStorage] .sm-title b { margin-left:auto; color:var(--sm-storage); }
+system-meter[data-key=sysStorage] .sm-between { flex-wrap:wrap; gap:4px 10px; font-size:11px; }
 system-meter .sm-detail, system-meter .sm-focus,system-meter .sm-rank { gap:9px; }
 system-meter .sm-title { font-size:12px; }
 system-meter .sm-value strong { font-size:21px; }
@@ -99,7 +104,7 @@ system-meter .sm-peer { gap:6px; }
   .sm-side .sm-title { font-size:12px; gap:4px; }
   .sm-side .sm-value strong { font-size:13px; }
 }
-/* Home: three usage readings with a last-minute trace, then the two rate rows. */
+/* Home: three usage readings with a last-minute trace, then transfer rates and storage. */
 .home-module-system system-meter { display:grid; gap:10px; }
 .sm-home-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:14px; }
 .sm-home-stat { display:grid; gap:3px; min-width:0; }
@@ -108,9 +113,9 @@ system-meter .sm-peer { gap:6px; }
 .sm-spark-line { fill:none; stroke:currentColor; stroke-width:1.25; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
 .sm-spark-area { fill:currentColor; opacity:.1; }
 .sm-home-stat .sm-spark { color:var(--readable-muted); border-bottom:1px solid var(--row-divider); }
-/* Rate rows share the readings' columns, so each direction sits under a reading. */
+/* Keep pairs aligned under the three readings. */
 .sm-home-rate { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:14px; align-items:baseline; }
-.sm-rate { display:flex; justify-content:space-between; align-items:baseline; gap:6px; min-width:0; }
+.sm-rate { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:2px 6px; min-width:0; }
 .sm-rate-name { color:var(--readable-muted); font-size:0.625rem; white-space:nowrap; }
 .edge-dock-card:has(system-meter) { overflow-y:auto; scrollbar-width:none; }
 .sm-peer .sm-between { gap:10px; min-width:0; }
@@ -142,7 +147,7 @@ system-meter .sm-peer { gap:6px; }
 .sm-activity-count { --sm-control-icon:url('../icons/views/session.svg'); }
 .sm-pause { --sm-control-icon:url('../icons/actions/pause.svg'); flex:none; }
 .sm-pause.is-paused { --sm-control-icon:url('../icons/actions/play.svg'); }
-@media(max-width:950px) {
+@media(max-width:1050px) {
   .sm-heading { flex-wrap:wrap; }
 }
 
@@ -177,7 +182,7 @@ system-meter .sm-peer { gap:6px; }
 
 #systemPane .sm-fleet {gap:14px;align-content:start}
 #systemPane .sm-peer {width:100%;padding:18px 22px;gap:16px;--ink:var(--text);text-align:start}
-.sm-peer-head,.sm-peer-number,.sm-io {display:flex;align-items:center;gap:10px;min-width:0}
+.sm-peer-head,.sm-peer-number {display:flex;align-items:center;gap:10px;min-width:0}
 .sm-peer-head .device-kind-icon {width:23px;height:23px;flex:none}
 #systemPane .sm-fleet-sort button:disabled {cursor:default;color:var(--muted)}
 .sm-peer-identity {display:grid;gap:3px;min-width:0;margin-inline-end:auto}
@@ -188,23 +193,61 @@ system-meter .sm-peer { gap:6px; }
 .sm-peer-rate {font-size:17px;font-weight:550;white-space:nowrap}
 .sm-activity-count + .sm-peer-rate {padding-inline-start:12px;border-inline-start:1px solid var(--sm-line)}
 .sm-peer-rate small {font-weight:450}
-.sm-peer-metrics {display:grid;grid-template-columns:1fr 1.55fr 1fr 1.1fr 1.1fr;gap:clamp(16px,3vw,44px);border-top:1px solid var(--sm-line);padding-top:15px}
+.sm-peer-metrics,.sm-transfers {
+  display:grid;gap:clamp(20px,3vw,48px);
+  border-top:1px solid var(--sm-line);padding-top:15px;
+}
+.sm-peer-metrics {grid-template-columns:repeat(4,minmax(0,1fr))}
 .sm-peer-metric {display:grid;grid-template-rows:20px 32px 13px;gap:4px;min-width:0;align-items:center}
-.sm-peer-metric .sm-title {font-size:13px;font-weight:500;color:var(--muted);gap:7px}
-.sm-peer-metric .sm-title svg {width:16px;height:16px}
+.sm-peer .sm-title {font-size:13px;font-weight:500;color:var(--readable-muted);gap:7px}
+.sm-peer .sm-title svg {width:16px;height:16px}
 .sm-peer-number {align-items:baseline;gap:8px;white-space:nowrap}
 .sm-peer-number strong {font-size:21px;font-weight:550;letter-spacing:-.03em}
-.sm-peer-number small {font-size:11px}
+.sm-peer-number small {font-size:11px;color:var(--readable-muted)}
 .sm-peer-metric .sm-track {height:5px}
-.sm-io {font-size:14px;white-space:nowrap;gap:7px}
-.sm-io b {font-weight:550}
-.sm-io:last-child {font-size:12px;color:var(--muted)}
-@media(max-width:1040px) {
-  .sm-peer-metrics {gap:16px}
-  .sm-peer-number:has(small) {flex-direction:column;gap:0;line-height:1}
-  .sm-peer-number:has(small) strong {font-size:17px}
+.sm-transfers {grid-template-columns:repeat(2,minmax(0,1fr));padding-top:13px}
+.sm-transfer-group {
+  display:grid;grid-template-columns:repeat(2,minmax(max-content,1fr)) minmax(0,2fr);
+  align-items:center;gap:12px;
 }
-@media(max-width:850px) {
-  .sm-peer-metrics {grid-template-columns:repeat(3,minmax(0,1fr))}
-  .sm-fleet-sort {order:3;overflow:auto;max-width:100%}
+.sm-transfer {display:grid;gap:4px}
+.sm-transfer .sm-title {gap:6px;font-size:12px;white-space:nowrap}
+.sm-transfer .sm-title::before {
+  content:'';width:16px;height:16px;flex:none;background:var(--ink);
+  mask:url('../icons/actions/arrow-left.svg') center/contain no-repeat;
+}
+.sm-transfer[data-field=rx] .sm-title::before {transform:rotate(-90deg)}
+.sm-transfer[data-field=tx] .sm-title::before {transform:rotate(90deg)}
+.sm-transfer[data-field=read] .sm-title::before {transform:rotate(180deg)}
+.sm-transfer-rate {display:flex;align-items:baseline;gap:4px;white-space:nowrap}
+.sm-transfer-rate b {font-size:18px;font-weight:550}
+.sm-transfer-rate small {font-size:12px;color:var(--readable-muted)}
+.sm-transfer-plot {
+  position:relative;height:38px;
+  mask-image:linear-gradient(to right,#0009,#000 40%);
+}
+.sm-transfer-plot .sm-spark {position:absolute;inset:0;height:100%;color:var(--ink)}
+.sm-transfer + .sm-transfer,.sm-transfer-plot .sm-spark + .sm-spark {--ink:var(--sm-secondary)}
+.sm-transfer-plot .sm-spark-line {stroke-width:1.55px}
+.sm-transfer-plot .sm-spark + .sm-spark .sm-spark-line {stroke-width:1.35px;stroke-linecap:round}
+.sm-transfer-plot .sm-spark + .sm-spark .sm-spark-area {fill:none}
+@media(max-width:1120px) {
+  .sm-peer-metric {grid-template-rows:20px 40px 13px}
+  .sm-peer-number {flex-direction:column;align-self:start;gap:3px;line-height:1}
+  .sm-peer-number strong {font-size:19px}
+}
+@media(max-width:1050px) {
+  .sm-toolbar:has(.sm-fleet-sort) {flex-wrap:wrap}
+  .sm-fleet-sort {overflow:auto;max-width:100%}
+}
+@media(max-width:960px) {
+  .sm-peer-metrics,.sm-transfers {gap:16px}
+  .sm-transfer-group {grid-template-columns:repeat(2,minmax(84px,max-content)) minmax(0,1fr);gap:7px}
+  .sm-transfer-plot {height:30px}
+  .sm-transfer-rate b {font-size:16px}
+}
+@media(max-width:720px) {
+  .sm-peer-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sm-transfers {grid-template-columns:1fr}
+  .sm-fleet-sort {order:3}
 }
