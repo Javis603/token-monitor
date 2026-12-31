@@ -5468,6 +5468,10 @@ function ensureEdgeDockController() {
     ipcMain,
     powerMonitor,
     screen,
+    onDisplaysChanged: () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send('edgeDock:displaysChanged', edgeDockDisplayChoices(screen));
+    },
     platform: process.platform,
     rendererDir: path.join(__dirname, 'renderer'),
     preloadPath: path.join(__dirname, 'edgeDock', 'preload.js'),

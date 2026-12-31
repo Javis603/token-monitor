@@ -27,6 +27,11 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   },
   getSettings: () => ipcRenderer.invoke('settings:get'),
   getEdgeDockDisplays: () => ipcRenderer.invoke('edgeDock:displays'),
+  onEdgeDockDisplaysPush: (callback) => {
+    const listener = (_event, displays) => { try { callback(displays); } catch (_) {} };
+    ipcRenderer.on('edgeDock:displaysChanged', listener);
+    return () => ipcRenderer.removeListener('edgeDock:displaysChanged', listener);
+  },
   updateSettings: (patch) => {
     // Membership is owned by the dedicated account commands, never generic settings.
     const { workbuddyManagedAccounts: _managedAccounts, ...safePatch } = patch || {};

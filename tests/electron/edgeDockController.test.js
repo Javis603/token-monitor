@@ -262,6 +262,7 @@ function createFixture(options = {}) {
     limitProbes: options.limitProbes,
     onWebSurfaceChanged: options.onWebSurfaceChanged,
     onCardPageLoaded: options.onCardPageLoaded,
+    onDisplaysChanged: options.onDisplaysChanged,
     prefersReducedMotion: options.prefersReducedMotion || (() => true),
     cardSpring: options.cardSpring,
     isFullScreen: options.isFullScreen,
@@ -2219,6 +2220,22 @@ test('choosing another display in Settings moves the single dock there and keeps
   assert.equal(fixture.windowFor('rail').opacity, 1);
   assert.equal(fixture.settings.edgeDockSide, 'left');
   assert.equal(FakeBrowserWindow.instances.filter((win) => win.surface === 'rail' && !win.isDestroyed()).length, 1);
+});
+
+test('Settings hears about connected displays only while the dock is on', (t) => {
+  const [primary, secondary] = dualDisplays();
+  const seen = [];
+  const fixture = createFixture({ displays: [primary], onDisplaysChanged: () => seen.push(fixture.screen.displays.length) });
+  t.after(() => fixture.controller.stop());
+  assert.deepEqual(seen, []);
+  fixture.screen.displays = [primary, secondary];
+  fixture.screen.emit('display-added');
+  fixture.screen.displays = [primary];
+  fixture.screen.emit('display-removed');
+  assert.deepEqual(seen, [2, 1]);
+  fixture.controller.stop();
+  fixture.screen.emit('display-added');
+  assert.deepEqual(seen, [2, 1]);
 });
 
 test('a content update does not skip the full-screen check when the saved display returns', (t) => {

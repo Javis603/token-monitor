@@ -16024,6 +16024,11 @@ async function init() {
     state.notchCapabilities = value;
     syncNotchCapabilities();
   });
+  // A monitor can be plugged in while Settings is open.
+  window.tokenMonitor.onEdgeDockDisplaysPush?.((displays) => {
+    state.edgeDockDisplays = displays;
+    syncEdgeDockDisplayInput();
+  });
   window.tokenMonitor.onSystemUiThemePush?.((payload) => applySystemUiTheme(payload?.dark === true));
   try { state.appInfo = await window.tokenMonitor.getAppInfo?.(); } catch (_) {}
   if (!windowsBackdropApi.supportsWindowsMica(state.appInfo?.osRelease)) {
@@ -17227,10 +17232,6 @@ els.edgeDockAllDisplaysInput?.addEventListener('change', () => {
 });
 els.edgeDockDisplayInput?.addEventListener('change', () => {
   void saveSettings({ edgeDockDisplayId: els.edgeDockDisplayInput.value });
-});
-// A monitor can be plugged in while Settings is open.
-window.addEventListener('focus', () => {
-  if (isSettingsSurfaceVisible()) void refreshEdgeDockDisplays();
 });
 for (const input of els.edgeDockSideInputs || []) {
   input.addEventListener('change', () => {
