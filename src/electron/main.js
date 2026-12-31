@@ -2735,6 +2735,7 @@ function codexSideChatOptions() {
 // Reuse the lookup while building a projection. Issued renderer IDs retain
 // their own evidence separately from this cache of accounting objects.
 const codexSideChatCatalogs = new WeakMap();
+let lastCompleteCodexSideChats = null;
 function desktopCodexSideChatParents(stats, checkCatalog = false) {
   if (!stats) return new Map();
   const customScanPaths = settings?.customScanPaths;
@@ -2745,10 +2746,11 @@ function desktopCodexSideChatParents(stats, checkCatalog = false) {
   if (cached?.key === key && cached.stamp === stamp) return cached.parents;
   const read = readCodexSideChatParents({ dbPaths });
   if (!read && cached?.key === key) return cached.parents;
-  const current = read ?? new Map();
+  const current = read ?? (lastCompleteCodexSideChats?.key === key ? lastCompleteCodexSideChats.parents : new Map());
   const sameLinks = cached?.parents.size === current.size
     && [...current].every(([id, parent]) => cached.parents.get(id) === parent);
   const parents = sameLinks ? cached.parents : current;
+  if (read) lastCompleteCodexSideChats = { key, parents };
   codexSideChatCatalogs.set(stats, { key, stamp: read ? stamp : null, parents });
   if (checkCatalog && cached && !sameLinks) presentationCache.invalidate(stats);
   return parents;

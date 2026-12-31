@@ -208,12 +208,19 @@ test('a catalog-only attachment refreshes the current view without rewriting an 
   renderer.refreshDesktopCodexSideChats(stats);
   assert.strictEqual(renderer.electronPresentationStats(stats), after, 'a busy catalog keeps the last complete evidence');
   assert.equal(deliveries, 1);
+
+  const nextStats = { ...stats };
+  const duringLock = renderer.electronPresentationStats(nextStats);
+  assert.equal(duringLock.periods.today.sessions.child.sideChatParentId, parent, 'new accounting keeps the last catalog evidence');
+  const locked = snapshots.stamp(nextStats, {}, duringLock).snapshot;
+  assert.equal(snapshots.getDetails(locked.id, 1).get(child), parent);
   db.exec('ROLLBACK');
 
-  renderer.refreshDesktopCodexSideChats(stats);
-  assert.equal(renderer.electronPresentationStats(stats).periods.today.sessions.child.sideChatParentId, fork);
+  renderer.refreshDesktopCodexSideChats(nextStats);
+  assert.equal(renderer.electronPresentationStats(nextStats).periods.today.sessions.child.sideChatParentId, fork);
+  assert.equal(snapshots.getDetails(locked.id, 1).get(child), parent);
   assert.equal(deliveries, 2);
-  assert.equal(reads, 4, 'releasing a lock is enough to retry the catalog');
+  assert.equal(reads, 5, 'releasing a lock is enough to retry the catalog');
 });
 
 test('a replayed All Time pull keeps the side-chat evidence of its published ID', async () => {
