@@ -41,6 +41,7 @@ class DockBackdrop {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassExW(ref WindowClass data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint ex, string cls, string name, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr data);
     [DllImport("user32.dll")] static extern IntPtr DefWindowProcW(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
@@ -88,15 +89,21 @@ class DockBackdrop {
         public Surface(Command command, IntPtr content) {
             owner = content;
             // No redirection bitmap: transparent pixels belong to the desktop.
-            // TOOLWINDOW/NOACTIVATE/TRANSPARENT keep this underlay out of input,
-            // Alt-Tab and the taskbar. HWND material APIs must NOT be added here.
-            hwnd = CreateWindowExW(0x00200000 | 0x08000000 | 0x80 | 0x20 | 0x8,
+            // TOOLWINDOW/NOACTIVATE keep this underlay out of Alt-Tab and the
+            // taskbar. Only LAYERED with TRANSPARENT passes input on to another
+            // process: neither TRANSPARENT alone, HTTRANSPARENT nor a disabled
+            // window does, and a card's glass spans the work area's full height,
+            // so it would take every press on a rail along the top or bottom.
+            // HWND material APIs must NOT be added here.
+            hwnd = CreateWindowExW(0x00200000 | 0x08000000 | 0x00080000 | 0x80 | 0x20 | 0x8,
                 ClassName, "Token Monitor Dock Backdrop", 0x80000000,
                 command.x, command.y, command.width, command.height,
                 IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
             if (hwnd == IntPtr.Zero) throw new Exception("Cannot create backdrop window");
             EnableWindow(hwnd, false);
             try {
+                // A layered window is not shown until it has its attributes.
+                if (!SetLayeredWindowAttributes(hwnd, 0, 255, 0x2)) throw new Exception("Cannot show backdrop window"); // LWA_ALPHA
                 int enabled = 1;
                 Marshal.ThrowExceptionForHR(DwmSetWindowAttribute(hwnd, 17, ref enabled, 4));
                 IntPtr raw;

@@ -60,7 +60,7 @@ Keep placement and material across reveals. Load the rail at startup, handle/ref
 
 Dock clicks must reach the renderer without activating the window, including after unlock. The Windows input hook relies on Electron observing `WM_MOUSEACTIVATE` before Chromium consumes its private `Chrome.IgnoreMouseActivate` touch-menu property. A successful `SetPropW` alone cannot verify that Chromium still honours it. Windows CI runs `node_modules/.bin/electron tests/electron/windowsNonActivatingInput.fixture.cjs` to check repeated native replies and force garbage collection during window movement and resizing. Keep message forwarding out of Koffi callbacks because re-entering V8 on Koffi's stack can terminate the app.
 
-Windows 11 Edge Dock uses a single helper with HostBackdrop clipped to the renderer's curves; HWND-wide Acrylic/Accent cannot preserve the concave outline. Electron owns input. Native underlays stay disabled, nonactivating and directly below their content windows.
+Windows 11 Edge Dock uses a single helper with HostBackdrop clipped to the renderer's curves; HWND-wide Acrylic/Accent cannot preserve the concave outline. Electron owns input. Native underlays stay disabled, nonactivating and directly below their content windows. They must also stay layered and transparent (`WS_EX_LAYERED | WS_EX_TRANSPARENT`): in another process's window nothing less passes input on, and a card's underlay spans the work area's height, across a rail along the top or bottom.
 
 Changing the Windows dock material attaches or disposes only the native underlays. Content windows and any open detail card stay alive; a callback from a disposed underlay cannot update its replacement's material state.
 
