@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const {
   limitProviderCompactWindows,
+  limitProviderHomeWindow,
   limitProviderStatusLabel,
 } = require("../../src/electron/renderer/limits/providerPresentation");
 const {
@@ -56,7 +57,7 @@ test("DeepRelay presents API-key setup status copy", () => {
   );
 });
 
-test("DeepRelay compact windows mirror unlimited allowances into a Home value", () => {
+test("DeepRelay homeWindow mirrors unlimited allowances into a Home value without replacing window identity", () => {
   const unlimited = {
     kind: "billing",
     limitId: "deeprelay-monthly-input",
@@ -67,14 +68,23 @@ test("DeepRelay compact windows mirror unlimited allowances into a Home value", 
     showMeter: false,
     remainingPercent: null,
   };
-  const [mapped, finite] = limitProviderCompactWindows("deeprelay", [
+  const [kept, finite] = limitProviderCompactWindows("deeprelay", [
     unlimited,
     windows[1],
   ]);
+  // Selection keeps the original objects so the Notch compact pick still
+  // recognizes an unlimited window by identity.
+  assert.equal(kept, unlimited);
+  assert.equal(finite, windows[1]);
+  const mapped = limitProviderHomeWindow("deeprelay", unlimited, {});
   assert.equal(mapped.value, "Unlimited");
   assert.equal(mapped.resetDescription, "");
   assert.equal(mapped.detail, "Unlimited");
-  assert.equal(finite, windows[1]);
+  assert.equal(mapped.used, 12);
+  assert.equal(
+    limitProviderHomeWindow("deeprelay", windows[0], {}),
+    windows[0],
+  );
 });
 
 test("DeepRelay keeps its fixed window order on Home, including unlimited rows", () => {
@@ -112,7 +122,7 @@ test("DeepRelay keeps its fixed window order on Home, including unlimited rows",
             showMeter: false,
             remainingPercent: null,
           },
-        ]),
+        ]).map((window) => limitProviderHomeWindow("deeprelay", window, {})),
       },
     ],
     providerOptions: [{ id: "deeprelay", label: "DeepRelay" }],

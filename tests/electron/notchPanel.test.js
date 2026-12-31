@@ -898,6 +898,21 @@ test('limits give every account its own column with the Limits view plan and Hom
   assert.equal(f.all('notch-pager').length, 0);
 });
 
+test('an unlimited DeepRelay window keeps its place in the Notch compact pick', t => {
+  const f = panelFixture(t);
+  const record = { provider: 'deeprelay', status: 'ok', accountKey: 'key', windows: [
+    { kind: 'billing', limitId: 'deeprelay-monthly-input', label: 'Monthly Input', detail: 'Unlimited', used: 5, showMeter: false, remainingPercent: null },
+    { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', remaining: 50, limit: 100, used: 50, usedPercent: 50, remainingPercent: 50 },
+    { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', remaining: 50, limit: 100, used: 50, usedPercent: 50, remainingPercent: 50 },
+    { kind: 'weekly', limitId: 'deeprelay-weekly-output', label: 'Weekly Output', remaining: 50, limit: 100, used: 50, usedPercent: 50, remainingPercent: 50 }
+  ] };
+  const cells = buildEdgeDockCells({ limits: { providers: [record] } }, { items: [{ type: 'limit', provider: 'deeprelay' }] });
+  f.panel.render({ ...payload(), cells }); f.panel.selectPage('limits');
+  assert.deepEqual(f.all('notch-limit-label').map(node => node.textContent), ['Monthly Input', 'Monthly Output', 'Weekly Input', 'Weekly Output']);
+  assert.deepEqual(f.all('notch-limit-number').map(node => node.textContent), ['50', '50', '50']);
+  assert.equal(f.all('notch-limit-detail').map(node => node.textContent)[0].toLowerCase(), 'unlimited');
+});
+
 test('a grant measured against an allowance reads as a percentage while a bare balance keeps its money', t => {
   const f = panelFixture(t);
   const { normalizeLimitWindow } = require('../../src/shared/limits/core');

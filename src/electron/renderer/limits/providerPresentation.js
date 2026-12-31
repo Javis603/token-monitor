@@ -175,6 +175,9 @@
   // period wording.
   function limitProviderHomeWindowLabel(providerOrId, window) {
     const provider = providerId(providerOrId);
+    // DeepRelay's allowance names already state their period and measure
+    // ("Weekly Input"), so Home must not append the generic period again.
+    if (provider === 'deeprelay') return String(window?.label || '').trim();
     if (provider === 'zai' && normalizeId(window?.kind) === 'daily') {
       return String(window?.label || '').trim();
     }

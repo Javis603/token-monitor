@@ -1,5 +1,5 @@
 ---
-summary: "DeepRelay monthly and weekly weighted-token allowances from the subscription endpoint."
+summary: "DeepRelay monthly and weekly weighted-token allowances, metered-usage backstop and web-search allowance from the subscription endpoint."
 ids: [deeprelay]
 read_when:
   - Configuring DeepRelay limits or interpreting its readings
@@ -21,18 +21,22 @@ keys that belong to the same account.
 
 ## Allowances
 
-The provider shows four weighted-token windows in a fixed order:
+The provider shows four weighted-token windows, then the metered-usage backstop and web-search allowance when the response reports them, in a fixed order:
 
 1. Monthly Input — `usage.weighted_input_tokens` against `quota.input_tokens_monthly`
 2. Monthly Output — `usage.weighted_output_tokens` against `quota.output_tokens_monthly`
 3. Weekly Input — `usage.weekly_weighted_input_tokens` against `quota.weekly_input_tokens`
 4. Weekly Output — `usage.weekly_weighted_output_tokens` against `quota.weekly_output_tokens`
+5. Usage backstop — `usage.cost_micro_cents` against `quota.max_usage_micro_cents`, shown in USD
+   (`1e8` micro-cents per dollar) with `metric: "spend"`, when the cap is positive
+6. Web searches — `usage.searches` against `quota.searches_monthly`, shown as a monthly count
+   allowance when the included count is positive
 
 The weights are the server's own metered units, not raw tokens; raw per-model counts stay display
 detail in the API and are not shown here. A quota of `0` or any non-positive value means the cap
-is not enforced, so that window is unlimited rather than exhausted: it keeps its used count and
-reset time without rendering a meter or a percentage. `usage.cost_micro_cents` / `quota.max_usage_micro_cents` is a fifth
-server-enforced backstop, and searches are informational; neither is included in this first version.
+is not enforced, so that token window is unlimited rather than exhausted: it keeps its used count and
+reset time without rendering a meter or a percentage. A zero or missing backstop cap / search
+allowance omits that optional window. The API exposes no 5-hour window, and none is invented here.
 
 The REST response uses snake_case while the generated SDK documents camelCase, so both spellings are
 accepted. Numeric strings are accepted; missing or unreadable figures are never treated as `0`.
@@ -58,5 +62,5 @@ Requests omit cookies, disable redirects and never log the key. Missing keys rep
 401/403 report `unauthorized`; 429 reports `sourceRateLimited`; 404, other HTTP errors, malformed or
 non-JSON responses, network failures and timeouts report `unavailable`.
 
-Tests use synthetic fixtures built from the published OpenAPI contract; no live DeepRelay account
-response has been captured yet.
+Tests use synthetic fixtures built from the published OpenAPI contract. A live account response has
+been verified against the parser; its credentials are never committed.

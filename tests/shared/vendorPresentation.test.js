@@ -27,7 +27,7 @@ test('each mark id appears once and names only safe characters', () => {
   // rowIconMasks.js writes ids and file stems into CSS unquoted.
   assert.equal(new Set(MARK_IDS).size, MARK_IDS.length, 'duplicate vendor entries');
   for (const entry of VENDOR_PRESENTATION) {
-    for (const value of [entry.id, entry.icon, entry.mask, entry.trayIcon].filter(Boolean)) {
+    for (const value of [entry.id, entry.icon, entry.mask, entry.trayIcon, entry.trayTemplateIcon].filter(Boolean)) {
       assert.match(value, /^[a-z0-9-]+$/, `${entry.id}: ${value}`);
     }
   }
@@ -35,7 +35,7 @@ test('each mark id appears once and names only safe characters', () => {
 
 test('every artwork file an entry names exists', () => {
   for (const entry of VENDOR_PRESENTATION) {
-    for (const file of new Set([ROW_ICON_MASKS[entry.id], trayIconFile(entry.id), entry.icon || entry.id])) {
+    for (const file of new Set([ROW_ICON_MASKS[entry.id], trayIconFile(entry.id), trayIconFile(entry.id, { template: true }), entry.icon || entry.id])) {
       assert.ok(fs.existsSync(path.join(iconsDir, `${file}.svg`)), `${entry.id} needs assets/icons/${file}.svg`);
     }
   }
@@ -118,6 +118,13 @@ test('a mask url escapes quotes and backslashes in the base', () => {
   assert.ok(slashed.includes(String.raw`a\\b`), slashed);
 });
 
+
+test('DeepRelay keeps its tile for colour tray artwork and the transparent mark for masked surfaces', () => {
+  assert.equal(ROW_ICON_MASKS.deeprelay, 'deeprelay-mark');
+  assert.equal(trayIconFile('deeprelay'), 'deeprelay');
+  assert.equal(trayIconFile('deeprelay', { template: true }), 'deeprelay-mark');
+  assert.deepEqual(widgetVendorPalette().deeprelay, { ink: true, icon: 'deeprelay-mark' });
+});
 
 test('Mistral Vibe uses the existing Mistral mark and brand colour', () => {
   const mistral = VENDOR_PRESENTATION.filter(({ id }) => id === 'mistral');

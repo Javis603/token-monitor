@@ -74,25 +74,85 @@ const get = (body, status = 200, deps = {}) => {
 };
 
 test("DeepRelay reads four weighted token windows in fixed order, scoped to the key", async () => {
-  const toast = responder(validBody());
-  const a = await fetchDeeprelayLimits({ deeprelayApiKey: key }, toast.deps);
-  const b = await fetchDeeprelayLimits(
-    { deeprelayApiKey: "deeprelay_live_other" },
-    {
-      env: {},
-      now,
-      fetch: toast.deps.fetch,
-    },
+  const requests = [];
+  const fetchByKey = async (_url, init) => {
+    requests.push(init.headers.Authorization);
+    return Response.json(validBody());
+  };
+  const otherKey = "deeprelay_live_other";
+  const a = await fetchDeeprelayLimits(
+    { deeprelayApiKey: key },
+    { env: {}, now, fetch: fetchByKey },
   );
-  assert.equal(toast.calls.length, 2);
+  const b = await fetchDeeprelayLimits(
+    { deeprelayApiKey: otherKey },
+    { env: {}, now, fetch: fetchByKey },
+  );
+  assert.deepEqual(requests, [`Bearer ${key}`, `Bearer ${otherKey}`]);
   assert.equal(a.status, "ok");
+  assert.equal(b.status, "ok");
   assert.equal(a.source, "api");
   assert.equal(a.accountKey, hashKey("deeprelay", key));
+  assert.equal(b.accountKey, hashKey("deeprelay", otherKey));
   assert.notEqual(a.accountKey, b.accountKey);
   assert.equal(a.planLabel, "Plus");
   assert.equal(a.updatedAt, "2026-11-02T00:00:00.000Z");
-  assert.deepEqual(
-    a.windows.map((w) => [
+  const expectedWindows = [
+    [
+      "billing",
+      "deeprelay-monthly-input",
+      "Monthly Input",
+      null,
+      100_000_000,
+      500_000_000,
+      400_000_000,
+      20,
+      80,
+      true,
+      "2026-12-01T00:00:00.000Z",
+    ],
+    [
+      "billing",
+      "deeprelay-monthly-output",
+      "Monthly Output",
+      null,
+      2_000_000,
+      50_000_000,
+      48_000_000,
+      4,
+      96,
+      true,
+      "2026-12-01T00:00:00.000Z",
+    ],
+    [
+      "weekly",
+      "deeprelay-weekly-input",
+      "Weekly Input",
+      null,
+      24_000_000,
+      125_000_000,
+      101_000_000,
+      19.2,
+      80.8,
+      true,
+      "2026-11-05T10:14:00.000Z",
+    ],
+    [
+      "weekly",
+      "deeprelay-weekly-output",
+      "Weekly Output",
+      null,
+      1_000_000,
+      12_500_000,
+      11_500_000,
+      8,
+      92,
+      true,
+      "2026-11-05T10:14:00.000Z",
+    ],
+  ];
+  const columns = (windows) =>
+    windows.map((w) => [
       w.kind,
       w.limitId,
       w.label,
@@ -104,61 +164,101 @@ test("DeepRelay reads four weighted token windows in fixed order, scoped to the 
       w.remainingPercent,
       w.showMeter,
       w.resetsAt,
-    ]),
+    ]);
+  assert.deepEqual(columns(a.windows), expectedWindows);
+  assert.deepEqual(columns(b.windows), expectedWindows);
+});
+
+test("DeepRelay includes the metered-usage backstop and web-search allowance when reported", async () => {
+  const body = validBody();
+  body.quota.max_usage_micro_cents = 50_000_000_000;
+  body.quota.searches_monthly = 500;
+  body.usage.cost_micro_cents = 5_000_000_000;
+  body.usage.searches = 12;
+  const row = await get(body);
+  assert.equal(row.status, "ok");
+  assert.deepEqual(
+    row.windows.slice(4).map((w) => ({
+      kind: w.kind,
+      metric: w.metric || null,
+      limitId: w.limitId,
+      label: w.label,
+      used: w.used,
+      limit: w.limit,
+      remaining: w.remaining,
+      currency: w.currency || null,
+      resetsAt: w.resetsAt,
+      usedPercent: w.usedPercent,
+      remainingPercent: w.remainingPercent,
+    })),
     [
-      [
-        "billing",
-        "deeprelay-monthly-input",
-        "Monthly Input",
-        null,
-        100_000_000,
-        500_000_000,
-        400_000_000,
-        20,
-        80,
-        true,
-        "2026-12-01T00:00:00.000Z",
-      ],
-      [
-        "billing",
-        "deeprelay-monthly-output",
-        "Monthly Output",
-        null,
-        2_000_000,
-        50_000_000,
-        48_000_000,
-        4,
-        96,
-        true,
-        "2026-12-01T00:00:00.000Z",
-      ],
-      [
-        "weekly",
-        "deeprelay-weekly-input",
-        "Weekly Input",
-        null,
-        24_000_000,
-        125_000_000,
-        101_000_000,
-        19.2,
-        80.8,
-        true,
-        "2026-11-05T10:14:00.000Z",
-      ],
-      [
-        "weekly",
-        "deeprelay-weekly-output",
-        "Weekly Output",
-        null,
-        1_000_000,
-        12_500_000,
-        11_500_000,
-        8,
-        92,
-        true,
-        "2026-11-05T10:14:00.000Z",
-      ],
+      {
+        kind: "billing",
+        metric: "spend",
+        limitId: "deeprelay-usage-backstop",
+        label: "Usage backstop",
+        used: 50,
+        limit: 500,
+        remaining: 450,
+        currency: "USD",
+        resetsAt: "2026-12-01T00:00:00.000Z",
+        usedPercent: 10,
+        remainingPercent: 90,
+      },
+      {
+        kind: "billing",
+        metric: null,
+        limitId: "deeprelay-web-searches",
+        label: "Web searches",
+        used: 12,
+        limit: 500,
+        remaining: 488,
+        currency: null,
+        resetsAt: "2026-12-01T00:00:00.000Z",
+        usedPercent: 2.4,
+        remainingPercent: 97.6,
+      },
     ],
+  );
+  assert.equal(
+    limitWindowText({ provider: "deeprelay" }, row.windows[4], {}).value,
+    "$50.00 / $500.00",
+  );
+  assert.equal(
+    limitWindowText({ provider: "deeprelay" }, row.windows[5], {
+      formatCompact: (value) => `${value}`,
+    }).detail,
+    "488 / 500",
+  );
+
+  // A zero cap means no backstop / no search allowance, so neither row appears.
+  const disabled = validBody();
+  disabled.quota.max_usage_micro_cents = 0;
+  disabled.quota.searches_monthly = 0;
+  disabled.usage.cost_micro_cents = 5_000_000_000;
+  disabled.usage.searches = 1;
+  assert.equal((await get(disabled)).windows.length, 4);
+});
+
+test("DeepRelay over-cap counted detail uses reported usage in used mode", async () => {
+  const body = validBody();
+  body.usage.weekly_weighted_input_tokens = 150_000_000;
+  const row = await get(body);
+  const window = row.windows[2];
+  assert.equal(window.used, 150_000_000);
+  assert.equal(window.remaining, 0);
+  assert.equal(
+    limitWindowText({ provider: "deeprelay" }, window, {
+      showLimitUsed: true,
+      formatCompact: (value) => `${value}`,
+    }).detail,
+    "150000000 / 125000000",
+  );
+  assert.equal(
+    limitWindowText({ provider: "deeprelay" }, window, {
+      formatCompact: (value) => `${value}`,
+    }).detail,
+    "0 / 125000000",
   );
 });
 
@@ -447,10 +547,12 @@ test("DeepRelay zero or negative quota is unlimited, not exhausted", async () =>
   assert.equal(usedText.detail, "24000000 / 125000000");
 });
 
-test("DeepRelay windowRank keeps the four allowances in fixed order", () => {
+test("DeepRelay windowRank keeps all allowances in fixed order", () => {
   const windows = [
+    { kind: "billing", limitId: "deeprelay-web-searches" },
     { kind: "weekly", limitId: "deeprelay-weekly-input" },
     { kind: "billing", limitId: "deeprelay-monthly-output" },
+    { kind: "billing", limitId: "deeprelay-usage-backstop" },
     { kind: "weekly", limitId: "deeprelay-weekly-output" },
     { kind: "billing", limitId: "deeprelay-monthly-input" },
   ];
@@ -464,6 +566,8 @@ test("DeepRelay windowRank keeps the four allowances in fixed order", () => {
       "deeprelay-monthly-output",
       "deeprelay-weekly-input",
       "deeprelay-weekly-output",
+      "deeprelay-usage-backstop",
+      "deeprelay-web-searches",
     ],
   );
   assert.equal(windowRank({ kind: "billing" }), 0);
@@ -569,6 +673,8 @@ test("DeepRelay retains the last good reading when usage becomes unreadable", as
   const initial = await refresh(validBody());
   assert.equal(initial.status, "ok");
   assert.equal(initial.windows.length, 4);
+  // The fixture omits the optional backstop and search fields, so the four
+  // required token windows remain the whole reading.
 
   const missingUsage = validBody();
   missingUsage.usage.weighted_output_tokens = null;

@@ -55,7 +55,12 @@
     const remaining = finite(window?.remaining);
     const limit = finite(window?.limit);
     if (remaining === null || limit === null || limit <= 0) return '';
-    const shown = showUsed ? Math.max(0, limit - remaining) : remaining;
+    const used = finite(window?.used);
+    // Prefer the reported usage so an over-cap reading shows its real count
+    // instead of collapsing to the cap derived from a clamped remainder.
+    const shown = showUsed
+      ? (used !== null ? Math.max(0, used) : Math.max(0, limit - remaining))
+      : remaining;
     return `${formatCompact(shown)} / ${formatCompact(limit)}`;
   }
 

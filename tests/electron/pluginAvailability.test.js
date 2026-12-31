@@ -18,7 +18,7 @@ function iconDeliveryFixture(load) {
   const context = { state: { settings: {}, pluginCatalog: { limits: { modules: [] } } },
     window: { tokenMonitor: { setTrayIcons: async () => {} }, TokenMonitorTrayProviderIcons: { trayProviderIconSources: () => ({}) } },
     trayProviderIconDeliveryGuard: require('../../src/electron/renderer/trayProviderIcons').createTrayProviderIconDeliveryGuard(),
-    trayIconProviderIds: [], trayProviderImages: {}, trayProviderImageIds: new WeakMap(),
+    trayIconProviderIds: [], trayProviderImages: {}, trayProviderTemplateImages: {}, trayProviderImageIds: new WeakMap(),
     loadImage: path => path.startsWith('../../../') ? Promise.resolve({}) : load(path),
     trayProviderIconDemand: () => [], trayProviderIconsRequested: new Set(), trayProviderIconsLoading: new Set(), loadTrayProviderMark: async () => ({}),
     providerImageToPngDataUrl: () => 'bitmap', maybeUpdateBarsIcon() {}, renderFloatingBubbleContent() {} };

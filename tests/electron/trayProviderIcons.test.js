@@ -46,6 +46,10 @@ test('tray provider icon sources keep optimized menubar icons where available', 
   const thirdPartySource = trayProviderIconSources(['thirdparty']).thirdparty;
   assert.equal(thirdPartySource, '../../../assets/icons/thirdparty.svg');
   assert.equal(fs.existsSync(assetPathFromRendererSource(thirdPartySource)), true);
+  // DeepRelay's colour tray artwork keeps its tile; the macOS template uses
+  // the transparent chevron-only mark so alpha masking does not paint a square.
+  assert.equal(trayProviderIconSources(['deeprelay']).deeprelay, '../../../assets/icons/deeprelay.svg');
+  assert.equal(trayProviderIconSources(['deeprelay'], { template: true }).deeprelay, '../../../assets/icons/deeprelay-mark.svg');
   // CodeBuddy/WorkBuddy have their own brand svg, so they fall through to the id-named default.
   assert.equal(trayProviderIconSources(['codebuddy']).codebuddy, '../../../assets/icons/codebuddy.svg');
   assert.equal(trayProviderIconSources(['workbuddy']).workbuddy, '../../../assets/icons/workbuddy.svg');

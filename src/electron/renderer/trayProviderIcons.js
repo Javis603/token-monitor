@@ -20,12 +20,12 @@ function createTrayProviderIconsApi(vendorPresentation) {
     chatgpt: 'codex'
   };
 
-  /** @param {Iterable<string>} clientIds */
-  function trayProviderIconSources(clientIds) {
+  /** @param {Iterable<string>} clientIds @param {{ template?: boolean }} [options] */
+  function trayProviderIconSources(clientIds, options = {}) {
     /** @type {Record<string, string>} */
     const sources = {};
     for (const id of clientIds || []) {
-      const file = VARIANT_ICON_FILES[id] || vendorPresentation.trayIconFile(id);
+      const file = VARIANT_ICON_FILES[id] || vendorPresentation.trayIconFile(id, options);
       sources[id] = `../../../assets/icons/${file}.svg`;
     }
     return sources;

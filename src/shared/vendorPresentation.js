@@ -19,6 +19,8 @@
 //   mask         file the renderer masks rows with, when it is not `icon`
 //                (grok and xai swap artwork between the two)
 //   trayIcon     file the tray rasterizes, when it is not `icon`
+//   trayTemplateIcon  transparent artwork the macOS template tray uses when the
+//                full-colour trayIcon has an opaque tile background
 //   widgetColor  the widget's colour when it differs from `color`: the widget
 //                paints bars on a dark surface, so deep brand colours are lifted
 //   widgetInk    the mark is near-black, so the widget draws it in the adaptive
@@ -109,7 +111,7 @@
     { id: 'hark', label: 'Hark', color: '#1C1C1C', widgetInk: true },
     { id: 'opendesign', label: 'OpenDesign', color: '#FFFFFF' },
     { id: 'vercel', label: 'Vercel', color: '#FFFFFF' },
-    { id: 'deeprelay', label: 'DeepRelay', color: '#121418', widgetInk: true },
+    { id: 'deeprelay', label: 'DeepRelay', color: '#121418', icon: 'deeprelay-mark', mask: 'deeprelay-mark', trayIcon: 'deeprelay', trayTemplateIcon: 'deeprelay-mark', widgetInk: true },
     { id: 'thirdparty', label: 'Third-party APIs', color: '#8090A6' },
     // Marks without a colour of their own. Factory is the limits provider for
     // the Droid client and borrows its mark; the relays only ever appear as a
@@ -198,9 +200,11 @@
     return null;
   }
 
-  function trayIconFile(id) {
+  function trayIconFile(id, options = {}) {
     const entry = CLIENT_PRESENTATION[id] || byId.get(id);
-    return entry ? entry.trayIcon || iconFile(entry) : id;
+    if (!entry) return id;
+    if (options.template === true && entry.trayTemplateIcon) return entry.trayTemplateIcon;
+    return entry.trayIcon || iconFile(entry);
   }
 
   // What the macOS widget needs to paint a mark, written into its snapshot so

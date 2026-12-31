@@ -18,12 +18,13 @@
   return /** @satisfies {import('../../limits/presentationPolicies').PresentationPolicy} */ ({
     // Unlimited allowances have no percentage or credits, so give Home a value
     // to keep them as rows rather than dropping them from the account card.
-    compactWindows: (windows) =>
-      (windows || []).map((window) =>
-        normalizeId(window?.detail) === "unlimited"
-          ? { ...window, value: "Unlimited", resetDescription: "" }
-          : window,
-      ),
+    // This is display shaping, not selection: compactWindows must keep returning
+    // the original window objects so the Notch's identity-based compact pick
+    // (notch/panel.js orderedWindows) still recognizes them.
+    homeWindow: (window) =>
+      normalizeId(window?.detail) === "unlimited"
+        ? { ...window, value: "Unlimited", resetDescription: "" }
+        : window,
     statusLabels: {
       unauthorized: "Update API key",
       notConfigured: "Add API key",

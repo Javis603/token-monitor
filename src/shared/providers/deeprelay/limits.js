@@ -16,6 +16,8 @@ const { runWithProbeDeadline } = require("../../probeDeadline");
 
 const DEEPRELAY_SUBSCRIPTION_URL =
   "https://api.deeprelay.ai/v1/billing/subscription";
+// Credits in the API are millionths of a cent, so 1e8 units make one USD.
+const MICRO_CENTS_PER_USD = 100_000_000;
 
 /** @param {any} value */
 function isObject(value) {
@@ -81,6 +83,13 @@ function requiredFigure(source, ...names) {
       "DeepRelay subscription response is missing required token figures",
     );
   return value;
+}
+
+/** @param {any} source @param {...string} names */
+function optionalFigure(source, ...names) {
+  const raw = field(source, ...names);
+  if (raw === undefined || raw === null || raw === "") return null;
+  return nonNegative(raw);
 }
 
 /** @param {string} kind @param {string} limitId @param {string} label @param {number} used @param {number} limit @param {string | null} resetsAt */
@@ -172,6 +181,7 @@ function parseSubscription(body) {
     toIso(field(body, "current_period_end", "currentPeriodEnd")) ||
     toIso(field(usage, "period_end", "periodEnd"));
   const weeklyResetsAt = toIso(field(usage, "week_resets_at", "weekResetsAt"));
+  /** @type {any[]} */
   const windows = [
     tokenWindow(
       "billing",
@@ -206,6 +216,59 @@ function parseSubscription(body) {
       weeklyResetsAt,
     ),
   ];
+
+  // The metered-usage backstop is a fifth server-enforced allowance, billed
+  // in USD. Show it only when the API reports an active cap and a spend figure.
+  const maxUsageMicroCents = optionalFigure(
+    quota,
+    "max_usage_micro_cents",
+    "maxUsageMicroCents",
+  );
+  const costMicroCents = optionalFigure(
+    usage,
+    "cost_micro_cents",
+    "costMicroCents",
+  );
+  if (
+    maxUsageMicroCents !== null &&
+    costMicroCents !== null &&
+    maxUsageMicroCents > 0
+  ) {
+    const used = costMicroCents / MICRO_CENTS_PER_USD;
+    const limit = maxUsageMicroCents / MICRO_CENTS_PER_USD;
+    windows.push({
+      kind: "billing",
+      metric: "spend",
+      limitId: "deeprelay-usage-backstop",
+      label: "Usage backstop",
+      used,
+      limit,
+      remaining: Math.max(0, limit - used),
+      currency: "USD",
+      ...(monthlyResetsAt ? { resetsAt: monthlyResetsAt } : {}),
+    });
+  }
+
+  // Web searches are an informational monthly allowance; when both the
+  // included count and the usage count are readable, render them as a count
+  // window beside the token allowances.
+  const searchesLimit = optionalFigure(
+    quota,
+    "searches_monthly",
+    "searchesMonthly",
+  );
+  const searchesUsed = optionalFigure(usage, "searches");
+  if (searchesLimit !== null && searchesUsed !== null && searchesLimit > 0) {
+    windows.push({
+      kind: "billing",
+      limitId: "deeprelay-web-searches",
+      label: "Web searches",
+      used: searchesUsed,
+      limit: searchesLimit,
+      remaining: Math.max(0, searchesLimit - searchesUsed),
+      ...(monthlyResetsAt ? { resetsAt: monthlyResetsAt } : {}),
+    });
+  }
 
   const plan = isObject(body.plan) ? body.plan : {};
   const planLabel = planLabelFromParts(text(plan.name), text(plan.key));

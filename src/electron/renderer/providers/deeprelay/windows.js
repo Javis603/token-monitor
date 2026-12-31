@@ -8,20 +8,31 @@
 })(
   /** @type {any} */ (typeof window !== "undefined" ? window : globalThis),
   /** @param {Record<string, any>} deps */ function createWindows(deps) {
-    const { limitWindowNode, providerWindowText, repairWindowPairs } = deps;
+    const {
+      limitWindowNode,
+      providerWindowLabel,
+      providerWindowText,
+      repairWindowPairs,
+    } = deps;
 
     /** @param {any} provider @param {any} color @param {any} container */
     function renderWindows(provider, color, container) {
       for (const window of provider.windows || []) {
+        const label = providerWindowLabel(provider, window) || "";
+        const text = providerWindowText(provider, window);
+        const spend = window.metric === "spend";
         const node = limitWindowNode(
-          window.label || "",
+          label,
           window,
           color,
-          0.78,
-          null,
-          providerWindowText(provider, window).detail,
+          spend ? 0.5 : 0.78,
+          spend ? text.value : null,
+          text.detail,
         );
-        if (node) container.append(node);
+        if (node) {
+          if (spend) node.classList.add("limit-window-wide");
+          container.append(node);
+        }
       }
       repairWindowPairs(container);
     }

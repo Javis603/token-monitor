@@ -534,6 +534,21 @@ test('Home dims untouched windows and names a second window of the same period',
     .map((metric) => homeRowParts(metric).label.textContent)[0], 'Weekly', 'a lone window keeps the plain period');
 });
 
+test('Home keeps DeepRelay allowance names that already state their period', () => {
+  const metrics = renderHomeWindows([
+    { kind: 'billing', limitId: 'deeprelay-monthly-input', label: 'Monthly Input', remainingPercent: 100 },
+    { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', remainingPercent: 100 },
+    { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', remainingPercent: 100 },
+    { kind: 'weekly', limitId: 'deeprelay-weekly-output', label: 'Weekly Output', remainingPercent: 100 },
+    { kind: 'billing', limitId: 'deeprelay-usage-backstop', label: 'Usage backstop', remainingPercent: 100 },
+    { kind: 'billing', limitId: 'deeprelay-web-searches', label: 'Web searches', remainingPercent: 100 }
+  ], { homeLimitDisplayMode: 'rows' }, 'Plus', 'deeprelay');
+  assert.deepEqual(
+    metrics.map((metric) => homeRowParts(metric).label.textContent),
+    ['Monthly Input', 'Monthly Output', 'Weekly Input', 'Weekly Output', 'Usage backstop', 'Web searches']
+  );
+});
+
 test('Home meters flip percentage usage but retain remaining money and fixed values', () => {
   for (const [window, expected] of [
     [{ remainingPercent: 88 }, '12%'],

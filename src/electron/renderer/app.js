@@ -17827,7 +17827,23 @@ function roundedRectPath(ctx, x, y, w, h, r) {
 }
 
 const trayProviderImages = {};
+const trayProviderTemplateImages = {};
 const trayProviderImageIds = new WeakMap();
+
+// Which cached bitmap a drawing path should use for a provider mark. macOS
+// menu-bar icons are template images: the system tints the alpha silhouette, so
+// artwork with an opaque tile background must draw its transparent mark there.
+// Colour surfaces (Windows tray, floating bubble, badge previews) keep the
+// full-colour artwork.
+function trayProviderDrawImage(provider, options = {}) {
+  const colored = trayProviderImages[provider];
+  if (!colored) return colored;
+  const template = trayProviderTemplateImages[provider];
+  if (!template) return colored;
+  const alphaTinted = Boolean(options.templateIconColor)
+    || (options.trayInk === true && state.appInfo?.platform === 'darwin');
+  return alphaTinted ? template : colored;
+}
 const trayProviderImageOpticalSamples = new WeakMap();
 const trayProviderIconsRequested = new Set();
 let trayProviderIconsLoading = new Set();
@@ -17951,7 +17967,7 @@ function renderBarsIcon(stats, height = 44, picker = pickWorstProvider, colors =
   const selection = picker(stats);
   if (!selection) return null;
   const { providerRecord } = selection;
-  const providerImage = trayProviderImages[providerRecord.provider];
+  const providerImage = trayProviderDrawImage(providerRecord.provider, options);
   const { trayBarFillWidth, trayBarsLayout } = window.TokenMonitorTrayBars;
   const layout = trayBarsLayout(height);
 
@@ -18077,7 +18093,7 @@ function renderLimitSessionsIcon(stats, height = 44, configOrder, colors = {}, o
       }));
   const entries = visiblePicks.map((pick) => {
     const text = pick.text;
-    const image = trayProviderImages[pick.providerRecord.provider];
+    const image = trayProviderDrawImage(pick.providerRecord.provider, options);
     const textWidth = Math.ceil(measureCtx.measureText(text).width);
     const iconWidth = image ? iconSize + gap : 0;
     return { pick, text, image, width: iconWidth + textWidth };
@@ -18346,7 +18362,7 @@ function renderCustomTrayItemCanvas(item, height = 44, colors = {}, options = {}
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     const provider = customTrayItemProvider(item);
-    const providerImage = trayProviderImages[provider];
+    const providerImage = trayProviderDrawImage(provider, options);
     if (providerImage) {
       drawCustomTrayProviderImage(
         ctx,
@@ -18387,7 +18403,7 @@ function renderCustomTrayItemCanvas(item, height = 44, colors = {}, options = {}
     };
     if (showIcon) {
       const provider = customTrayItemProvider(item);
-      const providerImage = trayProviderImages[provider];
+      const providerImage = trayProviderDrawImage(provider, options);
       if (providerImage) {
         drawCustomTrayProviderImage(
           ctx,
@@ -18434,7 +18450,7 @@ function renderCustomTrayItemCanvas(item, height = 44, colors = {}, options = {}
     const alignment = item.alignment === 'left' ? 'left' : 'right';
     let textX = alignment === 'right' ? canvas.width - padX : padX;
     if (showIcon) {
-      const providerImage = trayProviderImages[provider];
+      const providerImage = trayProviderDrawImage(provider, options);
       if (providerImage) {
         drawCustomTrayProviderImage(
           ctx,
@@ -18594,7 +18610,10 @@ function customTrayFrame(mode, items, colors, showProviderBadge) {
   const images = [];
   const parts = items.map((item) => {
     const provider = customTrayItemProvider(item);
-    if (provider) images.push(trayProviderImages[provider]);
+    if (provider) {
+      images.push(trayProviderImages[provider]);
+      if (trayProviderTemplateImages[provider]) images.push(trayProviderTemplateImages[provider]);
+    }
     if (item.type === 'icon') return ['icon', provider];
     if (item.type === 'spacer') return ['spacer', item.variant, item.size];
     if (item.type === 'bars') return ['bars', provider, item.rows.slice(0, 2).map(row => row.percent)];
@@ -19105,7 +19124,18 @@ async function deliverTrayProviderIcons(showBadge = state.settings?.showTrayProv
     const source = icon?.data || (icon?.native ? window.TokenMonitorTrayProviderIcons.trayProviderIconSources([icon.native])[icon.native] : module.identityIcon);
     if (source) sources[module.id] = source;
   }
-  for (const id of Object.keys(trayProviderImages)) if (id.startsWith('plugin:') && !sources[id]) delete trayProviderImages[id];
+  // Load transparent template variants on macOS even while the badge is on:
+  // generated tray icons stay template images regardless of the badge setting,
+  // so their canvas drawing needs the mark too.
+  const templateSources = state.appInfo?.platform === 'darwin'
+    ? window.TokenMonitorTrayProviderIcons.trayProviderIconSources(demand, { template: true })
+    : null;
+  for (const id of Object.keys(trayProviderImages)) {
+    if (id.startsWith('plugin:') && !sources[id]) {
+      delete trayProviderImages[id];
+      delete trayProviderTemplateImages[id];
+    }
+  }
   const icons = {};
   const failed = [];
   for (const [id, path] of Object.entries(sources)) {
@@ -19118,7 +19148,19 @@ async function deliverTrayProviderIcons(showBadge = state.settings?.showTrayProv
       if (!trayProviderIconDeliveryGuard.isCurrent(deliveryId)) return;
       trayProviderImages[id] = img;
       trayProviderImageIds.set(img, id);
-      if (!id.startsWith('plugin:')) icons[id] = providerImageToPngDataUrl(img, 44, showBadge, { trayInk: true, standalone: true });
+      const templatePath = templateSources?.[id];
+      if (!id.startsWith('plugin:') && templatePath && templatePath !== path) {
+        const templateImg = trayProviderTemplateImages[id] || await loadTrayProviderMark(templatePath);
+        if (!trayProviderIconDeliveryGuard.isCurrent(deliveryId)) return;
+        trayProviderTemplateImages[id] = templateImg;
+        trayProviderImageIds.set(templateImg, id);
+      }
+      if (!id.startsWith('plugin:')) {
+        const iconImg = state.appInfo?.platform === 'darwin' && !showBadge
+          ? trayProviderTemplateImages[id] || img
+          : img;
+        icons[id] = providerImageToPngDataUrl(iconImg, 44, showBadge, { trayInk: true, standalone: true });
+      }
     } catch (_) {
       if (!trayProviderIconDeliveryGuard.isCurrent(deliveryId)) return;
       failed.push(id);

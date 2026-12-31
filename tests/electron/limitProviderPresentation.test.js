@@ -1016,7 +1016,7 @@ test('limit percent tray mode renders provider icons into a generated tray image
   assert.match(renderLimitSessionsIcon, /picks\.length === 1/);
   assert.match(renderLimitSessionsIcon, /picks\[0\]\.percent/);
   assert.match(renderLimitSessionsIcon, /picks\[0\]\.secondaryPercent/);
-  assert.match(renderLimitSessionsIcon, /trayProviderImages\[pick\.providerRecord\.provider\]/);
+  assert.match(renderLimitSessionsIcon, /trayProviderDrawImage\(pick\.providerRecord\.provider, options\)/);
   assert.match(renderLimitSessionsIcon, /drawProviderImage\(ctx, entry\.image/);
   assert.match(drawProviderImage, /shadowColor/);
   assert.match(drawProviderImage, /shadowBlur/);
@@ -1116,6 +1116,7 @@ test('macOS tray skips unchanged resolved pixels and coalesces burst updates to 
     syncCustomTrayClockTimer() {},
     trayLayoutApi: { liveTokenRateItems: () => [rate] },
     trayProviderImages: {},
+    trayProviderTemplateImages: {},
     state: { appInfo: { platform: 'darwin' }, settings: { trayContent: 'custom', trayCustomLayout: {} } },
     performance: { now: () => now },
     setTimeout(callback, delay) { timers.set(++timerId, { callback, due: now + delay }); return timerId; },
@@ -1173,7 +1174,7 @@ test('provider tray badges are opt-in and keep monochrome assets visible', () =>
   // `trayInk` is what lets a flat-ink mark be re-inked for the taskbar it will sit
   // on; `standalone` is what lets it fill the Windows cell instead of carrying the
   // optical inset a composed icon needs (#314).
-  assert.match(app, /providerImageToPngDataUrl\(img, 44, showBadge, \{ trayInk: true, standalone: true \}\)/);
+  assert.match(app, /providerImageToPngDataUrl\(iconImg, 44, showBadge, \{ trayInk: true, standalone: true \}\)/);
   // A system-theme flip invalidates BOTH tray bitmap caches. Repainting only the
   // generated one leaves the usage modes showing the provider icon main cached
   // under the old ink, which is the whole bug on a taskbar that just went dark.

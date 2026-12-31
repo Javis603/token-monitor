@@ -21,8 +21,9 @@
   function compactWindowRank(providerId, window) {
     const provider = String(providerId || '').trim().toLowerCase();
     if (provider === 'antigravity') return 0;
-    // DeepRelay's four allowances arrive in their fixed display order (monthly
-    // input/output, then weekly input/output); keep that order.
+    // DeepRelay's allowances arrive in their fixed display order (monthly
+    // input/output, weekly input/output, then the optional backstop and web
+    // searches); keep that order.
     if (provider === 'deeprelay') return 0;
     return windowPriority.get(String(window?.kind || '').trim().toLowerCase()) ?? 10;
   }
