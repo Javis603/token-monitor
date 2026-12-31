@@ -59,7 +59,7 @@ impl ArchiveStore {
     }
 
     pub fn verify(&self) -> Result<()> {
-        verify(&self.conn)
+        verify(&self.conn, None).map(|_| ())
     }
 
     /// VACUUM reads a consistent snapshot including committed WAL frames.
@@ -147,7 +147,38 @@ impl ArchiveStore {
     }
 }
 
-fn verify(conn: &Connection) -> Result<()> {
+fn inspect(path: &Path, expected_epoch: Option<&str>) -> Result<ArchiveHead> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    verify(&conn, expected_epoch)
+}
+
+fn verify(conn: &Connection, expected_epoch: Option<&str>) -> Result<ArchiveHead> {
+    if schema::version(conn)? != 1 {
+        return Err(ArchiveError::Verification("missing archive schema".into()));
+    }
+    // SQLite's integrity checks can pass after a DROP. Only a successful
+    // catalog lookup proving absence should authorize recovery.
+    let mut lookup =
+        conn.prepare("SELECT 1 FROM main.sqlite_schema WHERE type=?1 AND name=?2 COLLATE NOCASE")?;
+    let mut require = |kind: &str, name: &str| -> Result<()> {
+        if !lookup.exists([kind, name])? {
+            return Err(ArchiveError::Verification(format!("missing {kind} {name}")));
+        }
+        Ok(())
+    };
+    require("table", "head")?;
+    let head = ArchiveHead::read(conn)?;
+    if expected_epoch.is_some_and(|epoch| epoch != head.epoch) {
+        return Err(ArchiveError::StaleRevision {
+            epoch: head.epoch,
+            rev: head.rev,
+        });
+    }
+    for table in ["source", "unit", "witness", "session", "fact", "legacy"] {
+        require("table", table)?;
+    }
+    require("view", "counted")?;
+
     let result: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     if result != "ok" {
         return Err(ArchiveError::Verification(result));
@@ -155,23 +186,7 @@ fn verify(conn: &Connection) -> Result<()> {
     if conn.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err(ArchiveError::Verification("foreign key violation".into()));
     }
-    Ok(())
-}
-
-fn inspect(path: &Path, expected_epoch: Option<&str>) -> Result<ArchiveHead> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if schema::version(&conn)? != 1 {
-        return Err(ArchiveError::Verification("missing archive schema".into()));
-    }
-    let head = ArchiveHead::read(&conn)?;
-    if expected_epoch.is_some_and(|epoch| epoch != head.epoch) {
-        return Err(ArchiveError::StaleRevision {
-            epoch: head.epoch,
-            rev: head.rev,
-        });
-    }
-    verify(&conn)?;
-    // Integrity checks alone also pass for a truncated schema without facts.
+    // Also check that the expected columns and view dependencies resolve.
     conn.prepare("SELECT f.tokens, s.sid FROM counted f LEFT JOIN session s ON s.id=f.s")?;
     conn.prepare("SELECT src, u FROM witness JOIN source ON source.id=witness.src")?;
     conn.prepare("SELECT digest, locator FROM legacy")?;

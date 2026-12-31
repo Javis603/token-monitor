@@ -542,6 +542,42 @@ fn archive_backup_and_recovery_preserve_corruption_and_verify_before_replacing()
 }
 
 #[test]
+fn archive_recovers_missing_schema_objects_and_preserves_the_damaged_file() {
+    for object in [
+        "TABLE legacy",
+        "TABLE head",
+        "TABLE source",
+        "TABLE unit",
+        "TABLE witness",
+        "TABLE session",
+        "TABLE fact",
+        "VIEW counted",
+    ] {
+        let mut db = Db::new();
+        db.complete(vec![unit(1, vec![fact(40, MON)])]);
+        let backup = ArchivePath(db.dir.path().join("backup.db"));
+        let head = db.store.backup(&backup).unwrap();
+        Connection::open(&db.path.0)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA foreign_keys=OFF; DROP {object}"))
+            .unwrap();
+        assert!(
+            matches!(db.store.verify(), Err(ArchiveError::Verification(_))),
+            "{object}"
+        );
+        drop(db.store);
+        let damaged = fs::read(&db.path.0).unwrap();
+        let preserved = ArchiveStore::recover(&db.path, &backup, &head.epoch).unwrap();
+        assert_eq!(preserved.extension().unwrap(), "corrupt");
+        assert_eq!(fs::read(preserved).unwrap(), damaged);
+        db.store = ArchiveStore::open(&db.path).unwrap();
+        db.store.verify().unwrap();
+        assert_eq!(db.store.head().unwrap(), head);
+        assert_eq!(db.snapshot().period_totals.tokens, 40);
+    }
+}
+
+#[test]
 fn archive_clear_removes_immutable_legacy_and_invalidates_backups() {
     let mut db = Db::new();
     let mut req = db.request(vec![scan(
@@ -575,6 +611,17 @@ fn archive_clear_removes_immutable_legacy_and_invalidates_backups() {
     assert!(ArchiveStore::recover(&db.path, &backup, &old.epoch).is_err());
     db.store = ArchiveStore::open(&db.path).unwrap();
     assert_eq!(db.store.head().unwrap(), cleared);
+
+    // Schema damage must not let an old backup bypass a readable new epoch.
+    drop(db.store);
+    Connection::open(&db.path.0)
+        .unwrap()
+        .execute_batch("DROP TABLE legacy")
+        .unwrap();
+    assert!(matches!(
+        ArchiveStore::recover(&db.path, &backup, &old.epoch),
+        Err(ArchiveError::StaleRevision { .. })
+    ));
 }
 
 #[test]
