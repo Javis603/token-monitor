@@ -7,7 +7,7 @@ use crate::sessions::SharedStr;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 #[derive(Deserialize)]
@@ -47,10 +47,34 @@ fn read_extra(dir: &Path, id: &str) -> Value {
     }
 }
 
+// Keep only the fields needed for matching, never the message payload or
+// the rest of the index. A message can be linked from requests in both passes.
+struct Metadata {
+    trace: Option<String>,
+    model: Option<String>,
+}
+
+enum TraceSource<'a> {
+    RequestOrMessage(Option<&'a str>),
+    LinkedTraceOnly,
+}
+
+struct DeferredRequest {
+    model: Option<String>,
+    ids: Vec<String>,
+}
+
+struct DeferredConversation {
+    dir: PathBuf,
+    requests: Vec<DeferredRequest>,
+    extras: HashMap<String, Metadata>,
+}
+
 #[derive(Default)]
 struct MissingModels<'a> {
     traces: HashMap<SharedStr, Vec<&'a mut UnifiedMessage>>,
     outputs: HashSet<i64>,
+    deferred: Vec<DeferredConversation>,
 }
 
 impl<'a> MissingModels<'a> {
@@ -74,68 +98,129 @@ impl<'a> MissingModels<'a> {
         missing
     }
 
-    fn resolve_conversation(&mut self, index: &Conversation, mut read: impl FnMut(&str) -> Value) {
+    fn resolve_conversation(
+        &mut self,
+        index: &Conversation,
+        dir: PathBuf,
+        mut read: impl FnMut(&Path, &str) -> Value,
+    ) {
         let mut extras = HashMap::new();
+        let mut deferred = Vec::new();
         for request in &index.requests {
             if self.traces.is_empty() {
-                break;
+                return;
             }
             let usage = &request["usage"];
-            let mut trace = trace_id(request)
-                .or_else(|| {
-                    request["id"]
-                        .as_str()
-                        .filter(|id| self.traces.contains_key(*id))
-                })
-                .map(str::to_owned);
-            // Reject unrelated requests before opening message files. Counts
-            // alone are never evidence of identity; require the trace below.
-            if trace.is_none()
-                && usage["outputTokens"]
-                    .as_i64()
-                    .is_some_and(|n| !self.outputs.contains(&n))
-            {
-                continue;
-            }
-            let mut resolved = concrete_model([
+            let trace = trace_id(request).or_else(|| {
+                request["id"]
+                    .as_str()
+                    .filter(|id| self.traces.contains_key(*id))
+            });
+            let model = concrete_model([
                 &request["model"],
                 &request["modelId"],
                 &usage["model"],
                 &usage["modelId"],
                 &request["modelName"],
                 &usage["modelName"],
-            ])
-            .map(str::to_owned);
-            for id in request["messages"]
+            ]);
+            let ids = request["messages"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(Value::as_str)
+                .filter_map(Value::as_str);
+
+            // Counts can differ between a settlement and its index. Try the
+            // likely matches across all stores before opening these files.
+            if trace.is_none()
+                && usage["outputTokens"]
+                    .as_i64()
+                    .is_some_and(|n| !self.outputs.contains(&n))
             {
-                if trace
-                    .as_deref()
-                    .is_some_and(|t| resolved.is_some() || !self.traces.contains_key(t))
-                {
-                    break;
-                }
-                let extra = extras.entry(id).or_insert_with(|| read(id));
-                trace = trace
-                    .or_else(|| trace_id(extra).map(str::to_owned))
-                    .or_else(|| self.traces.contains_key(id).then(|| id.to_owned()));
-                resolved = resolved.or_else(|| {
-                    concrete_model([&extra["modelId"], &extra["modelName"]]).map(str::to_owned)
+                deferred.push(DeferredRequest {
+                    model: model.map(str::to_owned),
+                    ids: ids.map(str::to_owned).collect(),
                 });
-            }
-            let (Some(trace), Some(model)) = (trace.as_deref(), resolved.as_deref()) else {
                 continue;
-            };
-            if let Some(rows) = self.traces.remove(trace) {
-                let provider =
-                    provider_identity::inferred_provider_from_model(model).unwrap_or("tencent");
-                for row in rows {
-                    row.model_id = model.into();
-                    row.provider_id = provider.into();
+            }
+            self.resolve_request(
+                TraceSource::RequestOrMessage(trace),
+                model,
+                ids,
+                &mut extras,
+                |id| read(&dir, id),
+            );
+        }
+        if !deferred.is_empty() && !self.traces.is_empty() {
+            self.deferred.push(DeferredConversation {
+                dir,
+                requests: deferred,
+                extras,
+            });
+        }
+    }
+
+    fn resolve_deferred(mut self, mut read: impl FnMut(&Path, &str) -> Value) {
+        for mut conversation in std::mem::take(&mut self.deferred) {
+            for request in conversation.requests {
+                if self.traces.is_empty() {
+                    return;
                 }
+                // With mismatched counts, require an explicit linked trace.
+                self.resolve_request(
+                    TraceSource::LinkedTraceOnly,
+                    request.model.as_deref(),
+                    request.ids.iter().map(String::as_str),
+                    &mut conversation.extras,
+                    |id| read(&conversation.dir, id),
+                );
+            }
+        }
+    }
+
+    fn resolve_request<'id>(
+        &mut self,
+        source: TraceSource<'_>,
+        model: Option<&str>,
+        ids: impl Iterator<Item = &'id str>,
+        extras: &mut HashMap<String, Metadata>,
+        mut read: impl FnMut(&str) -> Value,
+    ) {
+        let mut trace = match source {
+            TraceSource::RequestOrMessage(id) => id.map(str::to_owned),
+            TraceSource::LinkedTraceOnly => None,
+        };
+        let mut resolved = model.map(str::to_owned);
+        for id in ids {
+            if trace
+                .as_deref()
+                .is_some_and(|t| resolved.is_some() || !self.traces.contains_key(t))
+            {
+                break;
+            }
+            let extra = extras.entry(id.to_owned()).or_insert_with(|| {
+                let extra = read(id);
+                Metadata {
+                    trace: trace_id(&extra).map(str::to_owned),
+                    model: concrete_model([&extra["modelId"], &extra["modelName"]])
+                        .map(str::to_owned),
+                }
+            });
+            trace = trace.or_else(|| extra.trace.clone()).or_else(|| {
+                (matches!(source, TraceSource::RequestOrMessage(_)) && self.traces.contains_key(id))
+                    .then(|| id.to_owned())
+            });
+            resolved = resolved.or_else(|| extra.model.clone());
+        }
+        let (Some(trace), Some(model)) = (trace.as_deref(), resolved.as_deref()) else {
+            return;
+        };
+        if let Some(rows) = self.traces.remove(trace) {
+            let provider =
+                provider_identity::inferred_provider_from_model(model).unwrap_or("tencent");
+            for row in rows {
+                row.model_id = model.into();
+                row.provider_id = provider.into();
             }
         }
     }
@@ -162,7 +247,7 @@ impl<'a> MissingModels<'a> {
                 continue;
             };
             let messages = dir.path().join("messages");
-            self.resolve_conversation(&index, |id| read_extra(&messages, id));
+            self.resolve_conversation(&index, messages, read_extra);
             if self.traces.is_empty() {
                 break;
             }
@@ -181,6 +266,9 @@ pub(super) fn resolve(home: &Path, use_env_roots: bool, messages: &mut [UnifiedM
         if let Some(native) = dirs::data_local_dir().filter(|dir| *dir != local) {
             missing.visit_store(&native.join("CodeBuddyExtension/Data"));
         }
+    }
+    if !missing.traces.is_empty() {
+        missing.resolve_deferred(read_extra);
     }
 }
 
@@ -263,6 +351,41 @@ mod tests {
     }
 
     #[test]
+    fn differing_output_counts_require_a_linked_trace_and_preserve_settlements() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home
+            .path()
+            .join("AppData/Local/CodeBuddyExtension/Data/i/VSCode/e/history/w/c");
+        fs::create_dir_all(dir.join("messages")).unwrap();
+        let index = json!({"requests":[
+            {"messages":["reply"], "usage":{"outputTokens":3}},
+            {"messages":["unlinked"], "usage":{"outputTokens":3}},
+            {"messages":["explicit"], "usage":{"outputTokens":3}}
+        ]});
+        fs::write(dir.join("index.json"), index.to_string()).unwrap();
+        for (id, trace) in [
+            ("reply", Some("one")),
+            ("unlinked", None),
+            ("explicit", Some("two")),
+        ] {
+            let extra = json!({"traceId":trace, "modelId":"deepseek-v4.1-flash"});
+            fs::write(
+                dir.join(format!("messages/{id}.json")),
+                json!({"extra":extra.to_string()}).to_string(),
+            )
+            .unwrap();
+        }
+        let mut rows = ["one", "unlinked", "two"].map(settlement);
+        rows[2].model_id = "kimi-k3.1-pro".into();
+        resolve(home.path(), false, &mut rows);
+        assert_eq!(rows[0].model_id, "deepseek-v4.1-flash");
+        assert_eq!(rows[0].provider_id, "deepseek");
+        assert_eq!(rows[0].tokens.output, 2);
+        assert_eq!(rows[1].model_id, "codebuddy");
+        assert_eq!(rows[2].model_id, "kimi-k3.1-pro");
+    }
+
+    #[test]
     fn concrete_settlements_and_prepared_mirrors_outrank_message_metadata() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("extension.log");
@@ -297,6 +420,38 @@ mod tests {
     }
 
     #[test]
+    fn later_store_can_resolve_a_trace_before_any_deferred_reads() {
+        let mut rows = [settlement("one")];
+        let mut missing = MissingModels::from_rows(&mut rows);
+        let index = |outputs| Conversation {
+            requests: vec![json!({"messages":["reply"], "usage":{"outputTokens":outputs}})],
+        };
+        missing.resolve_conversation(&index(3), "first".into(), |_, _| panic!("premature read"));
+        missing.resolve_conversation(
+            &index(2),
+            "second".into(),
+            |_, _| json!({"traceId":"one", "modelId":"kimi-k3.1-pro"}),
+        );
+        missing.resolve_deferred(|_, _| panic!("unnecessary fallback"));
+        assert_eq!(rows[0].model_id, "kimi-k3.1-pro");
+    }
+
+    #[test]
+    fn deferred_request_stops_on_an_unrelated_trace() {
+        let mut rows = [settlement("one")];
+        let mut missing = MissingModels::from_rows(&mut rows);
+        let index = Conversation {
+            requests: vec![json!({"messages":["first","later"], "usage":{"outputTokens":3}})],
+        };
+        missing.resolve_conversation(&index, "messages".into(), |_, _| panic!("premature read"));
+        missing.resolve_deferred(|_, id| {
+            assert_eq!(id, "first");
+            json!({"traceId":"unrelated"})
+        });
+        assert_eq!(rows[0].model_id, "codebuddy");
+    }
+
+    #[test]
     fn large_extension_history_reads_each_needed_message_at_most_once() {
         for count in [15, 30] {
             let mut rows: Vec<_> = (0..count).map(|n| settlement(&n.to_string())).collect();
@@ -304,20 +459,27 @@ mod tests {
                 .map(|n| {
                     let mut ids = vec!["shared".to_string()];
                     ids.extend((0..100).map(|m| format!("{n}-{m}")));
-                    json!({"messages":ids, "usage":{"inputTokens":10,"outputTokens":2}})
+                    json!({"messages":ids, "usage":{"inputTokens":10,"outputTokens":2 + n % 2}})
                 })
                 .collect();
             let data = json!({"requests":requests}).to_string();
             let mut reads = 0;
             let start = std::time::Instant::now();
             let mut missing = MissingModels::from_rows(&mut rows);
-            missing.resolve_conversation(&serde_json::from_str(&data).unwrap(), |id| {
+            let mut read = |_: &Path, id: &str| {
                 reads += 1;
                 let Some((trace, _)) = id.split_once('-') else {
                     return Value::Null;
                 };
                 json!({"traceId":trace, "modelId":"unknown", "modelName":"Deepseek-V4.1-Flash"})
-            });
+            };
+            missing.resolve_conversation(
+                &serde_json::from_str(&data).unwrap(),
+                "messages".into(),
+                &mut read,
+            );
+            assert_eq!(missing.traces.len(), count / 2);
+            missing.resolve_deferred(read);
             eprintln!(
                 "{} linked messages: {:?}, {reads} reads",
                 count * 100,
