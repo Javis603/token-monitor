@@ -582,6 +582,38 @@ test('family activity sums calls and weights cache and speed across continuation
   }
 });
 
+test('work delegated to another device folds under the conversation that started it', () => {
+  const now = new Date(2026, 9, 11, 12, 30);
+  const mac = { deviceId: 'mac', name: 'Mac' };
+  const pc = { deviceId: 'pc', name: 'PC' };
+  const session = (client, id, minute, sourceDevice, extra) => ({ client, sessionId: id, title: id, totalTokens: 100, costUsd: 1,
+    models: { model: 100 }, lastUsedAt: localIso(2026, 10, 11, 12, minute), sourceDevice, ...extra });
+  const sessions = {
+    'claude:main': session('claude', 'main', 5, mac, { t3ThreadId: 'thread-main' }),
+    'codex:remote': session('codex', 'remote', 20, pc, { t3ThreadId: 'thread-remote', t3ParentThreadId: 'thread-main' }),
+    'codex:nested': session('codex', 'nested', 25, pc, { parentSessionId: 'remote' }),
+    'codex:orphan': session('codex', 'orphan', 15, pc, { t3ThreadId: 'thread-orphan', t3ParentThreadId: 'not-listed' }),
+    'codex:own': session('codex', 'own', 10, pc, { t3ThreadId: 'thread-own' })
+  };
+  const grouped = groupSessionRows(sessionRowsForPeriod({ sessions }, { clientLabels, now }));
+  assert.equal(grouped.length, 3);
+  const group = grouped.find(row => row.subagentGroup);
+  assert.deepEqual(group.groupRows.map(row => [row.key, row.groupRole]),
+    [['session:claude:main', 'main'], ['session:codex:nested', 'subagent'], ['session:codex:remote', 'subagent']]);
+  assert.equal(group.value, 300);
+  assert.equal(group.subagentCount, 2);
+  assert.equal(group.sourceDevice, mac, 'the group belongs to the device that started it');
+  const orphan = grouped.find(row => row.key === 'session:codex:orphan');
+  assert.equal(orphan.subagent, true, 'a parent outside the list leaves a labelled row of its own');
+  assert.equal(orphan.parentKey, undefined);
+  assert.equal(grouped.find(row => row.key === 'session:codex:own').subagent, undefined);
+
+  sessions['codex:orphan-child'] = session('codex', 'orphan-child', 16, pc, { parentSessionId: 'orphan' });
+  const orphanGroup = groupSessionRows(sessionRowsForPeriod({ sessions }, { clientLabels, now })).find(row => row.key.includes('orphan'));
+  assert.equal(orphanGroup.groupRows.length, 2);
+  assert.equal(orphanGroup.subagentLabel, 'Subagent', 'it stays labelled when it has subagents of its own');
+});
+
 test('continuation summaries omit unreported cache and speed rather than inheriting main metrics', () => {
   const now = new Date(2026, 9, 11, 12, 30);
   const rows = sessionRowsForPeriod({ sessions: {
@@ -1362,4 +1394,74 @@ test('on-demand Reasonix keeps zero-token rows when the transcript is readable',
   });
   assert.deepEqual(rows.map(row => [row.key, row.value, row.sessionDetailAvailable]),
     [['session:reasonix:readable', 0, true]]);
+});
+
+test('OpenCode subagents resolved from session_v2 parent_id fold under their parent session row', (t) => {
+  let sqlite;
+  try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
+  if (!sqlite) { t.skip('node:sqlite unavailable'); return; }
+
+  const os = require('node:os');
+  const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-rows-subagent-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const dbPath = path.join(tmp, 'opencode.db');
+  const t0 = Date.UTC(2026, 9, 11, 12, 0, 0);
+  const db = new sqlite.DatabaseSync(dbPath);
+  try {
+    db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, fork_session_id TEXT, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)');
+    const ins = db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?)');
+    ins.run('ses_main', null, null, 'Refactor refresh pipeline', '/repo', t0, t0 + 1000);
+    ins.run('ses_explore', 'ses_main', null, 'Locate refresh hooks (@explore subagent)', '/repo', t0 + 2000, t0 + 3000);
+    ins.run('ses_plan', 'ses_main', null, 'Draft rollout plan (@plan subagent)', '/repo', t0 + 4000, t0 + 5000);
+    ins.run('ses_fork', null, 'ses_main', 'Alternative approach', '/repo', t0 + 6000, t0 + 7000);
+  } finally {
+    db.close();
+  }
+
+  const periods = {
+    today: {
+      sessions: {
+        'opencode:ses_main': { client: 'opencode', sessionId: 'ses_main', totalTokens: 100, costUsd: 1.0, models: { 'claude-sonnet': 100 } },
+        'opencode:ses_explore': { client: 'opencode', sessionId: 'ses_explore', totalTokens: 40, costUsd: 0.4, models: { 'claude-haiku': 40 } },
+        'opencode:ses_plan': { client: 'opencode', sessionId: 'ses_plan', totalTokens: 20, costUsd: 0.2, models: { 'claude-sonnet': 20 } },
+        'opencode:ses_fork': { client: 'opencode', sessionId: 'ses_fork', totalTokens: 50, costUsd: 0.5, models: { 'claude-sonnet': 50 } }
+      }
+    }
+  };
+
+  applySessionMetadata(periods, tmp, {
+    opencodeDeps: { dbPaths: [dbPath], sqlite, cache: false },
+    resolveProjects: false,
+    metadataCache: new Map(),
+    resolvedSessionKeys: new Set(),
+    attemptedSessionKeys: new Set()
+  });
+
+  const rows = sessionRowsForPeriod(periods.today, {
+    clientLabels: { opencode: 'OpenCode' },
+    now: new Date(t0 + 60_000),
+    subagentLabel: 'Subagent'
+  });
+  const grouped = groupSessionRows(rows, {
+    subagents: { countLabel: count => `${count} subagents` }
+  });
+
+  assert.deepEqual(grouped.map(row => row.key), [
+    'session:opencode:ses_fork',
+    'session-group:subagents:opencode:ses_main'
+  ]);
+  const group = grouped[1];
+  assert.equal(group.name, 'Refactor refresh pipeline');
+  assert.equal(group.subagentGroup, true);
+  assert.equal(group.subagentCount, 2);
+  assert.equal(group.groupDetail, '2 subagents');
+  assert.equal(group.value, 160);
+  assert.ok(Math.abs(group.cost - 1.6) < 1e-9);
+  assert.deepEqual(group.groupRows.map(row => [row.key, row.groupRole]), [
+    ['session:opencode:ses_main', 'main'],
+    ['session:opencode:ses_plan', 'subagent'],
+    ['session:opencode:ses_explore', 'subagent']
+  ]);
 });

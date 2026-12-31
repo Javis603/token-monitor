@@ -5,7 +5,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorHomeModulePreferences = api;
 })(typeof window !== 'undefined' ? window : null, function createHomeModulePreferencesApi() {
-  const DEFAULT_HOME_MODULE_ORDER = 'limits,tool,model,session,device,trends,subscriptions';
+  const DEFAULT_HOME_MODULE_ORDER = 'limits,tool,model,session,device,trends,subscriptions,system';
 
   const HOME_MODULE_COUNT_MAX = 50;
   // Plugin views placed on Home (`plugin:<pluginId>/<viewId>`). They are kept
@@ -91,9 +91,8 @@
     return order;
   }
 
-  function normalizeHiddenHomeModules(value, options) {
-    const known = optionIds(options);
-    const knownSet = new Set(known);
+  function normalizeHiddenHomeModules(value, options, systemMonitorEnabled = false) {
+    const knownSet = new Set(optionIds(options));
     const raw = Array.isArray(value) ? value : String(value || '').split(',');
     const hidden = [];
     const seen = new Set();
@@ -103,10 +102,10 @@
       seen.add(id);
       hidden.push(id);
     }
-    // Hiding every known module is not a layout; plugin entries the caller
-    // does not know about are carried through untouched.
-    const knownHidden = hidden.filter((id) => knownSet.has(id));
-    return knownHidden.length >= known.length ? hidden.filter((id) => !knownSet.has(id)).join(',') : hidden.join(',');
+    // Preserve disabled System and missing plugin choices, but neither can
+    // keep Home usable when every available built-in is hidden.
+    if (!systemMonitorEnabled) knownSet.delete('system');
+    return [...knownSet].every(id => seen.has(id)) ? hidden.filter(id => !knownSet.has(id)).join(',') : hidden.join(',');
   }
 
   function orderedHomeModules(options, value) {
@@ -139,7 +138,7 @@
   function defaultHomeModulePreferences() {
     return {
       homeModuleOrder: DEFAULT_HOME_MODULE_ORDER,
-      hiddenHomeModules: 'tool,device'
+      hiddenHomeModules: 'tool,device,system'
     };
   }
 

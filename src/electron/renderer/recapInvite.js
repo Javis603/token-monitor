@@ -1,7 +1,7 @@
 // @ts-check
 'use strict';
 
-// A once-a-year invitation to the Dashboard's recap. It opens once, over whichever
+// The recap and leaderboard share one invitation. It opens over whichever
 // view the widget is on; "Later" leaves a card at the top of Home. The main
 // process decides when either is due.
 (function exposeRecapInvite(root, factory) {
@@ -188,20 +188,21 @@
   }
 
   /**
-   * @typedef {{ year: string, as: 'dialog' | 'card' }} Offer
+   * @typedef {import('../widgetInvites.mts').WidgetOffer} Offer
    * @typedef {Pick<ReturnType<typeof createPicture>, 'show' | 'hide'>} Picture
    * @param {{
    *   dialog: HTMLDialogElement, dialogPicture: Picture, play: HTMLElement, later: HTMLElement,
    *   card: HTMLElement, cardPicture: Picture, cardPlay: HTMLElement, cardDismiss: HTMLElement,
+   *   present: (kind: Offer['kind']) => void,
    *   api: {
-   *     due: () => Promise<Offer | null>, open: () => Promise<boolean>, later: () => void, seen: () => void,
-   *     onSettled: (callback: () => void) => unknown
+   *     due: () => Promise<Offer | null>, open: (kind: Offer['kind']) => void, later: () => void,
+   *     leaderboardShown: () => void, seen: (kind: Offer['kind']) => void,
+   *     onSettled: (callback: (kind: Offer['kind']) => void) => unknown
    *   },
    *   isClear: () => boolean, historySource: () => string, now?: () => number
-   * }} deps `isClear` is true while the widget shows its views with nothing open over them;
-   *   `historySource` changes with where the history comes from.
+   * }} deps
    */
-  function create({ dialog, dialogPicture, play, later, card, cardPicture, cardPlay, cardDismiss, api, isClear, historySource, now = Date.now }) {
+  function create({ dialog, dialogPicture, play, later, card, cardPicture, cardPlay, cardDismiss, present, api, isClear, historySource, now = Date.now }) {
     /** @type {Offer | null} */
     let offer = null;
     let asking = false;
@@ -211,12 +212,14 @@
 
     /** @param {Offer | null} next */
     function take(next) {
+      const previous = offer;
       offer = next;
-      const year = next?.as === 'card' ? next.year : '';
-      if (card.hidden === !year) return;
-      card.hidden = !year;
-      if (year) cardPicture.show(year);
-      else cardPicture.hide();
+      if (next?.as === 'card' && previous?.as === 'card' && previous.kind === next.kind
+        && (next.kind === 'leaderboard' || (previous.kind === 'recap' && previous.year === next.year))) return;
+      if (!card.hidden) cardPicture.hide();
+      card.hidden = next?.as !== 'card';
+      if (next) present(next.kind);
+      if (next?.as === 'card' && next.kind === 'recap') cardPicture.show(next.year);
     }
 
     /** Called whenever the widget has painted; asks main at most once per interval and history source. */
@@ -237,7 +240,8 @@
         // Meanwhile something else may have opened, the recap been played, or the history changed hands.
         if (offer?.as !== 'dialog' || !isClear() || historySource() !== askedOf) return;
         dialog.showModal();
-        dialogPicture.show(offer.year);
+        if (offer.kind === 'recap') dialogPicture.show(offer.year);
+        else api.leaderboardShown();
       } catch (_) {
         // Main is reloading or closing. The next interval asks again.
       } finally {
@@ -259,21 +263,25 @@
       dialogPicture.hide();
       if (!offer) return;
       if (wanted) {
+        const { kind } = offer;
         take(null);
-        void api.open();
+        api.open(kind);
       } else {
-        take({ year: offer.year, as: 'card' });
-        api.later();
+        take({ ...offer, as: 'card' });
+        if (offer.kind === 'recap') api.later();
       }
     });
 
-    // Main reports back once the recap has opened, and only then is the card done.
-    cardPlay.addEventListener('click', () => { void api.open(); });
+    // Both views report back from main once opened, including from the Dashboard.
+    cardPlay.addEventListener('click', () => { if (offer) api.open(offer.kind); });
     cardDismiss.addEventListener('click', () => {
+      if (!offer) return;
+      const { kind } = offer;
       take(null);
-      api.seen();
+      api.seen(kind);
     });
-    api.onSettled(() => {
+    api.onSettled((kind) => {
+      if (offer?.kind !== kind) return;
       take(null);
       if (dialog.open) dialog.close();
     });

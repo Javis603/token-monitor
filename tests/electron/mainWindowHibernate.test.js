@@ -42,6 +42,8 @@ function fixture(platform = 'linux', configure = null) {
       this.webContents = Object.assign(events, {
         loadQueries,
         getProcessId: () => this.rendererId,
+        getOSProcessId: () => this.rendererId,
+        executeJavaScript: async () => true,
         getURL: () => this.url,
         isLoadingMainFrame: () => this.loading,
         isDestroyed: () => pageDestroyed,
@@ -100,13 +102,14 @@ function fixture(platform = 'linux', configure = null) {
     app, powerMonitor, path, console, performance, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
     previewZoomFactor: null,
-    idleHeapCollector: null,
+    idleHeapCollector: null, pluginRuntime: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     settings: { trayMode: true, showTrayIcon: true, notchEnabled: true, zoomFactor: 1.25 },
     BrowserWindow: class extends Window {
       constructor(options) { super(options); mainWindowsCreated += 1; }
     },
     BaseWindow: { getAllWindows: () => [...windows] },
+    webContents: { getAllWebContents: () => [...windows].map(win => win.webContents) },
     edgeDockController, notchController,
     limitsHistoryController: {
       isIdleWindow: win => win.kind === 'parked-history',
@@ -207,7 +210,7 @@ function fixture(platform = 'linux', configure = null) {
       const timer = this.timer(ms);
       assert.ok(timer, `expected a ${ms} ms timer`);
       timers.delete(timer);
-      timer.callback();
+      return timer.callback();
     }
   };
 }
@@ -385,6 +388,25 @@ test('a macOS main window rebuilt after screen lock restores its transparent can
   assert.deepEqual(next.backgroundColors, ['#00000000', '#00000000'], 'a reload restores it again');
 });
 
+test('a Linux main window rebuilt after hibernation restores its transparent canvas before reveal', async () => {
+  const run = fixture('linux');
+  const { context } = run;
+  run.addWindow('parked-history');
+  run.original.hide();
+  await run.fire(HIBERNATE_MS);
+  assert.equal(context.mainWindow, null);
+  context.handleTrayToggle(null, { x: 35 }, false, false, true);
+  const next = context.mainWindow;
+  assert.equal(next.backgroundColors, undefined);
+  next.webContents.emit('did-finish-load');
+  assert.deepEqual(next.backgroundColors, ['#00000000']);
+  assert.equal(next.visible, false);
+  context.ipcMain.emit('window:appearanceReady', { sender: next.webContents });
+  assert.equal(next.visible, true);
+  next.webContents.emit('did-finish-load');
+  assert.deepEqual(next.backgroundColors, ['#00000000', '#00000000'], 'a reload restores it again');
+});
+
 test('reloading retained Windows contents replays the speed card after a host transfer', () => {
   const { context, original, addWindow, summons } = fixture('win32');
   context.settings.showLiveTokenRate = true;
@@ -482,27 +504,27 @@ test('native hide re-arms an unrefed one-shot and showing, focusing or restoring
   }
 });
 
-test('a tray window that is never shown still hibernates after the quiet period', () => {
+test('a tray window that is never shown still hibernates after the quiet period', async () => {
   const run = fixture();
   assert.equal(run.timer(HIBERNATE_MS)?.unrefed, true);
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   assert.equal(run.original.isDestroyed(), true);
   assert.equal(run.context.mainWindow, null);
 });
 
-test('a background-only recreation arms hibernation for the replacement', () => {
+test('a background-only recreation arms hibernation for the replacement', async () => {
   const run = fixture();
   run.original.hide();
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   assert.equal(run.context.mainWindow, null);
   run.context.createWindow(undefined, { popoverReveal: { requested: false } });
   assert.equal(run.context.mainWindow.isVisible(), false);
   assert.equal(run.timer(HIBERNATE_MS)?.unrefed, true);
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   assert.equal(run.context.mainWindow, null);
 });
 
-test('hibernate rechecks eligibility and retains the renderer for live tray artwork', () => {
+test('hibernate rechecks eligibility and retains the renderer for live tray artwork', async () => {
   for (const change of [
     run => { run.original.visible = true; },
     run => { run.context.settings.trayMode = false; },
@@ -513,7 +535,7 @@ test('hibernate rechecks eligibility and retains the renderer for live tray artw
     const run = fixture();
     run.original.hide();
     change(run);
-    run.fire(HIBERNATE_MS);
+    await run.fire(HIBERNATE_MS);
     assert.equal(run.original.isDestroyed(), false);
     assert.equal(run.context.mainWindow, run.original);
     assert.equal(run.timer(HIBERNATE_MS), undefined);
@@ -521,6 +543,191 @@ test('hibernate rechecks eligibility and retains the renderer for live tray artw
   const win = fixture('win32');
   win.original.hide();
   assert.equal(win.timer(HIBERNATE_MS), undefined);
+});
+
+function windowsIdleFixture() {
+  return fixture('win32', context => { context.settings.trayContent = 'icon'; });
+}
+
+test('Windows Icon only releases the idle owner by default and wakes with a fresh view on second launch', async () => {
+  const run = windowsIdleFixture();
+  const { context, original } = run;
+  assert.ok(run.timer(HIBERNATE_MS)?.unrefed);
+  await run.fire(HIBERNATE_MS);
+  assert.equal(original.webContents.isDestroyed(), true);
+  assert.equal(context.mainWindow, null);
+  assert.equal(run.quits(), 0);
+  run.app.emit('second-instance');
+  while (run.timer(0)) run.fire(0);
+  const reopened = context.mainWindow;
+  assert.ok(reopened);
+  assert.notEqual(reopened.webContents, original.webContents);
+  context.ipcMain.emit('window:appearanceReady', { sender: reopened.webContents });
+  assert.equal(reopened.isVisible(), true);
+});
+
+test('Windows tray idle rechecks the static tray and permits the next retry after a shared renderer is free', async () => {
+  for (const change of [
+    context => { context.settings.trayContent = 'bars'; },
+    context => { context.floatingBubbleState.collapsed = true; },
+    context => { context.tray = null; }
+  ]) {
+    const run = windowsIdleFixture();
+    change(run.context);
+    await run.fire(HIBERNATE_MS);
+    assert.equal(run.context.mainWindow, run.original);
+    assert.equal(run.timer(RETRY_MS), undefined);
+  }
+  const run = windowsIdleFixture();
+  const dock = run.addWindow('dock');
+  await run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, run.original);
+  assert.ok(run.timer(RETRY_MS)?.unrefed);
+  dock.destroy();
+  const shared = { getOSProcessId: () => run.original.rendererId };
+  const getPages = run.context.webContents.getAllWebContents;
+  run.context.webContents.getAllWebContents = () => [...getPages(), shared];
+  await run.fire(RETRY_MS);
+  assert.equal(run.context.mainWindow, run.original);
+  run.context.webContents.getAllWebContents = getPages;
+  await run.fire(RETRY_MS);
+  assert.equal(run.context.mainWindow, null);
+});
+
+test('switching a hidden Windows tray to Icon only arms idle release with an inactive saved bubble', async () => {
+  const run = fixture('win32', context => {
+    Object.assign(context.settings, { trayContent: 'bars', floatingBubbleEnabled: true });
+    Object.assign(context, {
+      normalizeTrayContent: value => value,
+      saveSettings() {}, pushSettingsToRenderer() {}
+    });
+  });
+  assert.equal(run.timer(HIBERNATE_MS), undefined);
+  run.context.setTrayContentFromMenu('icon');
+  assert.ok(run.timer(HIBERNATE_MS)?.unrefed);
+  await run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, null);
+});
+
+for (const platform of ['darwin', 'linux', 'win32']) {
+  const idleFixture = () => {
+    // macOS skips the initial page for a static icon, so use its live default.
+    const run = platform === 'win32' ? windowsIdleFixture() : fixture(platform);
+    if (platform !== 'win32') run.dock = run.addWindow('dock');
+    return run;
+  };
+  const retained = run => {
+    assert.equal(run.context.mainWindow, run.original);
+    assert.equal(run.original.isDestroyed(), false);
+    assert.ok(run.timer(RETRY_MS)?.unrefed);
+  };
+
+  test(`${platform} idle release keeps the page until it confirms there is no draft`, async () => {
+    const run = idleFixture();
+    let trims = 0;
+    run.dock?.webContents.on('window:mainHibernated', () => { trims += 1; });
+    const page = run.original.webContents;
+    /** @type {string[]} */
+    const asked = [];
+    for (const answer of [async () => false, async () => undefined, async () => { throw new Error('page gone'); }]) {
+      page.executeJavaScript = code => { asked.push(code); return answer(); };
+      await run.fire(run.timer(HIBERNATE_MS) ? HIBERNATE_MS : RETRY_MS);
+      retained(run);
+    }
+    assert.ok(asked.length === 3 && asked.every(code => code.includes('TokenMonitorCanHibernateWidget')));
+    page.executeJavaScript = () => new Promise(() => {});
+    const unanswered = run.fire(RETRY_MS);
+    run.fire(1000);
+    await unanswered;
+    retained(run);
+    assert.equal(trims, 0);
+    page.executeJavaScript = async () => true;
+    await run.fire(RETRY_MS);
+    assert.equal(run.context.mainWindow, null);
+    assert.equal(run.original.isDestroyed(), true);
+    assert.equal(trims, run.dock ? 1 : 0);
+  });
+
+  test(`${platform} idle release does not interrupt pending plugin lifecycle work`, async () => {
+    const run = idleFixture();
+    let pending = true;
+    run.context.pluginRuntime = {
+      hasPendingRendererLifecycle: page => pending && page === run.original.webContents
+    };
+    await run.fire(HIBERNATE_MS);
+    retained(run);
+    // Work can also start while the page is answering.
+    pending = false;
+    run.original.webContents.executeJavaScript = async () => { pending = true; return true; };
+    await run.fire(RETRY_MS);
+    retained(run);
+    pending = false;
+    run.original.webContents.executeJavaScript = async () => true;
+    await run.fire(RETRY_MS);
+    assert.equal(run.context.mainWindow, null);
+  });
+
+  test(`${platform} idle release waits for a requested reveal`, async () => {
+    const run = idleFixture();
+    vm.runInContext('mainWindowPopoverReveal = { requested: true }', run.context);
+    await run.fire(HIBERNATE_MS);
+    retained(run);
+    vm.runInContext('mainWindowPopoverReveal = null', run.context);
+    await run.fire(RETRY_MS);
+    assert.equal(run.context.mainWindow, null);
+  });
+
+  test(`${platform} cancels an old idle release when the widget changes while answering`, async () => {
+    for (const change of ['show', 'show and hide', 'replacement']) {
+      const run = idleFixture();
+      let respond;
+      run.original.webContents.executeJavaScript = () => new Promise(resolve => { respond = resolve; });
+      const attempt = run.fire(HIBERNATE_MS);
+      if (change === 'replacement') run.context.createWindow();
+      else run.original.show();
+      if (change === 'show and hide') run.original.hide();
+      const current = run.context.mainWindow;
+      const next = run.timer(HIBERNATE_MS);
+      assert.equal(Boolean(next), change !== 'show', change);
+      respond(true);
+      await attempt;
+      assert.equal(run.context.mainWindow, current, change);
+      assert.equal(current.isDestroyed(), false, change);
+      assert.equal(run.timer(HIBERNATE_MS), next, change);
+      assert.equal(run.timer(RETRY_MS), undefined, change);
+    }
+  });
+}
+
+test('the widget retains editors and drafts after Settings closes', () => {
+  const renderer = fs.readFileSync(path.join(electronDir, 'renderer/app.js'), 'utf8');
+  const start = renderer.indexOf('function canHibernateWidget() {');
+  const end = renderer.indexOf('\n}', start);
+  assert.ok(start > 0 && end > start);
+  const predicate = renderer.slice(start, end + 2);
+  const context = vm.createContext({
+    isSettingsPanelOpen: () => false, subscriptionEditorOpen: () => false,
+    hubProfileAdding: false, hubProfileNameDraft: null, hubSaveBusy: false,
+    hubDraftDirty: { deviceId: false }, networkProxyDrafts: { proxyUrl: { dirty: false } },
+    pluginViewHost: { hasPendingWork: () => false, hasUnsavedChanges: () => false }, pluginSettingsPanel: null,
+    document: { querySelector: () => null }
+  });
+  const check = vm.runInContext(`(${predicate})`, context);
+  assert.equal(check(), true);
+  context.networkProxyDrafts.proxyUrl.dirty = true;
+  assert.equal(check(), false);
+  context.networkProxyDrafts.proxyUrl.dirty = false;
+  context.pluginViewHost.hasUnsavedChanges = () => true;
+  assert.equal(check(), false);
+  context.pluginViewHost.hasUnsavedChanges = () => false;
+  context.document.querySelector = () => ({});
+  assert.equal(check(), false);
+  context.document.querySelector = () => null;
+  context.subscriptionEditorOpen = () => true;
+  assert.equal(check(), false);
+  context.subscriptionEditorOpen = () => false;
+  context.pluginViewHost.hasPendingWork = () => true;
+  assert.equal(check(), false);
 });
 
 function iconTray(platform = 'darwin') {
@@ -577,16 +784,22 @@ function startWithMarks(marks, change = () => {}) {
   });
 }
 
-test('switching from the sleeping app icon to a usage title requests provider artwork', () => {
-  const run = fixture('darwin', ctx => { ctx.settings.trayContent = 'icon'; });
-  Object.assign(run.context, {
-    normalizeTrayContent: value => value,
-    trayUsagePeriod: require('../helpers/trayWithElectronStub').trayUsagePeriod,
-    saveSettings() {}, pushSettingsToRenderer() {}
-  });
-  run.context.setTrayContentFromMenu('tokens');
-  assert.equal(run.mainWindowsCreated(), 1);
-  assert.equal(run.context.mainWindow.isVisible(), false);
+test('switching from the sleeping app icon to a usage mode requests provider artwork without showing the widget', async () => {
+  for (const platform of ['darwin', 'win32']) {
+    const run = platform === 'win32' ? windowsIdleFixture()
+      : fixture('darwin', ctx => { ctx.settings.trayContent = 'icon'; });
+    if (platform === 'win32') await run.fire(HIBERNATE_MS);
+    Object.assign(run.context, {
+      normalizeTrayContent: value => value,
+      trayUsagePeriod: require('../helpers/trayWithElectronStub').trayUsagePeriod,
+      saveSettings() {}, pushSettingsToRenderer() {}
+    });
+    assert.equal(run.context.mainWindow, null, platform);
+    run.context.setTrayContentFromMenu('tokens');
+    assert.ok(run.context.mainWindow, platform);
+    assert.equal(run.context.mainWindow.isVisible(), false, platform);
+    if (platform === 'win32') assert.equal(run.timer(HIBERNATE_MS), undefined);
+  }
 });
 
 test('a tray launch resolves each mark against live activity and wakes on an uncached provider', () => {
@@ -622,7 +835,7 @@ test('a missing template or an ineligible launch still creates the widget', () =
   }
 });
 
-test('a single cached tray mark can change providers while the widget sleeps, then wake on a miss', () => {
+test('a single cached tray mark can change providers while the widget sleeps, then wake on a miss', async () => {
   const run = iconTray();
   const { context, images, mainWindowsCreated } = run;
   context.latestStats.localRecentUsageActivity.provider = 'claude';
@@ -632,7 +845,7 @@ test('a single cached tray mark can change providers while the widget sleeps, th
   context.latestStats.localRecentUsageActivity.provider = 'codex';
   context.updateTrayDisplay();
   assert.deepEqual(images, ['claude']);
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   assert.equal(run.context.mainWindow, null);
   assert.deepEqual(images, ['claude', 'codex']);
   context.updateTrayDisplay();
@@ -649,10 +862,10 @@ test('a single cached tray mark can change providers while the widget sleeps, th
   assert.equal(mainWindowsCreated(), 2);
 });
 
-test('the sleeping tray resolves the configured period, metric, fixed mark and app fallback', () => {
+test('the sleeping tray resolves the configured period, metric, fixed mark and app fallback', async () => {
   const run = iconTray();
   const { context, item, images } = run;
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   context.latestStats = { periods: {
     today: { clients: { claude: 10 } },
     month: { clients: { codex: 20 }, clientCosts: { claude: 2 } }
@@ -685,7 +898,7 @@ test('an uncached provider waits for the next ordinary tray update after screen 
   assert.equal(context.mainWindow.isVisible(), false);
 });
 
-test('only a matching unbadged Mac template replaces the live tray renderer', () => {
+test('only a matching unbadged Mac template replaces the live tray renderer', async () => {
   /** @type {Array<(run: ReturnType<typeof iconTray>) => void>} */
   const changes = [
     ({ context }) => { context.settings.showTrayProviderBadge = true; },
@@ -704,38 +917,38 @@ test('only a matching unbadged Mac template replaces the live tray renderer', ()
   for (const change of changes) {
     const run = iconTray();
     change(run);
-    run.fire(HIBERNATE_MS);
+    await run.fire(HIBERNATE_MS);
     assert.equal(run.context.mainWindow, run.original);
     assert.ok(run.timer(RETRY_MS));
   }
   const linux = iconTray('linux');
-  linux.fire(HIBERNATE_MS);
+  await linux.fire(HIBERNATE_MS);
   assert.equal(linux.context.mainWindow, linux.original);
 });
 
-test('the retained Notch blur allows the hidden widget to hibernate on the first attempt', () => {
+test('the retained Notch blur allows the hidden widget to hibernate on the first attempt', async () => {
   const run = fixture('darwin');
   const blur = run.addWindow('notch-blur');
   blur.url = '';
   const shell = run.addWindow('notch');
   run.original.hide();
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   assert.equal(run.original.isDestroyed(), true);
   assert.equal(run.timer(RETRY_MS), undefined);
   assert.equal(blur.isDestroyed(), false);
   assert.equal(shell.isDestroyed(), false);
 });
 
-test('a temporary dependent window re-arms hibernation and releases it when closed', () => {
+test('a temporary dependent window re-arms hibernation and releases it when closed', async () => {
   const run = fixture();
   const blocker = { kind: 'dashboard' };
   run.windows.add(blocker);
   run.original.hide();
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   assert.equal(run.original.isDestroyed(), false);
   assert.ok(run.timer(RETRY_MS));
   run.windows.delete(blocker);
-  run.fire(RETRY_MS);
+  await run.fire(RETRY_MS);
   assert.equal(run.original.isDestroyed(), true);
   assert.equal(run.context.mainWindow, null);
 });
@@ -753,10 +966,10 @@ test('switching an already-hidden window to tray mode arms hibernation', () => {
   assert.equal(run.timer(HIBERNATE_MS)?.unrefed, true);
 });
 
-test('activate wakes a hibernated window before the remaining-window filter', () => {
+test('activate wakes a hibernated window before the remaining-window filter', async () => {
   const run = fixture();
   run.original.hide();
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   assert.equal(run.context.mainWindow, null);
   run.context.app.emit('activate');
   assert.ok(run.context.mainWindow && !run.context.mainWindow.isDestroyed());
@@ -810,7 +1023,7 @@ test('unchanged macOS tray visuals are not repainted, including after unrelated 
   assert.deepEqual(calls.slice(-2), [['title', ''], ['image', updatedIcon]]);
 });
 
-test('quiet hibernation trims unused resources once in the surviving renderer after main is destroyed', () => {
+test('quiet hibernation trims unused resources once in the surviving renderer after main is destroyed', async () => {
   for (const [kind, preload] of [['dock', 'edgeDock/preload.js'], ['notch', 'notch/preload.js'], ['parked-history', 'limits/historyPreload.js']]) {
     const run = fixture('darwin');
     /** @type {string[]} */
@@ -841,16 +1054,16 @@ test('quiet hibernation trims unused resources once in the surviving renderer af
     attach('dock', 'edgeDock/preload.js');
     const dashboard = run.addWindow('dashboard');
     run.original.hide();
-    run.fire(HIBERNATE_MS);
+    await run.fire(HIBERNATE_MS);
     assert.deepEqual(calls, []);
     dashboard.destroy();
-    run.fire(RETRY_MS);
+    await run.fire(RETRY_MS);
     assert.deepEqual(calls, [kind]);
     assert.equal(run.timer(RETRY_MS), undefined);
   }
 });
 
-test('hibernation retires renderer pulls while the Dock keeps running', () => {
+test('hibernation retires renderer pulls while the Dock keeps running', async () => {
   const run = fixture('darwin');
   const { rendererSnapshots: snapshots } = run.context;
   let resets = 0;
@@ -860,7 +1073,7 @@ test('hibernation retires renderer pulls while the Dock keeps running', () => {
   const { id } = snapshots.stamp(stats, {}).snapshot;
   run.original.hide();
   assert.equal(snapshots.get(id, 1), stats, 'a hidden page can still read its snapshot');
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   assert.equal(dock.isDestroyed(), false);
   assert.equal(snapshots.get(id, 1), null);
   assert.equal(resets, 1);
@@ -869,7 +1082,7 @@ test('hibernation retires renderer pulls while the Dock keeps running', () => {
   assert.equal(snapshots.get(fresh.snapshot.id, 1), stats, 'wake can publish the same record again');
 });
 
-test('late card loads coalesce by renderer and wait for Dock, Notch and dependent windows to go idle', () => {
+test('late card loads coalesce by renderer and wait for Dock, Notch and dependent windows to go idle', async () => {
   const run = fixture('darwin');
   const { context, original } = run;
   const trims = [];
@@ -880,7 +1093,7 @@ test('late card loads coalesce by renderer and wait for Dock, Notch and dependen
   }
   context.dockCardPageLoaded(17);
   original.hide();
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   context.trimIdleDockRenderers();
   assert.deepEqual(trims, [17], 'a load before hibernation needs no follow-up');
 
@@ -905,18 +1118,18 @@ test('late card loads coalesce by renderer and wait for Dock, Notch and dependen
   context.createWindow();
   context.trimIdleDockRenderers();
   context.mainWindow.hide();
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   context.trimIdleDockRenderers();
   assert.deepEqual(trims, [17, 17, 23, 17], 'an old load cannot trigger a trim in the next hibernation');
 });
 
-test('hibernate destroys just the hidden main window and keeps Linux running with or without other surfaces', () => {
+test('hibernate destroys just the hidden main window and keeps Linux running with or without other surfaces', async () => {
   for (const kinds of [[], ['dock', 'notch', 'parked-history']]) {
     const run = fixture();
     const surfaces = kinds.map(kind => run.addWindow(kind));
     run.original.once('close', () => assert.fail('destroy must bypass the close-to-hide handler'));
     run.original.hide();
-    run.fire(HIBERNATE_MS);
+    await run.fire(HIBERNATE_MS);
     assert.equal(run.original.isDestroyed(), true);
     assert.equal(run.context.mainWindow, null);
     assert.deepEqual([...run.windows], surfaces);
@@ -925,11 +1138,11 @@ test('hibernate destroys just the hidden main window and keeps Linux running wit
 });
 
 for (const route of ['tray', 'shortcut', 'focus']) {
-  test(`${route} recreates a hibernated window and reveals on its own appearance signal`, () => {
+  test(`${route} recreates a hibernated window and reveals on its own appearance signal`, async () => {
     const run = fixture();
     const { context } = run;
     run.original.hide();
-    run.fire(HIBERNATE_MS);
+    await run.fire(HIBERNATE_MS);
     const open = route === 'tray' ? () => context.handleTrayToggle(null, { x: 35 }, false, false, true)
       : route === 'shortcut' ? context.handleWindowToggleShortcut : context.focusExistingWindow;
     open();
@@ -953,10 +1166,10 @@ for (const route of ['tray', 'shortcut', 'focus']) {
   });
 }
 
-test('a wake without an appearance signal falls back in 800 ms', () => {
+test('a wake without an appearance signal falls back in 800 ms', async () => {
   const run = fixture();
   run.original.hide();
-  run.fire(HIBERNATE_MS);
+  await run.fire(HIBERNATE_MS);
   run.context.focusExistingWindow();
   const next = run.context.mainWindow;
   assert.equal(next.visible, false);

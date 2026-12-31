@@ -3,14 +3,14 @@ import NotchGeo from "../../../src/electron/notch/geometry.js";
 import NotchBlur from "../../../src/electron/notch/blur.js";
 import Shapes from "../../../src/electron/renderer/edgeDock/shapes.js";
 import { useSiteLang } from "../telemetryStore.js";
-import { prefersReducedMotion, silhouetteMask } from "../sharedUi.jsx";
+import { prefersReducedMotion } from "../sharedUi.jsx";
 
 // The App's Notch Panel, live: the App's own edgeDock/index.html?surface=notch
 // page in one frame, the way the App shows it in one window. This component
 // stands in for src/electron/notch/controller.js — it lays the outline out with
 // the App's notch geometry, springs it open on hover, and hands the page each
 // motion frame — while the page itself renders the panel from the App's code.
-var PAGE = "app/src/electron/renderer/edgeDock/index.html?surface=notch";
+var PAGE = "app/src/electron/renderer/edgeDock/index.";
 var NM = NotchGeo.NOTCH_METRICS;
 // The open native panel and its shoulders fit on this logical desktop.
 export const NOTCH_STAGE_MIN_WIDTH = 700;
@@ -99,17 +99,19 @@ function framePayload(current, progress, expanded, slots) {
 // `embedded` puts the notch on a desktop the caller draws (LiveDesktop.jsx):
 // the caller owns the wallpaper and menu bar; the panel opens once to show
 // itself, then waits for the pointer.
-export default function RealNotch({ embedded = false, compact = false, onFirstRender }) {
+export default function RealNotch({ embedded = false, compact = false, initialWidth = 1100, onFirstRender }) {
   var { t, lang } = useSiteLang();
   var stageRef = useRef(null);
   var frameRef = useRef(null);
   var shellRef = useRef(null);
-  var materialRef = useRef(null);
+  var glassRef = useRef(null);
   var featherRef = useRef(null);
   var animRef = useRef(0);
-  var progressRef = useRef(0);
+  // Compact opens directly on the captured endpoint. Running the spring here
+  // would replay the entrance and re-render the App on every animation frame.
+  var progressRef = useRef(compact ? 1 : 0);
   var closeTimer = useRef(0);
-  var [width, setWidth] = useState(1100);
+  var [width, setWidth] = useState(compact ? NOTCH_STAGE_MIN_WIDTH : initialWidth);
   var [shape, setShape] = useState("auto");
   var [expanded, setExpanded] = useState(compact);
   var [ready, setReady] = useState(false);
@@ -118,7 +120,7 @@ export default function RealNotch({ embedded = false, compact = false, onFirstRe
   var [clock, setClock] = useState("");
   var [src] = useState(function () {
     var language = (typeof document !== "undefined" && document.documentElement.lang) || "en";
-    return PAGE + "&lang=" + language;
+    return PAGE + language + ".html?surface=notch&lang=" + language;
   });
 
   var current = layoutFor(width, shape, content.height, content.slots);
@@ -126,19 +128,22 @@ export default function RealNotch({ embedded = false, compact = false, onFirstRe
   useEffect(function trackWidth() {
     var el = stageRef.current;
     if (!el || typeof ResizeObserver !== "function") return undefined;
-    var observer = new ResizeObserver(function () { setWidth(Math.max(NOTCH_STAGE_MIN_WIDTH, Math.round(el.clientWidth))); });
+    var observer = new ResizeObserver(function () {
+      if (el.clientWidth) setWidth(Math.max(NOTCH_STAGE_MIN_WIDTH, el.clientWidth));
+    });
     observer.observe(el);
     return function () { observer.disconnect(); };
   }, []);
 
   useEffect(function menuClock() {
+    if (embedded) return undefined;
     function paint() {
       try { setClock(new Intl.DateTimeFormat(lang, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(new Date())); } catch (_error) { setClock(""); }
     }
     paint();
     var timer = window.setInterval(paint, 15000);
     return function () { window.clearInterval(timer); };
-  }, [lang]);
+  }, [embedded, lang]);
 
   // The standalone showcase opens on arrival. The desktop notch follows the pointer.
   useEffect(function openWhenSeen() {
@@ -155,22 +160,39 @@ export default function RealNotch({ embedded = false, compact = false, onFirstRe
 
   useLayoutEffect(function animate() {
     if (!ready) return undefined;
-    function send(progress) {
+    var sentLayout = false;
+    function send(progress, done) {
       var frame = frameRef.current;
       var shell = shellRef.current;
       if (!frame || !frame.contentWindow) return;
       var layout = framePayload(current, progress, expanded, content.slots);
-      // Keep the filtered material beside the clipped iframe so it samples
-      // the desktop. Mask its filtered pixels to the animated native outline.
-      var outline = layout.motion.shape;
-      if (shell) shell.style.clipPath = "path('" + outline.d + "')";
-      if (materialRef.current) {
-        var mask = silhouetteMask(outline).maskImage;
-        materialRef.current.style.setProperty("-webkit-mask-image", mask);
-        materialRef.current.style.maskImage = mask;
+      if (shell) shell.style.clipPath = "path('" + layout.motion.shape.d + "')";
+      // Some compositors filter the bounding rectangle of a clipped path.
+      // Size the glass itself to the body, excluding the opaque shoulders
+      // and spring canvas. The iframe still draws the exact native outline.
+      var glass = glassRef.current;
+      var attached = current.geometry.notched;
+      if (glass) {
+        glass.hidden = attached && progress === 0;
+        if (!glass.hidden) {
+          var flare = attached ? NM.restingFlare + (NM.openFlare - NM.restingFlare) * progress : 0;
+          var resting = attached ? NM.restingRadius : current.closed.height / 2;
+          var radius = resting + (NM.openRadius - resting) * progress + "px";
+          glass.style.width = layout.motion.contentScale * current.open.width - 2 * flare + "px";
+          glass.style.height = layout.motion.headerHeight + layout.motion.bodyHeight + "px";
+          glass.style.borderRadius = attached ? "0 0 " + radius + " " + radius : radius;
+        }
       }
       if (featherRef.current) featherRef.current.style.opacity = String(Math.min(1, progress));
-      frame.contentWindow.postMessage({ type: "tm-demo-layout", layout: layout }, window.location.origin);
+      // Opening, reversing or resizing starts a new layout. The App's motion
+      // channel updates the outline between layouts and flushes pending rows
+      // when the spring settles.
+      if (sentLayout) {
+        frame.contentWindow.postMessage({ type: "tm-demo-notch-motion", motion: { ...layout.motion, done } }, window.location.origin);
+      } else {
+        frame.contentWindow.postMessage({ type: "tm-demo-layout", layout }, window.location.origin);
+        sentLayout = true;
+      }
     }
     var target = expanded ? 1 : 0;
     var from = progressRef.current;
@@ -181,13 +203,14 @@ export default function RealNotch({ embedded = false, compact = false, onFirstRe
       return undefined;
     }
     var started = performance.now();
-    var duration = expanded ? 620 : 380;
+    // The opening spring reaches its endpoint at 1×. Stop scheduling frames there.
+    var duration = expanded ? 620 / 1.2 : 380;
     function step(now) {
-      var raw = Math.min(1, (now - started) / duration);
-      var eased = expanded ? spring(raw * 1.2) : 1 - Math.pow(1 - raw, 3);
+      var raw = Math.max(0, Math.min(1, (now - started) / duration));
+      var eased = expanded ? spring(raw) : 1 - Math.pow(1 - raw, 3);
       var value = from + (target - from) * (raw >= 1 ? 1 : eased);
       progressRef.current = value;
-      send(Math.max(0, value));
+      send(Math.max(0, value), raw >= 1);
       if (raw < 1) animRef.current = requestAnimationFrame(step);
     }
     animRef.current = requestAnimationFrame(step);
@@ -200,8 +223,10 @@ export default function RealNotch({ embedded = false, compact = false, onFirstRe
       var frame = frameRef.current;
       if (event.origin !== window.location.origin || !event.data || event.data.type !== "tm-demo-event" || !frame || event.source !== frame.contentWindow) return;
       var message = event.data;
-      if (message.event === "ready") setReady(true);
-      else if (message.event === "notchSize" && Number.isFinite(message.height)) {
+      if (message.event === "ready") {
+        if (compact && message.height > 0) setContent(previous => ({ ...previous, height: message.height }));
+        setReady(true);
+      } else if (message.event === "notchSize" && Number.isFinite(message.height)) {
         setContent(function (previous) {
           var slots = message.slots || previous.slots;
           var height = message.height > 0 ? Math.round(message.height) : previous.height;
@@ -242,7 +267,7 @@ export default function RealNotch({ embedded = false, compact = false, onFirstRe
     if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
   }, [lang, ready]);
 
-  var camera = shape === "auto" ? <span className="mac-camera" aria-hidden="true" style={{ left: (width - CAMERA_GAP) / 2 + "px", width: CAMERA_GAP + "px", height: MENU_BAR + "px" }} /> : null;
+  var camera = shape === "auto" ? <span className="mac-camera" aria-hidden="true" style={{ width: CAMERA_GAP, height: MENU_BAR }} /> : null;
   var feather = NotchBlur.NOTCH_BLUR_FEATHER;
   var flare = current.geometry.notched ? NM.openFlare : 0;
   var canvasStyle = { left: current.canvas.x, top: current.canvas.y, width: current.canvas.width, height: current.canvas.height };
@@ -255,7 +280,7 @@ export default function RealNotch({ embedded = false, compact = false, onFirstRe
         height: current.open.height + feather,
         "--feather": feather + "px"
       }} />
-      <span ref={materialRef} className="notch-material" aria-hidden="true" style={canvasStyle} />
+      <span ref={glassRef} className="notch-glass" aria-hidden="true" style={{ top: current.canvas.y }} />
       <div
         ref={shellRef}
         className="notch-frame-shell"

@@ -716,6 +716,52 @@ for (const parentDriver of ['codex', 'claudeAgent']) for (const childDriver of [
   });
 }
 
+// T3 now writes NULL to the provider column and keeps the value in the node's payload.
+function payloadProviders(s) {
+  s.db.exec(`ALTER TABLE orchestration_v2_projection_nodes ADD COLUMN payload_json TEXT;
+    UPDATE orchestration_v2_projection_nodes
+      SET payload_json = json_object('providerThreadId', provider_thread_id), provider_thread_id = NULL;`);
+}
+
+test('delegation resolves when T3 names node providers only in the payload', async t => {
+  const expected = { parentClient: 'codex', parentNativeId: 'parent-native' };
+  await t.test('completed delegation', t => {
+    const s = store(t); pair(s); payloadProviders(s);
+    s.provider('later-provider', 'parent', 'later-native', 'claudeAgent');
+    assert.deepEqual([...s.read(['child-native']).values()], [expected]);
+  });
+  await t.test('running task', t => {
+    const s = store(t); pair(s); runningTask(s); payloadProviders(s);
+    assert.deepEqual([...s.read(['child-native']).values()], [expected]);
+  });
+  for (const [name, payload] of [['malformed', 'invalid'], ['empty', '{}'], ['another thread', '{"providerThreadId":"child-provider"}']]) {
+    await t.test(`${name} root payload`, t => {
+      const s = store(t); pair(s); payloadProviders(s);
+      s.db.prepare("UPDATE orchestration_v2_projection_nodes SET payload_json = ? WHERE kind = 'root_turn'").run(payload);
+      assert.equal(s.read(['child-native']).size, 0);
+    });
+  }
+});
+
+test('replaced native identities resolve when T3 names the root provider only in the payload', t => {
+  const s = store(t);
+  const old = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  withTransaction(s.db, () => {
+    s.thread('main');
+    s.provider('provider', 'main', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
+    s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
+      thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
+    s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run('root', 'main', 'root', 'root_turn', 'provider');
+    s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)')
+      .run('main', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: old }));
+  });
+  payloadProviders(s);
+  const threadOf = () => readT3SessionRelations([old], { homeDir: s.home, env: {} }).get(`codex:${old}`)?.threadId;
+  assert.equal(threadOf(), 'main');
+  s.db.exec(`UPDATE orchestration_v2_projection_nodes SET payload_json = '{"providerThreadId":"other-provider"}'`);
+  assert.equal(threadOf(), undefined, 'a contradictory root provider still fails closed');
+});
+
 test('running task ownership must match the child, parent, app origin and launching execution root', async t => {
   const cases = [
     ['wrong child', "UPDATE orchestration_v2_projection_subagents SET child_thread_id = 'other'"],
@@ -1342,4 +1388,79 @@ test('built-in antigravity and kiro drivers group within T3 threads and across d
   assert.equal(ss['kiro:sess_50d40b40-c470-4fd3-8f5d-1a0c1f57cfce'].t3ThreadId, 'child-kiro');
   assert.equal(ss['kiro:sess_50d40b40-c470-4fd3-8f5d-1a0c1f57cfce'].parentSessionId, '32964522-c967-4d55-9c35-eca7059ff0dd');
   assert.equal(ss['kiro:sess_50d40b40-c470-4fd3-8f5d-1a0c1f57cfce'].parentClient, 'antigravity');
+});
+
+test('work delegated from another device names the thread there without becoming a local link', async t => {
+  const { collectUsageOnce, localTodayKey } = require('../../src/shared/collector');
+  const s = store(t);
+  const delegatedFrom = { environmentId: 'other-environment', threadId: 'remote-thread', title: 'Private title' };
+  const patch = (id, field, value) => s.db.prepare(
+    `UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.${field}', json(?)) WHERE thread_id = ?`
+  ).run(JSON.stringify(value), id);
+  withTransaction(s.db, () => {
+    s.thread('helper'); s.provider('helper-provider', 'helper', 'helper-native', 'claudeAgent');
+    s.thread('handed-off'); s.provider('handed-off-provider', 'handed-off', 'handed-off-native', 'claudeAgent');
+    s.thread('malformed'); s.provider('malformed-provider', 'malformed', 'malformed-native', 'claudeAgent');
+  });
+  let captured;
+  const options = { clients: 'claude', homeDir: s.home, env: {}, osInfo: {}, allTimeSince: '2024-01-01',
+    historyEnabled: false, limitsEnabled: false, wslScanEnabled: false, nativeRangesEnabled: false,
+    onAnchorComputed: value => { captured = value; },
+    runTokscale: async () => ({ entries: ['helper-native', 'handed-off-native', 'malformed-native'].map(sessionId =>
+      ({ client: 'claude', sessionId, model: 'm', input: 20 })) }) };
+  const full = await collectUsageOnce(options);
+  assert.equal(full.month.sessions['claude:helper-native'].t3ThreadId, 'helper');
+  assert.equal(full.month.sessions['claude:helper-native'].t3ParentThreadId, undefined);
+
+  // The link appears after the anchor was taken, so a watch tick has to carry it into every range.
+  patch('helper', 'delegatedFrom', delegatedFrom);
+  patch('handed-off', 'handoff', delegatedFrom);
+  patch('malformed', 'delegatedFrom', { environmentId: 'other-environment', threadId: { id: 'x' } });
+  const next = await collectUsageOnce({ ...options, todayOnlyAnchor: { dateKey: localTodayKey(),
+    today: full.today, month: full.month, allTime: full.allTime, todayPartitions: captured.todayPartitions,
+    sessionIdentityVersion: captured.sessionIdentityVersion } });
+  for (const period of [next.today, next.month, next.allTime]) {
+    const helper = period.sessions['claude:helper-native'];
+    assert.equal(helper.t3ThreadId, 'helper');
+    assert.equal(helper.t3ParentThreadId, 'remote-thread');
+    assert.equal(helper.parentSessionId, undefined);
+    assert.equal(period.sessions['claude:handed-off-native'].t3ParentThreadId, undefined);
+    assert.equal(period.sessions['claude:malformed-native'].t3ParentThreadId, undefined);
+    assert.equal(period.totalTokens, 60);
+  }
+  assert.doesNotMatch(JSON.stringify(next), /other-environment|Private title/);
+
+  // A local parent is the closer fact.
+  const read = () => readT3SessionRelations(['helper-native'], { homeDir: s.home, env: {} }).get('claude:helper-native');
+  assert.equal(read().remoteParentThreadId, 'remote-thread');
+  s.thread('local-parent');
+  patch('helper', 'lineage', { parentThreadId: 'local-parent', relationshipToParent: 'subagent' });
+  assert.equal(read().threadId, 'helper');
+  assert.equal(read().remoteParentThreadId, undefined);
+});
+
+test('stores that disagree on the delegating thread supply none, in either order', t => {
+  const stores = ['first', 'second'].map(threadId => {
+    const s = store(t);
+    s.thread('helper'); s.provider('helper-provider', 'helper', 'helper-native', 'claudeAgent');
+    s.db.prepare("UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.delegatedFrom', json(?))")
+      .run(JSON.stringify({ environmentId: 'other', threadId }));
+    return s;
+  });
+  const read = (...order) => readT3SessionRelations(['helper-native'], { env: {}, t3DbPaths: order.map(i => stores[i].file) }).get('claude:helper-native');
+  assert.equal(read(0).remoteParentThreadId, 'first');
+  for (const order of [[0, 1], [1, 0], [0, 1, 0]]) {
+    assert.deepEqual(read(...order), { threadId: 'helper' });
+  }
+
+  const local = store(t);
+  local.thread('main'); local.provider('main-provider', 'main', 'main-native', 'claudeAgent');
+  local.thread('helper', 'main'); local.provider('helper-provider', 'helper', 'helper-native', 'claudeAgent');
+  local.delegation('helper-provider', 'main-provider', 'main');
+  stores.push(local);
+  for (const order of [[0, 1, 2], [2, 0, 1], [0, 2, 1]]) {
+    const fact = read(...order);
+    assert.equal(fact.parentNativeId, 'main-native', 'the local parent does not depend on the remote claims');
+    assert.equal(fact.remoteParentThreadId, undefined);
+  }
 });

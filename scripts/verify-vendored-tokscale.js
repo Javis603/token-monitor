@@ -1079,6 +1079,37 @@ function verifyGooseScannerContract(binPath) {
   }
 }
 
+// WorkBuddy 5.x reports per-call latency without a turn-metrics record.
+// Check the counters the live rate tracker consumes, including warm reads.
+function verifyBuddyTimingContract(binPath) {
+  const assert = require('node:assert/strict');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-buddy-timing-'));
+  const model = 'deepseek-v4.1-flash';
+  const entry = {
+    type: 'function_call', timestamp: 1782950399000, sessionId: 'timing',
+    providerData: { model, rawUsage: {
+      prompt_tokens: 119413, completion_tokens: 541, total_tokens: 119954,
+      model_calls: [{ duration_ms: 4782, time_to_first_token_ms: 1983, output_tokens: 541 }]
+    } }
+  };
+  try {
+    for (const client of ['workbuddy', 'codebuddy']) {
+      const dir = path.join(home, `.${client}`, 'projects', 'tm-contract');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'timing.jsonl'), `${JSON.stringify(entry)}\n`);
+      for (let scan = 0; scan < 2; scan++) {
+        const period = extractUsageFromTokscale(runAgainstFixture(binPath, home, 'client,session,model', client));
+        assert.equal(period.totalTokens, 119954, client);
+        assert.deepEqual(period.modelThroughput[model], {
+          timedTokens: 119954, timedOutputTokens: 541, timedDurationMs: 4782
+        }, client);
+      }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
 function verifyCodexOutputRateContract(binPath) {
   const assert = require('node:assert/strict');
   const { createLiveTokenRateTracker } = require('../src/electron/renderer/tokenRatePresentation');
@@ -1322,12 +1353,20 @@ function main() {
     );
   }
 
+  // Parse the collector option without contacting a running IDE.
+  const syncHelp = spawnSync(binPath, ['antigravity', 'sync', '--budget-ms', '25000', '--help'], {
+    encoding: 'utf8', timeout: 15_000
+  });
+  if (syncHelp.status !== 0 || !syncHelp.stdout.includes('--budget-ms')) {
+    throw new Error('Bundled Tokscale lacks the Antigravity sync checkpoint budget');
+  }
   verifyCursorCommands(binPath);
   verifyVibeArchiveContract(binPath);
   verifyReportTimezoneContract(binPath);
   verifyClaudeCompressedTranscript(binPath);
   verifyKimiTimingContracts(binPath);
   verifyGooseScannerContract(binPath);
+  verifyBuddyTimingContract(binPath);
   verifyCodexOutputRateContract(binPath);
 
   const home = writeFixtureHome();

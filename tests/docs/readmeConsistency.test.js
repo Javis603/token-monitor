@@ -110,6 +110,7 @@ const supportedToolOrder = [
   'Manus',
   'Hark',
   'OpenDesign',
+  'Vercel AI Gateway',
   'Third-party APIs'
 ];
 
@@ -172,6 +173,7 @@ const supportedToolIdOrder = [
   'manus',
   'hark',
   'opendesign',
+  'vercel',
   'thirdparty'
 ];
 

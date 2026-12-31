@@ -10,6 +10,7 @@ let sqlite = null;
 try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
 
 const ocs = require('../../src/shared/providers/opencode/session');
+const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
 const { pickRecentUsageActivity } = require('../../src/shared/trayText');
 const { sessionActivityState } = require('../../src/shared/sessionLive');
 const { withTransaction } = require('../helpers/sqliteFixture');
@@ -1005,4 +1006,128 @@ maybe('readSessionMeta falls back when time_created is nullable or indexes are p
   assert.equal(nocaseMeta.lastUsedAt, new Date(T2).toISOString());
   assert.equal(nocaseSql.some((sql) => /\bROW_NUMBER\s*\(/i.test(sql)), true, 'NOCASE index must fall back for turn boundary');
   assert.equal(nocaseSql.some((sql) => /\bMAX\s*\(/i.test(sql)), true, 'NOCASE index must fall back for lastMessageMs');
+});
+
+maybe('readSessionMeta reads parent_id across v2 and legacy schemas while ignoring empty, self, and missing columns', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocsess-parent-'));
+  tmpDirs.push(tmp);
+  const v2File = path.join(tmp, 'opencode-v2.db');
+  const db = new sqlite.DatabaseSync(v2File);
+  withTransaction(db, () => {
+    db.exec(`
+      CREATE TABLE session_v2 (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT,
+        fork_session_id TEXT,
+        title TEXT,
+        directory TEXT,
+        time_created INTEGER,
+        time_updated INTEGER
+      );
+      CREATE TABLE session_message (
+        id TEXT PRIMARY KEY,
+        session_id TEXT,
+        type TEXT,
+        seq INTEGER,
+        time_created INTEGER,
+        time_updated INTEGER,
+        data TEXT
+      );
+    `);
+    const ins = db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?)');
+    ins.run('ses_main', null, null, 'Main conversation', '/repo', T0, T1);
+    ins.run('ses_sub', ' ses_main ', null, 'Explore (@explore subagent)', '/repo', T1, T2);
+    ins.run('ses_nested', 'ses_sub', null, 'Nested (@plan subagent)', '/repo', T2, T3);
+    ins.run('ses_self', 'ses_self', null, 'Self link', '/repo', T0, T1);
+    ins.run('ses_blank', '   ', null, 'Blank parent', '/repo', T0, T1);
+    ins.run('ses_fork', null, 'ses_main', 'Forked conversation', '/repo', T1, T2);
+  });
+  db.close();
+
+  const metaCache = new Map();
+  const v2Meta = ocs.readSessionMeta(
+    ['ses_main', 'ses_sub', 'ses_nested', 'ses_self', 'ses_blank', 'ses_fork'],
+    { dbPaths: [v2File], sqlite, metaCache }
+  );
+  assert.equal(v2Meta.get('ses_main').parentSessionId, undefined);
+  assert.equal(v2Meta.get('ses_sub').parentSessionId, 'ses_main');
+  assert.equal(v2Meta.get('ses_nested').parentSessionId, 'ses_sub');
+  assert.equal(v2Meta.get('ses_self').parentSessionId, undefined);
+  assert.equal(v2Meta.get('ses_blank').parentSessionId, undefined);
+  assert.equal(v2Meta.get('ses_fork').parentSessionId, undefined);
+
+  // Cached reads preserve parentSessionId and return isolated copies.
+  v2Meta.get('ses_sub').parentSessionId = 'mutated';
+  const cached = ocs.readSessionMeta(['ses_sub'], { dbPaths: [v2File], sqlite, metaCache });
+  assert.equal(cached.get('ses_sub').parentSessionId, 'ses_main');
+
+  // Legacy 1.x `session` table also exposes `parent_id`.
+  const legacyChild = makeDb({
+    session: { id: 'leg_sub', parentId: 'leg_main', title: 'Legacy child', created: T0, updated: T1 }
+  });
+  const legacySelf = makeDb({
+    session: { id: 'leg_self', parentId: 'leg_self', title: 'Legacy self', created: T0, updated: T1 }
+  });
+  assert.equal(ocs.readSessionMeta(['leg_sub'], { dbPaths: [legacyChild], sqlite, cache: false }).get('leg_sub').parentSessionId, 'leg_main');
+  assert.equal(ocs.readSessionMeta(['leg_self'], { dbPaths: [legacySelf], sqlite, cache: false }).get('leg_self').parentSessionId, undefined);
+
+  // Databases without a `parent_id` column stay readable and omit parentSessionId.
+  const withoutParentCol = makeCurrentDb({
+    session: { id: 'no_col', title: 'Old schema', directory: '/repo', created: T0, updated: T1 }
+  });
+  const oldMeta = ocs.readSessionMeta(['no_col'], { dbPaths: [withoutParentCol], sqlite, cache: false }).get('no_col');
+  assert.equal(oldMeta.title, 'Old schema');
+  assert.equal(oldMeta.parentSessionId, undefined);
+});
+
+maybe('resolveSessionMetadata and applySessionMetadata forward OpenCode parentSessionId including parent-only rows', () => {
+  // Parent-only metadata (empty timestamps, title, and project) still passes the write guard.
+  const parentOnly = ocs.resolveSessionMetadata(new Set(['sub_only', 'self_only']), {
+    deps: {
+      readOpencodeMeta: () => new Map([
+        ['sub_only', { startedAt: '', lastUsedAt: '', title: '', parentSessionId: ' ses_root ' }],
+        ['self_only', { startedAt: '', lastUsedAt: '', title: '', parentSessionId: 'self_only' }]
+      ])
+    },
+    home: os.tmpdir(),
+    projectIdentity: () => ({}),
+    resolveProjects: false
+  });
+  assert.equal(parentOnly.get('sub_only')?.parentSessionId, 'ses_root');
+  assert.equal(parentOnly.has('self_only'), false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocsess-apply-'));
+  tmpDirs.push(tmp);
+  const file = path.join(tmp, 'opencode.db');
+  const db = new sqlite.DatabaseSync(file);
+  withTransaction(db, () => {
+    db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)');
+    const ins = db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?,?)');
+    ins.run('ses_main', null, 'Main task', '/repo', T0, T1);
+    ins.run('ses_child', 'ses_main', 'Inspect code (@explore subagent)', '/repo', T1, T2);
+    ins.run('ses_only_parent', 'ses_main', '', '', null, null);
+  });
+  db.close();
+
+  const periods = {
+    today: {
+      sessions: {
+        'opencode:ses_main': { client: 'opencode', sessionId: 'ses_main', totalTokens: 100 },
+        'opencode:ses_child': { client: 'opencode', sessionId: 'ses_child', totalTokens: 40 },
+        'opencode:ses_only_parent': { client: 'opencode', sessionId: 'ses_only_parent', totalTokens: 20 }
+      }
+    }
+  };
+  applySessionMetadata(periods, tmp, {
+    opencodeDeps: { dbPaths: [file], sqlite, cache: false },
+    resolveProjects: false,
+    metadataCache: new Map(),
+    resolvedSessionKeys: new Set(),
+    attemptedSessionKeys: new Set()
+  });
+
+  assert.equal(periods.today.sessions['opencode:ses_main'].parentSessionId, undefined);
+  assert.equal(periods.today.sessions['opencode:ses_child'].parentSessionId, 'ses_main');
+  assert.equal(periods.today.sessions['opencode:ses_child'].title, 'Inspect code (@explore subagent)');
+  assert.equal(periods.today.sessions['opencode:ses_only_parent'].parentSessionId, 'ses_main');
 });

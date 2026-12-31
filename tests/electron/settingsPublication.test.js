@@ -57,6 +57,7 @@ function fixture({ stale = false, stats = true, initial = {}, collapsed = false,
     applyDashboardWindowBehavior: effect('dashboard'), syncTaskbarZOrder: effect('keeper'),
     ensureTray: effect('create'), destroyTray: effect('destroy'), applyMacActivationPolicy: effect('policy'),
     enterTrayMode: effect('enter'), exitTrayMode: effect('exit'),
+    scheduleHiddenWindowsTrayHibernate: noop,
     syncFloatingBubbleAvailability: effect('bubble'),
     mainWindow: { ...window('main'), setSkipTaskbar: effect('taskbar') }, dashboardWindow: window('dashboard'),
     rateCache: { rates: {} }, isCacheStale: () => stale,
@@ -68,7 +69,7 @@ function fixture({ stale = false, stats = true, initial = {}, collapsed = false,
     scheduleMacWidgetSnapshot: record('widget'), captureMacWidgetProducerOwner: noop,
     limitsHistoryController: { refresh: record('history') }, pluginRuntime: { settingsChanged: record('plugins') },
     edgeDockController: { notifyHistoryChanged: record('dockHistory') },
-    settingsForRenderer: record('project'), syncDockSurfaces: record('sync'), repaintDockSurfaces: record('repaint'),
+    syncSystemBinding: record('binding'), settingsForRenderer: record('project'), syncDockSurfaces: record('sync'), repaintDockSurfaces: record('repaint'),
     sendStatsPresentationToRenderer: record('stats')
   });
   const commit = vm.runInContext(helpers.join('\n') + `
@@ -91,7 +92,15 @@ function save(patch, options) {
   return run;
 }
 
-const push = ['project', 'history', 'sync', 'dockHistory', 'main.settings:push', 'dashboard.settings:push'];
+test('committing Icon only checks the already hidden Windows tray for idle release', () => {
+  const run = fixture({ platform: 'win32', initial: { trayMode: true, trayContent: 'bars' } });
+  let content;
+  run.context.scheduleHiddenWindowsTrayHibernate = () => { content = run.context.settings.trayContent; };
+  run.commit({ trayContent: 'icon' });
+  assert.equal(content, 'icon');
+});
+
+const push = ['binding', 'project', 'history', 'sync', 'dockHistory', 'main.settings:push', 'dashboard.settings:push'];
 
 test('an ordinary save publishes once and independent account updates still repaint the Dock', () => {
   const { calls, context } = save({ alwaysOnTop: true });

@@ -1,5 +1,6 @@
 // The maintainer's review desk: who is held back, why, and the two decisions. Plain
 // pages without scripts, behind the same GitHub sign-in as everyone's account page.
+import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import catalog from '../../src/shared/clientCatalog.js';
 import { purgePublic } from './account.js';
 import { requireSameOrigin, signedInUser, toGitHub } from './auth.js';
@@ -7,7 +8,7 @@ import { removeFromBoards } from './boards.js';
 import { HttpError } from './http.js';
 import { BASE_STYLE, MARK, escape, htmlResponse } from './pages.js';
 import { loadPrices } from './prices.js';
-import { HIGH_TOTAL_TOKENS, MAX_DAY_OUTPUT, MAX_DAY_TOKENS } from './review.js';
+import { HIGH_TOTAL_TOKENS, MAX_DAY_OUTPUT, MAX_DAY_TOKENS, surgeBaseline } from './review.js';
 import { parseRows } from './upload.js';
 import { addDays, localDay, mergeRows, summarize } from './usage.js';
 
@@ -39,12 +40,11 @@ function explain(reason, days) {
   const [kind, detail] = reason.split(':');
   if (kind === 'total') return ['累計', `超過 ${compact(HIGH_TOTAL_TOKENS * Number(detail))}，只有極少數人會達到`];
   const when = shortDate(detail);
-  if (kind === 'rewrite') return [when, '這天的上傳令一星期前的舊紀錄增加超過一倍'];
+  if (kind === 'rewrite') return [when, '這次上傳改動了超過 7 天的舊紀錄，這些紀錄的合計用量超過原來的兩倍'];
   const { tokens, output } = days.find(day => day.date === detail) || { tokens: 0, output: 0 };
   if (kind === 'output') return [when, output > MAX_DAY_OUTPUT ? `輸出 ${compact(output)}，超過單日上限 ${compact(MAX_DAY_OUTPUT)}` : `輸出佔 ${percent(output, tokens || 1)}，一般遠低於一半`];
   if (kind === 'surge') {
-    const earlier = days.filter(day => day.date < detail).map(day => day.tokens).sort((a, b) => a - b);
-    const usual = earlier[Math.floor(earlier.length / 2)];
+    const usual = surgeBaseline(days, detail);
     return [when, `用了 ${compact(tokens)}${usual ? `，約為平日 ${compact(usual)} 的 ${compact(tokens / usual)} 倍` : ''}`];
   }
   return [when, tokens > MAX_DAY_TOKENS ? `用了 ${compact(tokens)}，超過單日上限 ${compact(MAX_DAY_TOKENS)}` : `曾超過單日上限，之後已更正為 ${compact(tokens)}`];
@@ -86,7 +86,7 @@ async function queuePage(db, now) {
     if (!rows.length) return `<p class="none">${empty}</p>`;
     return `<ul class="queue">${rows.map((row) => {
       const kinds = [...new Set(JSON.parse(row.reasons).map(reason => SHORT_REASONS[reason.split(':')[0]]))].join('、');
-      return `<li><a href="/review/${escape(row.login)}">${face(row.id)}<div><b>${escape(row.name || row.login)}</b><span class="${status === 'review' ? 'warn' : 'dim'}">${kinds || '由你隱藏'}</span></div>
+      return `<li><a href="/review/${row.id}">${face(row.id)}<div><b>${escape(row.name || row.login)}</b><span class="${status === 'review' ? 'warn' : 'dim'}">${kinds || '由你隱藏'}</span></div>
 <div class="end"><b>${compact(row.all_t)}</b><span class="dim">${row.updated_at ? ago(row.updated_at, now) : '未上傳'}</span></div></a></li>`;
     }).join('')}</ul>`;
   };
@@ -111,10 +111,10 @@ function chart(days, today) {
   }).join('')}</div><div class="scale"><span>${shortDate(dates[0])}</span><span>最高 ${compact(highest)}</span><span>${shortDate(today)}</span></div>`;
 }
 
-async function accountReview(db, login, now, notice) {
+async function accountReview(db, id, now, notice) {
   const account = await db.prepare(`SELECT id, login, name, status, reasons, all_t, all_c, utc_offset, created_at, updated_at, upload_log
-    FROM accounts WHERE login_key = ? ORDER BY signed_in_at DESC`).bind(login.toLowerCase()).first();
-  if (!account) return shell('找不到', `<header><a href="/review">‹ 審核</a></header><h1>找不到 ${escape(login)}</h1><p class="none">這個人沒有加入排行榜，或者已經離開。</p>`, { status: 404 });
+    FROM accounts WHERE id = ?`).bind(id).first();
+  if (!account) return shell('找不到', `<header><a href="/review">‹ 審核</a></header><h1>找不到 #${id}</h1><p class="none">這個人沒有加入排行榜，或者已經離開。</p>`, { status: 404 });
   const [usage, above] = await db.batch([
     db.prepare('SELECT source, month, data FROM usage WHERE account_id = ?').bind(account.id),
     db.prepare("SELECT count(*) AS n FROM accounts WHERE status = 'ok' AND all_t > ?").bind(account.all_t)
@@ -131,11 +131,12 @@ async function accountReview(db, login, now, notice) {
   const devices = new Set(usage.results.map(row => row.source)).size;
   const uploads = JSON.parse(account.upload_log).slice(-10).reverse();
   const flagged = days.filter(day => day.flagged).reverse();
+  const github = githubProfileUrl(account.login);
   const held = account.status !== 'ok';
   const fact = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
   const button = (action, label, kind) => `<button class="${kind}" name="action" value="${action}">${label}</button>`;
 
-  return shell(account.login, `<header><a href="/review">‹ 審核</a><a href="https://github.com/${escape(account.login)}" target="_blank" rel="noopener">GitHub ↗</a></header>
+  return shell(account.login, `<header><a href="/review">‹ 審核</a>${github ? `<a href="${github}" target="_blank" rel="noopener">GitHub ↗</a>` : ''}</header>
 ${notice ? `<p class="notice" role="alert">${notice}</p>` : ''}
 <div class="who">${face(account.id)}<div><h1>${escape(account.name || account.login)}</h1><p class="dim">@${escape(account.login)}</p></div><span class="${{ ok: 'good', review: 'warn', hidden: 'bad' }[account.status]}">${STATUS[account.status]}</span></div>
 <dl class="facts">${fact('累計', compact(account.all_t))}${fact('成本', money(account.all_c))}${fact(held ? '上榜後總榜' : '總榜', `第 ${above.results[0].n + 1}`)}${fact('使用天數', days.length)}${fact('裝置', devices)}${fact('加入', ago(account.created_at, now))}</dl>
@@ -159,7 +160,10 @@ async function decide(db, ctx, form) {
   if (!Number.isSafeInteger(id) || !['approve', 'hide'].includes(action)) throw new HttpError(400, 'invalid_action');
   if (action === 'hide') {
     await db.batch([
-      db.prepare("UPDATE accounts SET rev = rev + 1, status = 'hidden' WHERE id = ?").bind(id), ...removeFromBoards(db, id)
+      db.prepare("UPDATE accounts SET rev = rev + 1, status = 'hidden' WHERE id = ?").bind(id),
+      // Hiding keeps the account, so the deletion trigger does not run.
+      db.prepare("INSERT INTO meta (key, value) VALUES ('removals', 1) ON CONFLICT (key) DO UPDATE SET value = value + 1"),
+      ...removeFromBoards(db, id)
     ]);
     await purgePublic(ctx);
     return true;
@@ -175,19 +179,27 @@ async function decide(db, ctx, form) {
 
 const redirect = (path) => new Response(null, { status: 303, headers: { location: path, 'cache-control': 'no-store' } });
 
-export async function deskPage(request, env, ctx, login, now) {
+export async function deskPage(request, env, ctx, id, now) {
   const db = env.LEADERBOARD;
-  const path = login ? `/review/${login}` : '/review';
+  const path = id ? `/review/${id}` : '/review';
   const user = await signedInUser(request, env, now);
   if (!user) return toGitHub(request, env, path, now);
   // By number: a GitHub name can be given up and taken by someone else.
   if (user.id !== Number(env.MAINTAINER_ID)) throw new HttpError(404, 'not_found');
   if (request.method === 'POST') {
     requireSameOrigin(request);
-    if (await decide(db, ctx, await request.formData())) return redirect(path);
-    return accountReview(db, login, now, '這個帳號剛剛有新的紀錄。請再看一次才決定。');
+    const form = await request.formData();
+    if (form.get('id') !== String(id)) throw new HttpError(400, 'invalid_action');
+    if (await decide(db, ctx, form)) return redirect(path);
+    return accountReview(db, id, now, '這個帳號剛剛有新的紀錄。請再看一次才決定。');
   }
-  if (login) return accountReview(db, login, now);
+  if (id) return accountReview(db, id, now);
   const wanted = (new URL(request.url).searchParams.get('login') || '').trim().replace(/^@/, '');
-  return /^[\w-]{1,50}$/.test(wanted) ? redirect(`/review/${wanted}`) : queuePage(db, now);
+  if (!/^[\w-]{1,50}$/.test(wanted)) return queuePage(db, now);
+  const { results } = await db.prepare('SELECT id, name, login FROM accounts WHERE login_key = ? ORDER BY signed_in_at DESC')
+    .bind(wanted.toLowerCase()).all();
+  if (results.length === 1) return redirect(`/review/${results[0].id}`);
+  const matches = results.map(row => `<li><a href="/review/${row.id}">${face(row.id)}<div><b>${escape(row.name || row.login)}</b><span class="dim">GitHub ID ${row.id}</span></div></a></li>`).join('');
+  return shell('搜尋帳號', `<header><a href="/review">‹ 審核</a></header><h1>@${escape(wanted)}</h1>` +
+    (matches ? `<ul class="queue">${matches}</ul>` : '<p class="none">找不到這個帳號。</p>'));
 }

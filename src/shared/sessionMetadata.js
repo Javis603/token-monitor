@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const { normalizeLatestModel } = require('./usage');
+const { inferredWorkBuddyParent, normalizeLatestModel } = require('./usage');
 const { isCompressedCodexTranscript, readCompressedCodexTranscript } = require('./providers/codex/transcript');
 const os = require('node:os');
 const { hashKey } = require('./hashKey');
@@ -23,7 +23,7 @@ const devinSessionMetadata = require('./providers/devin/sessionMetadata');
 const grokSessionMetadata = require('./providers/grok/sessionMetadata');
 const zcodeSessionMetadata = require('./providers/zcode/sessionMetadata');
 const { readT3SessionRelationResult } = require('./t3/sessionMetadata');
-const { revokeT3SessionLinks, supportsT3SessionClient, nativeAccountingId } = require('./t3/sessionIdentity');
+const { copyT3Identity, revokeT3SessionLinks, supportsT3SessionClient, nativeAccountingId } = require('./t3/sessionIdentity');
 
 function isoFromDate(value) {
   const date = value instanceof Date ? value : new Date(value || '');
@@ -482,7 +482,7 @@ function applyT3SessionParents(periods, home = os.homedir(), deps = {}, targets,
         delete session.parentClient;
         delete session.t3ParentLink;
       }
-      session.t3ThreadId = link.threadId;
+      copyT3Identity(session, { t3ThreadId: link.threadId, t3ParentThreadId: link.remoteParentThreadId });
     }
     // Native links, including Codex reviews, take precedence over app links.
     if ((!session.parentSessionId || session.t3ParentLink) && link?.parentThreadId
@@ -561,6 +561,14 @@ function applySessionIdentities(periods, home, deps = {}) {
   return deps.deferT3SessionParents || applyT3SessionParents(periods, home, deps);
 }
 
+function revokeWorkBuddyParent(session) {
+  const inferred = session[inferredWorkBuddyParent];
+  if (inferred && session.parentSessionId === inferred && !session.t3ParentLink && !session.parentClient) {
+    delete session.parentSessionId;
+  }
+  delete session[inferredWorkBuddyParent];
+}
+
 function applySessionMetadata(periods, home, deps = {}) {
   const metadata = sessionMetadataMap(periods, home, deps);
   for (const [periodName, period] of Object.entries(periods || {})) {
@@ -582,8 +590,12 @@ function applySessionMetadata(periods, home, deps = {}) {
       if ((meta.t3Title || meta.catalogTitle) && !Object.prototype.hasOwnProperty.call(meta, 'titleFallback')) {
         meta.titleFallback = session.title;
       }
+      if (session[inferredWorkBuddyParent] && session[inferredWorkBuddyParent] !== meta.parentSessionId) {
+        revokeWorkBuddyParent(session);
+      }
       if (meta.parentSessionId && meta.parentSessionId !== session.sessionId && !session.parentSessionId) {
         session.parentSessionId = meta.parentSessionId;
+        if (session.client === 'workbuddy') session[inferredWorkBuddyParent] = meta.parentSessionId;
       }
       if (meta.title) session.title = meta.title;
       if (session.client === 'codex' && meta.nativeSessionId) session.nativeSessionId = meta.nativeSessionId;
@@ -654,6 +666,7 @@ function applySessionMetadata(periods, home, deps = {}) {
 }
 
 module.exports = {
+  revokeWorkBuddyParent,
   applySessionMetadata,
   applyT3SessionParents,
   applySessionIdentities,

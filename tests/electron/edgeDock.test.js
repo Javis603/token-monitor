@@ -1527,7 +1527,9 @@ test('edge dock is opt-in and limited to macOS and Windows', () => {
 
 test('placement settings normalize to a known side and a 0..1 offset', () => {
   assert.equal(normalizeEdgeDockSide('left'), 'left');
-  assert.equal(normalizeEdgeDockSide('top'), 'right');
+  assert.equal(normalizeEdgeDockSide('top'), 'top');
+  assert.equal(normalizeEdgeDockSide('bottom'), 'bottom');
+  assert.equal(normalizeEdgeDockSide('middle'), 'right');
   assert.equal(normalizeEdgeDockOffset(null), 0.3);
   assert.equal(normalizeEdgeDockOffset('0.5'), 0.5);
   assert.equal(normalizeEdgeDockOffset(4), 1);
@@ -2540,6 +2542,36 @@ test('an optimistic Codex account selection moves the active rail value before r
   assert.equal(codex.remainingPercent, 70);
 });
 
+test('Antigravity card rows mark the CLI login in use and offer only enabled saved accounts', () => {
+  const row = (accountKey) => provider('antigravity', { accountKey, windows: [{ kind: 'weekly', remainingPercent: 50 }] });
+  const antigravityCli = { activeAccountKey: 'a', accounts: [
+    { id: 'cli-a', accountKey: 'a', enabled: true },
+    { id: 'cli-b', accountKey: 'b', enabled: true },
+    { id: 'cli-c', accountKey: 'c', enabled: false }
+  ] };
+  const items = [{ type: 'limit', provider: 'antigravity' }];
+  const stats = { limits: { providers: ['a', 'b', 'c', 'linked'].map(row) } };
+  const project = (options) => buildEdgeDockCells(stats, { items, localDeviceId: 'here', ...options })[0].accounts;
+  const accounts = project({ antigravityCli });
+  assert.deepEqual(accounts.map((account) => account.active), [true, false, false, false]);
+  assert.deepEqual(accounts.map((account) => account.switchAccountId), ['', 'cli-b', '', '']);
+  assert.ok(project({}).every((account) => !account.active && !account.switchAccountId));
+});
+
+test('the Antigravity rail follows the CLI login unless the item asks for the lowest account', () => {
+  const row = (accountKey, remainingPercent) => provider('antigravity', { accountKey, windows: [{ kind: 'weekly', remainingPercent }] });
+  const stats = { limits: { providers: [row('a', 70), row('b', 5)] } };
+  const value = (item, activeAccountKey) => buildEdgeDockCells(stats, { localDeviceId: 'here',
+    items: [{ type: 'limit', provider: 'antigravity', ...item }],
+    antigravityCli: { activeAccountKey, accounts: [] } })[0].remainingPercent;
+  assert.equal(value({}, 'a'), 70);
+  assert.equal(value({ accountMode: 'lowest' }, 'a'), 5);
+  // Linked accounts have no login in use, and a hidden or missing one cannot leave the rail blank.
+  assert.equal(value({}, null), 5);
+  assert.equal(value({}, 'elsewhere'), 5);
+  assert.equal(value({ hiddenAccounts: ['a'] }, 'a'), 5);
+});
+
 test('codex card rows resolve a switchable managed account, and never the live one', () => {
   const records = [
     provider('codex', { accountKey: 'sha256:a', accountEmail: 'a@example.com' }),
@@ -2937,6 +2969,8 @@ test('item settings normalize to null for automatic and drop unknown entries', (
   assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'codex', windowKey: 'junk' }])[0].windowKey, '');
   assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'codex', accountMode: 'lowest' }])[0].accountMode, 'lowest');
   assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'claude', accountMode: 'active' }])[0].accountMode, 'lowest');
+  const antigravity = (accountMode) => normalizeEdgeDockItems([{ type: 'limit', provider: 'antigravity', accountMode }])[0].accountMode;
+  assert.deepEqual(['active', undefined, 'lowest'].map(antigravity), ['active', 'active', 'lowest']);
 });
 
 test('a dragged usage item keeps its place in the saved order', () => {
@@ -3081,12 +3115,14 @@ test('the rail entrance moves the whole surface and stops under reduced motion',
   assert.ok(reveal, 'the rail entrance should be keyed');
   // A transform, so it runs on the compositor and carries the drawn silhouette
   // with the cells inside it rather than sliding them within a fixed frame.
-  assert.match(reveal, /from \{ transform: translateX\(/);
+  assert.match(reveal, /from \{ transform: translate\(/);
   assert.match(reveal, /to \{ transform: none; \}/);
   assert.match(reveal, /\.edge-dock-root\.is-revealing \{ animation: edge-dock-rail-in /);
   // It starts from the side the edge is on: a left-edge dock sliding the right way
   // would read as leaving rather than arriving.
-  assert.match(css, /\.edge-dock-root\[data-side="left"\] \{ --edge-dock-rail-shift: -14px; \}/);
+  for (const [side, shift] of [['left', '-14px, 0px'], ['top', '0px, -14px'], ['bottom', '0px, 14px']]) {
+    assert.ok(css.includes(`.edge-dock-root[data-side="${side}"] { --edge-dock-rail-shift: ${shift}; }`), side);
+  }
 
   const blanket = css.slice(css.indexOf('html[data-reduce-motion="on"] .edge-dock-root,'));
   const selectors = blanket.slice(0, blanket.indexOf('{'));
@@ -3321,7 +3357,11 @@ test('a larger dock that would not fit shrinks to the largest size that keeps fu
 
   assert.equal(edgeDockFittingScale({ workArea, cellKinds: ['provider'], scale: 1.25 }), 1.25, 'a dock that fits keeps its size');
   assert.equal(edgeDockFittingScale({ workArea, cellKinds: kinds, scale: 0.85 }), 0.85, 'a smaller one is left alone');
-  assert.equal(edgeDockFittingScale({ workArea: { ...workArea, height: 400 }, cellKinds: kinds, scale: 1.5 }), 1, 'one too long even at 100% keeps today\'s density');
+  assert.equal(edgeDockFittingScale({ workArea: { ...workArea, height: 580 }, cellKinds: kinds, scale: 1.5 }), 1, 'one too long even at 100% takes the compressed density');
+  const short = { ...workArea, height: 400 };
+  const shrunk = edgeDockFittingScale({ workArea: short, cellKinds: kinds, scale: 1.5 });
+  assert.ok(shrunk < 1, 'one that overflows that too shrinks further, rather than losing its last cells');
+  assert.ok(edgeDockCellLayout(short, kinds, scaledEdgeDockMetrics(shrunk)).length <= short.height - EDGE_DOCK_METRICS.screenMargin * 2);
 });
 
 
@@ -3521,7 +3561,7 @@ test('full plugin cards expose header actions beside identity while compact rail
     state: () => ({ title: 'Routes', pluginName: 'Author' }),
     mount(...args) { mounts.push(args); }
   };
-  const cardSource = source.slice(source.indexOf('function pluginCard('), source.indexOf('const codexAccountControl =')).trim();
+  const cardSource = source.slice(source.indexOf('function pluginCard('), source.indexOf('function createDockAccountControl(')).trim();
   const card = Function('el', 'pluginHost', `return (${cardSource})`)(el, pluginHost)({ ref: 'demo/routes' });
   const header = card.querySelector('.edge-dock-card-head');
   const slot = mounts[0][3].headerActions;
@@ -3745,6 +3785,209 @@ test('shape-only frames preserve the reading destination until its full payload 
   assert.equal(state.payload.shape.contentTarget, next);
 });
 
+// The page's answer to main asking whether it has painted, on a clock the test turns.
+function paintRequestFixture({ sized = true, platform = 'darwin', frames = true } = {}) {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('const FRAME_WAIT_MS'), dock.indexOf('// Main sets the native outline to go with'));
+  const clock = { now: 0, timers: new Map(), next: 0 };
+  const painted = [];
+  const window = { innerWidth: 300, innerHeight: sized ? 200 : 190 };
+  let ask;
+  const page = Function('query', 'window', 'bridge', 'performance', 'requestAnimationFrame', 'setTimeout', 'clearTimeout',
+    `let pendingSystemRender = null; ${source}; return { importing(value) { pendingSystemRender = value; } };`)(
+    new URLSearchParams({ platform }), window, { onPaintRequest: callback => { ask = callback; }, windowPainted: token => painted.push([token, clock.now]) },
+    { now: () => clock.now }, callback => { if (frames) clock.timers.set(++clock.next, [clock.now + 16, callback]); },
+    (callback, ms) => { clock.timers.set(++clock.next, [clock.now + ms, callback]); return clock.next; }, id => clock.timers.delete(id));
+  const advance = (ms) => {
+    for (const end = clock.now + ms; clock.now < end;) {
+      clock.now += 1;
+      for (const [id, [at, callback]] of [...clock.timers]) if (at <= clock.now && clock.timers.delete(id)) callback();
+    }
+  };
+  return { page, painted, advance, clock, ask: token => ask({ token, width: 300, height: 200 }) };
+}
+
+test('a page has painted two frames after it has the size it was given, or stops waiting for that size', () => {
+  const ready = paintRequestFixture();
+  ready.ask(1);
+  ready.advance(100);
+  assert.deepEqual(ready.painted, [[1, 32]]);
+  const unsized = paintRequestFixture({ sized: false });
+  unsized.ask(1);
+  unsized.advance(240);
+  assert.deepEqual(unsized.painted, []);
+  unsized.advance(100);
+  assert.equal(unsized.painted.length, 1);
+});
+
+test('a page on Windows gives what it painted the time to reach the screen', () => {
+  const { painted, advance, ask } = paintRequestFixture({ platform: 'win32' });
+  ask(1);
+  advance(95);
+  assert.deepEqual(painted, []);
+  advance(5);
+  assert.deepEqual(painted, [[1, 96]]);
+});
+
+test('a page on Windows that gets no frames and never its size answers before main gives up', () => {
+  const { painted, advance, ask } = paintRequestFixture({ sized: false, platform: 'win32', frames: false });
+  ask(1);
+  advance(249);
+  assert.deepEqual(painted, []);
+  advance(230);
+  assert.equal(painted.length, 1, `${painted}`);
+});
+
+test('a page on Windows that settles late still waits for its frames', () => {
+  const { page, painted, advance, ask } = paintRequestFixture({ platform: 'win32' });
+  page.importing({});
+  ask(1);
+  advance(380);
+  page.importing(null);
+  advance(95);
+  assert.deepEqual(painted, []);
+  advance(20);
+  assert.equal(painted.length, 1);
+});
+
+test('a page still importing its system readings has not painted, however long that takes', () => {
+  const { page, painted, advance, ask } = paintRequestFixture();
+  page.importing({});
+  ask(1);
+  advance(400);
+  assert.deepEqual(painted, [], 'past the wait for its size too');
+  page.importing(null);
+  advance(100);
+  assert.equal(painted.length, 1, 'and says so once it has');
+  const failed = paintRequestFixture();
+  failed.page.importing({});
+  failed.ask(1);
+  failed.advance(1000);
+  assert.deepEqual(failed.painted, []);
+  assert.equal(failed.clock.timers.size, 0, 'an import that never ends does not keep the page busy');
+});
+
+// A card page's own choice of transition, on readings whose animations are held by the test.
+function sweepFixture(payload, { reduced = false } = {}) {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('function captureCardSwitch('), dock.indexOf('function animateCardSwitch('));
+  const { createCardSwitch } = require('../../src/electron/renderer/cardSwitch');
+  const ghosts = new Set(), animations = [], clones = [];
+  function card(cellIndex, style = { opacity: '1', transform: 'none', filter: 'none' }) {
+    return { dataset: { cellIndex: String(cellIndex) }, computed: style, style: {}, offsetTop: 0, offsetLeft: 0,
+      querySelectorAll: () => [], setAttribute() {}, removeAttribute() {},
+      cloneNode() { const ghost = card(cellIndex); clones.push(ghost); return ghost; },
+      remove() { ghosts.delete(this); },
+      animate(frames, timing) {
+        let finish, fail;
+        const finished = new Promise((yes, no) => { finish = yes; fail = no; });
+        finished.catch(() => {});
+        const animation = { frames, timing, currentTime: 0, finished, live: true, finish,
+          cancel() { this.live = false; fail(new Error('cancelled')); } };
+        animations.push(animation);
+        return animation;
+      } };
+  }
+  const cardSwitch = createCardSwitch({ contentLayer: { append: ghost => ghosts.add(ghost) }, scrollSelector: '.scroll',
+    reducedMotion: () => reduced, isHidden: () => false, readOpacity: node => node.computed.opacity, readStyle: node => node.computed });
+  const state = { payload };
+  const capture = Function('state', 'cardSwitch', `${source}; return captureCardSwitch;`)(state, cardSwitch);
+  const go = (previous, next, { same = false, opening = false } = {}) => {
+    const motion = capture(previous, same, opening, next);
+    cardSwitch.play(next, motion);
+    return motion;
+  };
+  return { card, go, ghosts, animations, clones };
+}
+
+for (const side of ['top', 'bottom']) {
+  test(`a reading beside a ${side} rail leaves and arrives the way the pointer went`, async () => {
+    for (const [from, to, direction] of [[1, 2, 1], [5, 0, -1], [3, 3, 0]]) {
+      const { card, go, ghosts } = sweepFixture({ side, platform: 'darwin' });
+      const motion = go(card(from), card(to));
+      const { outgoing, incoming } = motion;
+      assert.deepEqual([outgoing.timing.duration, incoming.timing.duration], [95, 195]);
+      assert.deepEqual(outgoing.frames, [{ opacity: '1', transform: 'translate3d(0px, 0, 0)', filter: 'blur(0px)' },
+        { opacity: 0, transform: `translate3d(${-direction * 10}px, 0, 0)`, filter: 'blur(2px)' }]);
+      assert.deepEqual(incoming.frames, [{ opacity: 0, transform: `translate3d(${direction * 13}px, 0, 0)`, filter: 'blur(3px)' },
+        { opacity: 1, transform: 'translate3d(0px, 0, 0)', filter: 'blur(0px)' }]);
+      assert.equal(ghosts.size, 1);
+      outgoing.finish();
+      await Promise.resolve();
+      assert.equal(ghosts.size, 0, 'the old reading is gone while the new one still settles');
+      assert.equal(incoming.live, true);
+      incoming.finish();
+      await Promise.resolve();
+      assert.equal(incoming.live, false, 'nothing is held once it has arrived');
+    }
+  });
+}
+
+test('scrubbing along ten cells leaves one old reading at most, and it goes on from where it was', async () => {
+  const { card, go, ghosts, animations } = sweepFixture({ side: 'top', platform: 'darwin' });
+  let current = card(0);
+  for (const index of [1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7, 6]) {
+    const next = card(index);
+    const { outgoing } = go(current, next);
+    assert.deepEqual(outgoing.frames[0], current.computed.transform === 'none' ? { opacity: '1', transform: 'translate3d(0px, 0, 0)', filter: 'blur(0px)' } : current.computed);
+    assert.equal(ghosts.size, 1);
+    assert.equal(animations.filter(({ live }) => live).length, 2);
+    next.computed = { opacity: '0.4', transform: 'matrix(1, 0, 0, 1, 7, 0)', filter: 'blur(1.8px)' };
+    current = next;
+    await Promise.resolve();
+  }
+  for (const animation of animations.filter(({ live }) => live)) animation.finish();
+  await new Promise(setImmediate);
+  assert.equal(ghosts.size, 0);
+  assert.equal(animations.some(({ live }) => live), false);
+});
+
+test('a reading repainted on its way in keeps its place, and one opened or without motion just shows', () => {
+  const { card, go, ghosts, animations } = sweepFixture({ side: 'bottom', platform: 'darwin' });
+  const first = card(1);
+  const motion = go(card(0), first);
+  const { outgoing } = motion;
+  motion.incoming.currentTime = 80;
+  assert.equal(go(first, card(1), { same: true }), motion);
+  assert.equal(motion.incoming.currentTime, 80);
+  assert.equal(motion.incoming.frames[0].transform, 'translate3d(13px, 0, 0)');
+  assert.equal(motion.outgoing, outgoing);
+  assert.equal(go(card(1), card(4), { opening: true }), null);
+  assert.equal(ghosts.size, 0);
+  assert.equal(animations.some(({ live }) => live), false);
+  const still = sweepFixture({ side: 'bottom', platform: 'darwin' }, { reduced: true });
+  assert.equal(still.go(still.card(0), still.card(1)), null);
+  assert.equal(still.animations.length, 0);
+});
+
+test('on Windows only the new reading moves, without a copy or a blur', async () => {
+  const { card, go, ghosts, animations, clones } = sweepFixture({ side: 'top', platform: 'win32' });
+  let current = card(6);
+  for (const index of [5, 4, 3, 2, 1, 0]) {
+    const next = card(index);
+    go(current, next);
+    assert.equal(animations.filter(({ live }) => live).length, 1);
+    current = next;
+  }
+  assert.deepEqual([clones.length, ghosts.size], [0, 0]);
+  assert.deepEqual(animations.at(-1).frames, [{ opacity: 0, transform: 'translate3d(-13px, 0, 0)' }, { opacity: 1, transform: 'translate3d(0px, 0, 0)' }]);
+  animations.at(-1).finish();
+  await Promise.resolve();
+  assert.equal(animations.some(({ live }) => live), false);
+});
+
+test('beside a left or right rail the readings still change over in place', () => {
+  for (const side of ['left', 'right']) {
+    const { card, go } = sweepFixture({ side, platform: 'darwin' });
+    const { incoming, outgoing } = go(card(0), card(1));
+    assert.deepEqual(incoming.frames, [{ opacity: 0 }, { opacity: 1 }]);
+    assert.deepEqual(outgoing.frames, [{ opacity: '1' }, { opacity: 0 }]);
+    assert.deepEqual(incoming.timing, { duration: 160, easing: 'ease-in-out', fill: 'both' });
+    const windows = sweepFixture({ side, platform: 'win32' });
+    assert.equal(windows.go(windows.card(0), windows.card(1)), null);
+  }
+});
+
 test('whole-card transitions retain repaint progress and clean up interrupted outgoing content', async () => {
   const { createCardSwitch } = require('../../src/electron/renderer/cardSwitch');
   let reduced = false;
@@ -3900,7 +4143,7 @@ for (const platform of ['win32', 'darwin']) for (const kind of ['provider', 'sta
       let mounts = 0;
       const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
       const source = dock.slice(dock.indexOf('const cardSwitch ='), dock.indexOf('const bubbleSizeObserver ='));
-      const pluginSource = dock.slice(dock.indexOf('function pluginCard('), dock.indexOf('const codexAccountControl ='));
+      const pluginSource = dock.slice(dock.indexOf('function pluginCard('), dock.indexOf('function createDockAccountControl('));
       const { renderBubble } = Function('deps', `
         const window = { TokenMonitorDomReconcile: { create: () => ({ reconcile: (_previous, next) => next }) }, TokenMonitorCardLayout: deps.cardLayoutApi, TokenMonitorCardSwitch: {
           createCardSwitch: options => deps.cardSwitchApi.createCardSwitch({ ...options,
@@ -3957,6 +4200,9 @@ for (const platform of ['win32', 'darwin']) for (const kind of ['provider', 'sta
       paint(plugin, { cellId: plugin.id, height: 180 });
       assert.equal(contentLayer.children[0], active, 'normal live-plugin retention still preserves its mount');
       assert.equal(mounts, mounted);
+      renderBubble({ side: 'right', cell: plugin, cellIndex: 1, placed: { cellId: plugin.id, height: 180 } });
+      assert.equal(contentLayer.children[0], active);
+      assert.equal(active.dataset.cellIndex, '1', 'it knows its place once cells before it are gone');
       await Promise.resolve();
       assert.deepEqual(contentLayer.children, [active], 'rapid selection cancels the outgoing copy without removing the live plugin');
       await new Promise(resolve => setTimeout(resolve, 60));
@@ -4099,4 +4345,18 @@ test('detail size defaults to the fitted rail and validates its independent cust
   assert.equal(edgeDockBubbleScale({ edgeDockBubbleSize: 'large' }, 0.9), 1.25);
   assert.equal(edgeDockBubbleScale({ edgeDockBubbleSize: 'custom', edgeDockBubbleCustomScale: 1.234 }), 1.25);
   assert.equal(edgeDockBubbleScale({ edgeDockBubbleSize: 'custom', edgeDockBubbleCustomScale: 9 }), 1.5);
+});
+
+test('a remotely delegated session folds into its parent row, which keeps the device it started on', () => {
+  const at = new Date().toISOString();
+  const session = (client, id, deviceId, extra) => ({ client, sessionId: id, title: id, totalTokens: 10, costUsd: 1, models: { a: 10 },
+    lastUsedAt: at, turnEnded: false, sourceDevice: { deviceId, name: deviceId }, ...extra });
+  const rows = edgeDockPresentation.recentSessionRows({ localDeviceId: 'mac', periods: { today: { sessions: {} }, month: { sessions: {
+    'claude:main': session('claude', 'main', 'mac', { t3ThreadId: 'thread-main' }),
+    'codex:helper': session('codex', 'helper', 'pc', { t3ThreadId: 'thread-helper', t3ParentThreadId: 'thread-main' })
+  } } } }, 5, { localDeviceId: 'mac' });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].totalTokens, 20);
+  assert.equal(rows[0].remoteDevice, undefined);
+  assert.equal(rows[0].groupRows[1].remoteDevice?.deviceId, 'pc');
 });
