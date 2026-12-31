@@ -297,6 +297,7 @@
   const usageKeys = ['sysCpu','sysRam','sysGpu'];
   const transferKeys = ['sysNet','sysDisk'];
   const fleetUsage = [...usageKeys,'sysStorage'];
+  const fleetKeys = [...fleetUsage,...transferKeys];
   /** @param {number} free */
   function storageFree(free) {
     return el('small','sm-dim',translate('system.storageFree',{size:fmt('storage',free)}));
@@ -309,7 +310,7 @@
     const sort=el('div','sm-range sm-fleet-sort');
     sort.setAttribute('role','group');
     sort.setAttribute('aria-label',translate('leaderboard.sort'));
-    for (const key of ['default',...fleetUsage,...transferKeys,'ai']) {
+    for (const key of ['default',...fleetKeys,'ai']) {
       const field=key==='default' || key==='ai' ? key : key==='sysStorage' ? 'storage' : metrics[key][1];
       const active=field===compare;
       const caption=key==='default'?t('defaultOrder'):key==='ai'?'tok/s':label(key);
@@ -438,11 +439,14 @@
   /** @param {SystemReading|undefined} row */
   function strip(row) {
     const line = el('div','sm-strip');
-    for (const k of keys) {
-      const [,field,,,,a] = metrics[k];
+    for (const k of fleetKeys) {
       const item = el('div','sm-item');
-      item.ariaLabel = label(k)+(a?' · '+t(a):'');
-      item.append(icon(k),el('span','',fmt(field,row?.[field],true)));
+      const storage = k==='sysStorage';
+      const detail = storage ? 'used' : metrics[k][5];
+      const field = storage ? 'cpu' : metrics[k][1];
+      const value = storage ? storagePercent(row?.storage) : row?.[field];
+      item.ariaLabel = label(k)+(detail?' · '+t(detail):'');
+      item.append(icon(k),el('span','',fmt(field,value,true)));
       line.append(item);
     }
     return line;
@@ -872,16 +876,15 @@
       const fleetView = enabled && scope==='all' && !selected &&
         (machines.some(m=>m.deviceId!==localId) || snapshot?.remote.length);
       const rank = !fleetView && local && rankingFields.includes(String(field));
-      // Network rates come from the basic counters on every platform.
-      const needIo = enabled || visible.some(n=>{
+      const summaryVisible = visible.some(n=>{
         const mode = n.getAttribute('mode');
-        const key = n.dataset.key;
-        return mode==='home' || (mode==='bubble' && key==='sysFleet')
-          || key==='sysGpu' || key==='sysDisk';
+        return mode==='home' || (mode==='bubble' && n.dataset.key==='sysFleet');
       });
+      // Network rates come from the basic counters on every platform.
+      const needIo = enabled || summaryVisible || visible.some(n=>n.dataset.key==='sysGpu' || n.dataset.key==='sysDisk');
       /** @type {{revision?:number, icons?:number[]}} */
       const processRequest = enabled && rank ? panel.request() : {};
-      const needStorage = (enabled && local) || visible.some(n=>n.getAttribute('mode')==='home' || n.dataset.key==='sysStorage');
+      const needStorage = (enabled && local) || summaryVisible || visible.some(n=>n.dataset.key==='sysStorage');
       const next = await api.systemRead({rank,field,needIo,needStorage,...processRequest,
         fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
       if (started === session && next && acceptGeneration(next.generation)) {

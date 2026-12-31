@@ -1,6 +1,6 @@
 /* Scoped to the native Dashboard tab and the compact desktop surfaces. */
 #systemPane, system-meter {
-  --sm-secondary: var(--readable-muted);
+  --sm-secondary: light-dark(#a13978, #ee91c9);
   --sm-storage: light-dark(#95620c, #ebbf72);
   --sm-line: color-mix(in srgb,currentColor 10%,transparent);
   --sm-fill: color-mix(in srgb,currentColor 4%,transparent);
@@ -75,8 +75,8 @@ system-meter .sm-process img,system-meter .sm-process-fallback { width:15px; hei
 
 .sm-peer { grid-template-columns:minmax(0,1fr); }
 .sm-peer .sm-between small { white-space:nowrap; }
-.sm-strip { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:center; gap:3px; font-size:12px; }
-.sm-item { display:flex; align-items:center; flex-direction:column; justify-content:center; gap:5px; white-space:nowrap; }
+.sm-strip { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; align-items:center; gap:3px; container-type:inline-size; }
+.sm-item { display:flex; align-items:center; flex-direction:column; justify-content:center; gap:5px; white-space:nowrap; font-size:clamp(10px,4.8cqi,12px); }
 system-meter { display:block; min-width:0; }
 system-meter[mode=rail] { display:flex; flex-direction:column; align-items:center; gap:inherit; }
 .edge-dock-mark.sm-rail-mark { background:none; }

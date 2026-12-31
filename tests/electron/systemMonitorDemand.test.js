@@ -248,11 +248,31 @@ test('network meters use basic counters unless another visible meter needs GPU o
   }
 });
 
-test('the Fleet bubble requests full readings while the count-only rail skips local I/O', () => {
+test('the Fleet bubble requests I/O and storage while the count-only rail skips both', () => {
   const fleetDemand = (/** @type {string} */ mode) => requestsFor([{ mode, key: 'sysFleet' }])
-    .map(({ fleet, needIo }) => ({ fleet, needIo }));
-  assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true }]);
-  assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false }]);
+    .map(({ fleet, needIo, needStorage }) => ({ fleet, needIo, needStorage }));
+  assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true, needStorage: true }]);
+  assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false, needStorage: false }]);
+});
+
+test('Fleet strips keep storage between GPU and download even when a peer has no capacity', async () => {
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const row = { at: Date.now(), cpu: 25, ram: 2 ** 30, gpu: 24, rx: 4500, read: 69000 };
+      const local = { ...row, deviceId: 'local', storage: { total: 1000, free: 320 } };
+      const remote = [{ ...row, deviceId: 'peer', storage: { total: 500, free: 500 } }, { ...row, deviceId: 'unknown' }];
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote };
+    }
+  });
+  const bubble = monitor.meter('bubble', 'sysFleet');
+  bubble.connectedCallback();
+  monitor.visibility(false);
+  await settle();
+  const strips = bubble.querySelectorAll('.sm-strip');
+  assert.deepEqual(Array.from(strips[0].children, item => item.textContent), ['25%', '1G', '24%', '68%', '4.5K', '69K']);
+  assert.equal(strips[1].children[3].textContent, '0%');
+  assert.equal(strips[2].children[3].textContent, '—');
 });
 
 test('Settings suppresses demand from the covered Home module until closed', () => {
