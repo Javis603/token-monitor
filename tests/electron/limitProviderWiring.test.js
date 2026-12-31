@@ -497,7 +497,6 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://status.factory.ai/',
     'https://github.com/junhoyeo/tokscale',
     'https://github.com/Javis603/token-monitor/releases',
-    'https://www.npmjs.com/package/@tokscale/cli',
     'https://javis-ai.com/token-monitor',
     'https://www.javis-ai.com/token-monitor/'
   ];
@@ -520,6 +519,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
   assert.deepEqual(cursorUrls, ['https://cursor.com']);
 
   const denied = [
+    'https://www.npmjs.com/package/@tokscale/cli',
     'https://accounts.google.com/',
     'https://accounts.google.com.evil.example/o/oauth2/auth',
     'https://claude.ai/',

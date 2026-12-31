@@ -4,7 +4,6 @@
 const { createHash, createPublicKey, verify } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { engineHash } = require('./identity');
 const { TARGETS, assetName } = require('./targets');
 
 const PUBLIC_KEY_PATH = path.join(__dirname, 'manifest-public.pem');
@@ -50,9 +49,9 @@ function createManifest(dir, expectedHash) {
  * Authenticate the exact downloaded bytes before interpreting any fields.
  * Never derive a filesystem path from the supplied manifest.
  * @param {Buffer} bytes @param {Buffer} signature @param {string} expectedHash
- * @param {import('node:crypto').KeyObject} key
+ * @param {import('node:crypto').KeyObject} [key]
  */
-function verifyManifest(bytes, signature, expectedHash, key) {
+function verifyManifest(bytes, signature, expectedHash, key = createPublicKey(fs.readFileSync(PUBLIC_KEY_PATH))) {
   if (key.type !== 'public' || key.asymmetricKeyType !== 'ed25519' || !verify(null, bytes, key, signature)) {
     throw new Error('Invalid Ed25519 manifest signature');
   }
@@ -74,7 +73,7 @@ function verifyManifest(bytes, signature, expectedHash, key) {
  * @param {string} dir @param {string} expectedHash @param {import('node:crypto').KeyObject} [key]
  * @param {Map<string, Buffer>} [snapshot]
  */
-function verifyRelease(dir, expectedHash, key = createPublicKey(fs.readFileSync(PUBLIC_KEY_PATH)), snapshot) {
+function verifyRelease(dir, expectedHash, key, snapshot) {
   exactSet(fs.readdirSync(dir), [...TARGETS.map(assetName), MANIFEST, SIGNATURE]);
   const bytes = readAsset(dir, MANIFEST);
   const signature = readAsset(dir, SIGNATURE);
@@ -90,5 +89,5 @@ function verifyRelease(dir, expectedHash, key = createPublicKey(fs.readFileSync(
   return manifest;
 }
 
-if (require.main === module) verifyRelease(process.argv[2], engineHash());
-module.exports = { MANIFEST, SIGNATURE, PUBLIC_KEY_PATH, createManifest, verifyManifest, verifyRelease };
+if (require.main === module) verifyRelease(process.argv[2], require('./identity').engineHash());
+module.exports = { sha256, MANIFEST, SIGNATURE, PUBLIC_KEY_PATH, createManifest, verifyManifest, verifyRelease };

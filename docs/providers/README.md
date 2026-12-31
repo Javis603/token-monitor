@@ -55,7 +55,7 @@ The first two are correctness: break either and a watch tick zeroes a client's p
 
 ### Source roots
 
-- Check the pinned Rust `clients.rs` and `scanner.rs`. Use XDG only for `PathRoot::XdgData` or `dirs` lookups. Literal home paths stay home-relative. Binary strings and `tokscale clients` can miss these distinctions.
+- Check `clients.rs` and `scanner.rs` under `engine/crates/tm-core/src/`. Use XDG only for `PathRoot::XdgData` or `dirs` lookups. Literal home paths stay home-relative. Binary strings and CLI help can miss these distinctions.
 - Register Linux home-relative WSL markers, including alternate paths, as `{marker, client}` in `src/shared/clientSourceRegistration.js`. Add `hostCheckId` for an identical host directory. `WSL_DATA_MARKERS` and `MARKER_CLIENTS` derive from this registration.
 - For exact files, alternate host roots and platform or environment variants, use `add(...)` in `clientSourceRoots()` in `src/shared/clientSources.js`. Supply `[checkId, dir]` or `[checkId, watchDir, sourcePath]`. Watch candidates and diagnostics share those roots.
 - Add each check id alphabetically to `CLIENT_SOURCE_CHECK_IDS` in `src/shared/clientHealth.js`. An unknown id drops the entire checks array.
@@ -63,9 +63,9 @@ The first two are correctness: break either and a watch tick zeroes a client's p
 
 ### Token contract
 
-Add a representative session to `TOKEN_CONTRACT_CASES` in `scripts/verify-vendored-tokscale.js`. Verify JSON buckets and normalized totals. Check explicit totals and whether reasoning is included in output or additive. Keep `usage.js` and `history.js` consistent. See `tests/shared/tokscaleTokenContracts.test.js`.
+Add a representative session to `TOKEN_CONTRACT_CASES` in `tests/engine/fixtures.js`. Verify JSON buckets and normalized totals. Check explicit totals and whether reasoning is included in output or additive. Keep `usage.js` and `history.js` consistent. See `tests/shared/tokscaleTokenContracts.test.js`.
 
-For fork-only parsing, add a module and `CLIENTS` entry under `crates/tokscale-core/src/token_monitor/` in the fork, test it there and update the vendor pin. Set `forkOnly: true` to use scan verification instead of help discovery and exclude custom paths. Exclude clients ignoring `--home` from WSL via `WSL_EXCLUDED_CLIENTS`. For supplemental sources, prove existing totals are unchanged and new usage counts once.
+Implement all tracked-client usage parsing in `engine/crates/tm-core/`. For an engine-only client, add its module and `CLIENTS` entry under `src/token_monitor/` in that crate and test it there. Run the [executable contracts](../../scripts/engine/README.md#local-checks) against the resulting build. Set `forkOnly: true` to use scan verification instead of help discovery and exclude custom paths. Exclude clients ignoring `--home` from WSL via `WSL_EXCLUDED_CLIENTS`. For supplemental sources, prove existing totals are unchanged and new usage counts once.
 
 ### Session metadata
 

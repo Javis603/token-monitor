@@ -17,6 +17,7 @@ jobs:
             target: mac
             arch: arm64
             dist_script: dist:mac:widget
+            engine: darwin-arm64
             artifact_name: token-monitor-mac-arm64
             artifact_path: |
               dist/*.dmg
@@ -27,6 +28,7 @@ jobs:
             target: mac
             arch: x64
             dist_script: dist:mac:widget:x64
+            engine: darwin-x64
             artifact_name: token-monitor-mac-x64
             artifact_path: |
               dist/*.dmg
@@ -36,6 +38,7 @@ jobs:
           - os: windows-latest
             target: win
             dist_script: dist:win
+            engine: win32-x64
             artifact_name: token-monitor-win
             artifact_path: |
               dist/Token-Monitor-Setup-*.exe
@@ -44,6 +47,7 @@ jobs:
           - os: ubuntu-latest
             target: linux
             dist_script: dist:linux
+            engine: linux-x64
             artifact_name: token-monitor-linux
             artifact_path: |
               dist/*.AppImage
@@ -68,16 +72,13 @@ jobs:
       - name: Platform evidence
         run: node -p "process.platform + '-' + process.arch"
       - run: npm ci
-      # Bridges DeepSeek Harness (dsh) support merged upstream but not yet in
-      # a tagged tokscale npm release — see scripts/vendor/tokscale.json's
-      # "reason" (and "mode", once that release lands).
-      # Must run before any platform packaging step (dist:*, dist:win:dir):
-      # those bundle whatever bytes are on disk under node_modules/@tokscale
-      # at the time they run.
-      - name: Ensure vendored tokscale (DSH bridge)
-        run: node scripts/ensure-vendored-tokscale.js
-      - name: Verify vendored tokscale (DSH bridge)
-        run: node scripts/verify-vendored-tokscale.js
+      - name: Stage and test the verified release engine
+        shell: bash
+        run: |
+          npm run ensure:engine -- --stage --platform=${{ matrix.engine }}
+          engine="$GITHUB_WORKSPACE/build/engine/${{ matrix.target }}-${{ matrix.arch || 'x64' }}/tm-engine"
+          if [[ "$RUNNER_OS" == Windows ]]; then engine="$engine.exe"; fi
+          TM_ENGINE_BIN="$engine" node --test tests/engine/parity.test.js
       - name: Verify Electron packaging version
         run: |
           node -e "const config = require('./scripts/electron-builder.config.js'); const installed = require('electron/package.json').version; const effective = config.electronVersion || installed; const expected = process.env.TOKEN_MONITOR_LINUX_ELECTRON_VERSION || installed; console.log('Electron packaging version:', effective, '(installed:', installed + ')'); if (effective !== expected) throw new Error('Electron packaging version mismatch: expected ' + expected + ', got ' + effective);"
@@ -154,6 +155,7 @@ jobs:
             exit 1
           fi
           npm run verify:mac:widget-app -- "$app_path"
+          codesign --verify --strict --verbose=2 "$app_path/Contents/Resources/engine/tm-engine"
           codesign --verify --deep --strict --verbose=2 "$app_path"
           spctl -a -vvv --type execute "$app_path"
           xcrun stapler validate "$app_path"

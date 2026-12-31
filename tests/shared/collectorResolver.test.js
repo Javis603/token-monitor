@@ -1,38 +1,9 @@
 ﻿'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
-
-const { kimiWorkSessionsRoots, readTokscaleBundledBuild } = require('../../src/shared/collector');
-
-test('bundled build describes the manifest rather than executable bytes', () => {
-  const manifest = { mode: 'override', commit: 'a'.repeat(40), releaseTag: 'token-monitor-test' };
-  assert.deepEqual(readTokscaleBundledBuild(manifest), { commit: manifest.commit, releaseTag: manifest.releaseTag });
-  assert.deepEqual(readTokscaleBundledBuild({ ...manifest, mode: undefined }), readTokscaleBundledBuild(manifest));
-  assert.deepEqual(readTokscaleBundledBuild({ ...manifest, mode: null }), readTokscaleBundledBuild(manifest));
-  for (const invalid of [null, {}, { ...manifest, mode: 'upstream' }, { ...manifest, mode: 'typo' }, { ...manifest, commit: '' }, { ...manifest, releaseTag: '' }]) {
-    assert.equal(readTokscaleBundledBuild(invalid), null);
-  }
-});
-
-test('status keeps runtime selection separate from declared bundled build', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../../src/shared/collector.js'), 'utf8');
-  const body = source.slice(source.indexOf('function getTokscaleStatus()'), source.indexOf('// Tokscale reads a few XDG'));
-  const current = { source: 'shim', version: null, path: '/tmp/tokscale/bin.js' };
-  const build = { commit: 'a'.repeat(40), releaseTag: 'token-monitor-test' };
-  const status = vm.runInNewContext(`${body}\ngetTokscaleStatus()`, {
-    bundledPackageCandidates: () => ['@tokscale/cli-linux-x64-gnu'],
-    resolvePlatformBinary: () => current,
-    readTokscaleBundledBuild: () => build
-  });
-  assert.equal(status.supported, true);
-  assert.equal(status.current.source, 'shim');
-  assert.equal(status.current.version, null);
-  assert.equal(status.bundledBuild, build);
-});
+const { kimiWorkSessionsRoots } = require('../../src/shared/collector');
 
 test('kimiWorkSessionsRoots mirrors platform paths and relocated Windows shares', () => {
   const home = '/tmp/token-monitor-home';

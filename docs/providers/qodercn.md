@@ -85,6 +85,6 @@ Run:
 node --test tests/shared/collectorAnchorPersistence.test.js tests/shared/anchorSeed.test.js tests/shared/clientHealth.test.js tests/shared/wslUsage.test.js
 ```
 
-The shared parser and CN compatibility tests live in the fork: `cargo test -p tokscale-core qoder`.
+Run the shared parser and CN compatibility tests from `engine/` with `cargo test -p tm-core qoder`.
 
 Real first-party Qoder CN installs are still needed to verify whether a future build begins persisting a trustworthy per-session active context window. Do not enable reconstruction from a model catalog or preference default alone.

@@ -2,19 +2,15 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { loadManifest, resolveManifestEntry, resolveTargetBinPath } = require('../../scripts/vendoredTokscale');
-const { supportedClients } = require('../../scripts/verify-vendored-tokscale-clients');
-const fixtures = require('../../scripts/verify-vendored-tokscale');
+const { verifyClients } = require('./clients');
+const fixtures = require('./fixtures');
 const { KNOWN_CLIENTS } = require('../../src/shared/clientTracking');
 const { tokscaleClientFilter } = require('../../src/shared/collector');
 
-const binary = process.platform === 'win32' ? 'tm-engine.exe' : 'tm-engine';
-const candidate = process.env.TM_ENGINE_BIN ? path.resolve(process.env.TM_ENGINE_BIN) : ['release', 'debug']
-  .map(profile => path.resolve(__dirname, '../../engine/target', profile, binary)).find(file => fs.existsSync(file));
+const candidate = fixtures.parityBinary();
 const group = 'client,workspace,session,model';
 const filters = tokscaleClientFilter(KNOWN_CLIENTS);
 
@@ -55,25 +51,23 @@ function comparable(text) {
   return result;
 }
 
-test('pinned production tokscale vs tm-engine', { skip: !candidate && 'no local engine build' }, async t => {
-  const manifest = loadManifest();
-  assert.equal(manifest.commit, 'cd0294aa969257803b372d51f918d3e2fec86502');
-  const { entry } = resolveManifestEntry(manifest);
-  const reference = resolveTargetBinPath(entry);
-  assert.equal(createHash('sha256').update(fs.readFileSync(reference)).digest('hex'), entry.sha256,
-    'Run npm run ensure:tokscale to restore the pinned reference binary');
+test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine' }, async t => {
+  const reference = process.env.TM_ENGINE_REFERENCE_BIN;
+  const binaries = [candidate];
+  if (reference) binaries.push(path.resolve(reference));
+  const indices = binaries.map((_, index) => index);
   const home = fixtures.writeFixtureHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   writeFamily(home);
   const env = fixtures.hermeticEnv(home);
   const clean = Object.fromEntries(Object.entries(env).filter(([key]) => /^(HOME|USERPROFILE|APPDATA|SystemRoot|XDG_.*|TOKSCALE_(CONFIG_DIR|PRICING_CACHE_ONLY)|.*_PROXY)$/i.test(key)));
-  const configs = ['reference', 'candidate'].map(side => {
-    const dir = path.join(home, side);
+  const configs = indices.map(index => {
+    const dir = path.join(home, 'binary-' + index);
     fs.cpSync(env.TOKSCALE_CONFIG_DIR, dir, { recursive: true });
     return dir;
   });
   function run(index, args, extra = {}) {
-    const file = [reference, candidate][index];
+    const file = binaries[index];
     // Give both programs exactly the same paths (even in warnings), but never
     // let one program populate the other program's cache.
     const active = path.join(home, 'active');
@@ -88,34 +82,39 @@ test('pinned production tokscale vs tm-engine', { skip: !candidate && 'no local 
     return result;
   }
   function compare(args, status = 0, format = 'json', extra) {
-    const [a, b] = [0, 1].map(index => run(index, args, extra));
-    for (const r of [a, b]) assert.equal(r.status, status, args.join(' ') + '\n' + r.stderr + r.stdout.slice(0, 200));
+    const results = indices.map(index => run(index, args, extra));
+    const [a, b] = results;
+    for (const r of results) assert.equal(r.status, status, args.join(' ') + '\n' + r.stderr + r.stdout.slice(0, 200));
     if (format === 'text') {
-      assert.equal(b.stdout, a.stdout);
-      assert.equal(b.stderr, a.stderr);
+      if (b) {
+        assert.equal(b.stdout, a.stdout);
+        assert.equal(b.stderr, a.stderr);
+      }
       return a.stdout;
     }
     const expected = comparable(a.stdout);
-    assert.deepEqual(comparable(b.stdout), expected, args.join(' '));
+    if (b) assert.deepEqual(comparable(b.stdout), expected, args.join(' '));
     return expected;
   }
 
   await t.test('advertised client catalog, fork-only filters, capabilities and version', () => {
-    const catalog = supportedClients(reference);
+    const catalog = verifyClients(candidate);
     assert.equal(catalog.size, 68); // 66 parsers, 9router alias, synthetic meta-client.
-    assert.deepEqual(supportedClients(candidate), catalog);
+    if (reference) assert.deepEqual(verifyClients(path.resolve(reference)), catalog);
     assert.equal(filters.split(',').length, 52);
     for (const client of ['catpaw', 'qodercn']) {
       assert.ok(filters.split(',').includes(client));
       compare(['--offline', '--json', '--client', client, '--home', home]);
     }
-    for (const index of [0, 1]) {
+    for (const index of indices) {
       const help = run(index, ['--help']);
       assert.equal(help.status, 0);
       for (const flag of ['--window', '--group-by', '--offline', '--bucket-timezone', '--no-spinner', '--home']) {
         assert.ok(help.stdout.includes(flag), flag);
       }
-      assert.equal(run(index, ['--version']).stdout.trim(), (index ? 'tm-engine' : 'tokscale') + ' 4.27.1');
+      const version = run(index, ['--version']).stdout.trim();
+      if (index) assert.match(version, /^(?:tokscale|tm-engine) 4\.27\.1$/);
+      else assert.equal(version, 'tm-engine 4.27.1');
       assert.equal(run(index, ['--json', '--client', 'bad-client']).status, 2);
       assert.equal(run(index, ['--json', '--window', 'invalid']).status, 1);
     }
@@ -182,6 +181,7 @@ test('pinned production tokscale vs tm-engine', { skip: !candidate && 'no local 
     assert.equal(compare([...args, '--home', home], 0, 'json', extra).totalInput, 0);
   });
   for (const [name, verify] of [
+    ['Cursor flags, Buddy timing, DSH models, metadata and warm Qoder scans', fixtures.verifyAdditionalContracts],
     ['Codex output rate', fixtures.verifyCodexOutputRateContract],
     ['Kimi native and untimed turns', fixtures.verifyKimiTimingContracts],
     ['report timezone and saved settings', fixtures.verifyReportTimezoneContract],
@@ -189,19 +189,19 @@ test('pinned production tokscale vs tm-engine', { skip: !candidate && 'no local 
     ['Goose ledger and WAL', fixtures.verifyGooseScannerContract],
     ['Vibe journal and archive', fixtures.verifyVibeArchiveContract]
   ]) {
-    await t.test(name + ' passes the shipped contract in both binaries', () => {
-      for (const file of [reference, candidate]) verify(file);
+    await t.test(name + ' passes the shipped contract', () => {
+      for (const file of binaries) verify(file);
     });
   }
   await t.test('Cursor status, stored-only sync, import and logout in an empty account store', () => {
     compare(['cursor', 'status'], 0, 'text');
     compare(['cursor', 'sync', '--json', '--stored-only', '--billing-since', '2026-01-01'], 1);
     if (process.platform === 'darwin') compare(['cursor', 'import-desktop'], 1, 'text');
-    else for (const index of [0, 1]) assert.equal(run(index, ['cursor', 'import-desktop']).status, 2);
+    else for (const index of indices) assert.equal(run(index, ['cursor', 'import-desktop']).status, 2);
     compare(['cursor', 'logout'], 0, 'text');
   });
   await t.test('Antigravity discovery without a running server and budget validation', () => {
-    for (const index of [0, 1]) {
+    for (const index of indices) {
       const result = run(index, ['antigravity', 'sync', '--budget-ms', '25000', '--help']);
       assert.equal(result.status, 0);
       assert.match(result.stdout, /--budget-ms/);

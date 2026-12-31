@@ -40,6 +40,6 @@ ignore host environment and project settings.
 ## Verification
 
 Run `node --test tests/shared/primeAgentJcode.test.js tests/shared/primeAgentWatch.test.js tests/docs/providerGuidance.test.js`
-and `node scripts/verify-vendored-tokscale.js` against the manifest-pinned binary.
+and `npm run ensure:engine && node --test tests/engine/parity.test.js` against the manifest-pinned binary.
 The watch tests exercise native and polling traversal, root transcript updates,
 and new RLM child discovery. Native WSL discovery remains a manual check.

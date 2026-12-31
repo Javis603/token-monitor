@@ -63,7 +63,7 @@ cd token-monitor
 npm ci
 ```
 
-`npm ci` 會安裝上游 tokscale 套件。第一次採集（包括 `preview` 或 `--dry-run`）時，會把其中的執行檔換成本平台固定版本的 tokscale 並驗證 checksum；之後的執行會跳過下載。沒有固定版本的平台會保留 npm 安裝的執行檔。
+`npm ci` 只安裝 JavaScript 相依套件。首次採集（包括 `preview` 或 `--dry-run`）會從 GHCR 下載適用於本平台的 `tm-engine`，驗證簽章和雜湊值後快取至共用資料目錄。可預先執行 `npm run ensure:engine` 以便離線使用。
 
 ## 設定
 
@@ -149,7 +149,7 @@ tm run
 
 ## 更新 Git 原始碼
 
-先停止 agent 或其服務：`npm ci` 會替換 `node_modules`，包括 agent 正在使用的 tokscale 執行檔。
+先停止 agent 或其服務：`npm ci` 會替換 `node_modules`。
 
 ```bash
 cd ~/token-monitor
@@ -157,7 +157,7 @@ git pull
 npm ci
 ```
 
-然後重新啟動。如果固定的 tokscale 版本有變動，下次啟動時會自動取得。
+然後重新啟動。如果固定的 `tm-engine` 版本有變動，下次啟動時會自動取得。
 
 ## 解除安裝
 
