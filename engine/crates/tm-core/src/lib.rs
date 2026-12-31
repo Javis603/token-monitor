@@ -6805,7 +6805,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 message_cache::CacheIdentity::for_client(ClientId::CodeBuddy),
                 path,
                 &source_cache,
-                pricing,
+                None, // Price once after resolving missing extension models.
                 price_window,
                 sessions::codebuddy::parse_codebuddy_file,
             );
@@ -6813,18 +6813,18 @@ fn parse_all_messages_streaming<S: MessageSink>(
             outcome
         })
         .collect();
-    let mut codebuddy_seen: HashSet<String> = HashSet::new();
-    for outcome in codebuddy_outcomes {
-        all_messages.extend(outcome.messages.into_iter().filter(|message| {
-            message
-                .dedup_key
-                .as_ref()
-                .is_none_or(|key| codebuddy_seen.insert(key.clone()))
-        }));
-        if let Some(entry) = outcome.cache_entry {
-            source_cache.insert(entry);
-        }
-    }
+    let mut codebuddy_messages = sessions::codebuddy::merge_logs(
+        home_dir,
+        use_env_roots,
+        codebuddy_outcomes.into_iter().flat_map(|outcome| {
+            if let Some(entry) = outcome.cache_entry {
+                source_cache.insert(entry);
+            }
+            outcome.messages
+        }),
+    );
+    refresh_and_price_sieved(&mut codebuddy_messages, pricing, price_window);
+    all_messages.extend(codebuddy_messages);
 
     let (workbuddy_detailed_paths, workbuddy_fallback_paths) =
         partition_workbuddy_paths(scan_result.get(ClientId::WorkBuddy));
@@ -11286,17 +11286,11 @@ pub fn parse_local_clients(options: LocalParseOptions) -> Result<ParsedMessages,
         .par_iter()
         .flat_map(|path| sessions::codebuddy::parse_codebuddy_file(path))
         .collect();
-    let mut codebuddy_seen: HashSet<String> = HashSet::new();
-    let codebuddy_msgs: Vec<ParsedMessage> = codebuddy_msgs_raw
-        .into_iter()
-        .filter(|message| {
-            message
-                .dedup_key
-                .as_ref()
-                .is_none_or(|key| codebuddy_seen.insert(key.clone()))
-        })
-        .map(|msg| unified_to_parsed(&msg))
-        .collect();
+    let codebuddy_msgs: Vec<ParsedMessage> =
+        sessions::codebuddy::merge_logs(&home_dir, options.use_env_roots, codebuddy_msgs_raw)
+            .iter()
+            .map(unified_to_parsed)
+            .collect();
     let codebuddy_count = summed_parsed_message_count(&codebuddy_msgs);
     counts.set(ClientId::CodeBuddy, codebuddy_count);
     messages.extend(codebuddy_msgs);
@@ -16202,6 +16196,62 @@ mod tests {
             .collect();
         std::fs::write(path, lines).unwrap();
         crate::sessions::workbuddy::parse_workbuddy_file(path)
+    }
+
+    #[test]
+    #[serial]
+    fn codebuddy_extension_prices_linked_models_even_with_a_warm_log_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = redirect_cache_home(home.path());
+        let root = home.path().join("AppData/Local/CodeBuddyExtension");
+        let dir = root.join("Data/install/VSCode/editor/history/workspace/session");
+        std::fs::create_dir_all(dir.join("messages")).unwrap();
+        std::fs::create_dir_all(root.join("Logs/VSCode")).unwrap();
+        std::fs::write(
+            root.join("Logs/VSCode/extension.log"),
+            r#"[2026/7/1 16:56:01.100] [info] [AgentReporter] [trace] Agent execution successful with usage: {"inputTokens":10,"outputTokens":2}"#,
+        ).unwrap();
+        std::fs::write(
+            dir.join("index.json"),
+            r#"{"messages":[{"id":"reply","role":"assistant"}],"requests":[{"id":"request","messages":["reply"],"usage":{"inputTokens":10,"outputTokens":2}}]}"#,
+        ).unwrap();
+        let pricing = pricing::PricingService::new_with_custom(
+            pricing::custom::CustomPricing::load_from_str(
+                r#"{"models":{"deepseek-v4.1-flash":{"input_cost_per_token":0.1,"output_cost_per_token":1}}}"#,
+                Path::new("synthetic.json"),
+            ),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        let scan = || {
+            parse_all_messages_with_pricing_with_env_strategy(
+                home.path().to_str().unwrap(),
+                &["codebuddy".into()],
+                Some(&pricing),
+                false,
+                &scanner::ScannerSettings::default(),
+            )
+        };
+        let write_reply = |model: &str| {
+            let extra = serde_json::json!({"traceId":"trace", "modelId":model});
+            std::fs::write(
+                dir.join("messages/reply.json"),
+                serde_json::json!({"extra":extra.to_string()}).to_string(),
+            )
+            .unwrap();
+        };
+        write_reply("deepseek-v4.1-flash");
+        let cold = scan();
+        assert_eq!(cold.len(), 1);
+        assert_eq!(cold[0].model_id, "deepseek-v4.1-flash");
+        assert_eq!(cold[0].provider_id, "deepseek");
+        assert_eq!(cold[0].tokens.total(), 12);
+        assert_eq!(cold[0].cost, 3.0);
+        assert_eq!(cold, scan());
+        write_reply("kimi-k3.1-pro");
+        let warm = scan();
+        assert_eq!(warm[0].model_id, "kimi-k3.1-pro");
+        assert_eq!(warm[0].provider_id, "moonshotai");
     }
 
     #[test]
