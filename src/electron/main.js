@@ -304,7 +304,7 @@ const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWit
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
 const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
-const { connectLeaderboard, leaderboardUrl } = require('./leaderboard/index.mts');
+const { connectLeaderboard, leaderboardSessionsEnabled, leaderboardUrl } = require('./leaderboard/index.mts');
 const {
   commitMacWidgetSnapshot,
   discardMacWidgetSnapshot,
@@ -7884,7 +7884,7 @@ app.whenReady().then(() => {
   leaderboard = connectLeaderboard({
     url: rankingUrl,
     // Undici cannot inherit Chromium's proxy or PAC routing.
-    socketDirect: process.env.TOKEN_MONITOR_LEADERBOARD_SESSIONS === '1' ? async () => {
+    socketDirect: leaderboardSessionsEnabled(rankingUrl, process.env.TOKEN_MONITOR_LEADERBOARD_SESSIONS) ? async () => {
       if (networkProxySource(settings || {}, process.env) !== 'system') return false;
       await sessionProxy.ensureReady();
       const route = await session.defaultSession.resolveProxy(rankingUrl.replace(/^http/, 'ws') + '/v1/session');

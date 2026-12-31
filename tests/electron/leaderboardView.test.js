@@ -6,12 +6,21 @@ const { EventEmitter } = require('node:events');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
+const { connectLeaderboard, leaderboardSessionsEnabled, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
 const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, readBoardPage, sharingTotals, withNearby } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
+
+test('desktop sessions default on only for the public service and respect explicit overrides', () => {
+  const url = leaderboardUrl();
+  assert.equal(leaderboardSessionsEnabled(url), true);
+  assert.equal(leaderboardSessionsEnabled(url, '0'), false);
+  assert.equal(leaderboardSessionsEnabled(url, '1'), true);
+  assert.equal(leaderboardSessionsEnabled('https://board.example'), false);
+  assert.equal(leaderboardSessionsEnabled('https://board.example', '1'), true);
+});
 
 test('the App uses the public service unless it is given another address or none', () => {
   assert.equal(leaderboardUrl(undefined), 'https://leaderboard.javis-ai.com');
