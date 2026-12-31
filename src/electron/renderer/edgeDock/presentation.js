@@ -573,8 +573,8 @@
       ? accountIdentity?.localLiveCodexProvider?.(options.stats, options.localDeviceId) || null
       : null;
     // The managed account a card row could switch this device to, as the Limits
-    // view's Switch button resolves it: only off the account
-    // already in use here, and only when it maps to an enabled managed login.
+    // view's Switch button resolves it: never the account already in use here,
+    // and only when it maps to an enabled managed login.
     // The id is resolved here because the dock renderer has no settings access;
     // it reports the id back and the main process owns the swap.
     const managedAccounts = id === 'codex' && Array.isArray(options.codexManagedAccounts)
@@ -583,11 +583,6 @@
     // Antigravity CLI accounts carry the quota rows' own keys, and main names
     // the login in use, so neither needs the Codex identity matching.
     const cli = id === 'antigravity' ? options.antigravityCli : null;
-    // The Limits view only hides the Switch button on the account already in
-    // use when the provider is grouped as several accounts; a lone Codex row
-    // still offers it, which is how the local login gets re-activated. Mirror
-    // that gate rather than inventing a stricter one.
-    const grouped = accounts.length > 1;
     const projected = accounts.map((account) => {
       if (cli) {
         const key = account.record.accountKey;
@@ -604,9 +599,7 @@
           (live.accountKey && live.accountKey === account.record.accountKey)
           || (!live.accountKey && live.accountEmail && live.accountEmail === account.record.accountEmail)
         ));
-      const switchable = (grouped ? !active : true)
-        ? managed
-        : null;
+      const switchable = active ? null : managed;
       return {
         ...account,
         summary: {

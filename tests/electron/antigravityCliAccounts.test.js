@@ -765,7 +765,7 @@ test('refresh requested during a switch waits for the new login before starting 
   assert.equal((await second)[0].accountEmail, 'b@example.test');
 });
 
-test('Limits marks only the local CLI identity and switches only saved targets in grouped rows', () => {
+test('Limits marks only the local CLI identity and switches only to saved accounts not in use', () => {
   const cli = { activeAccountKey: 'a', accounts: [
     { id: 'local-b', accountKey: 'b', enabled: true }, { id: 'local-c', accountKey: 'c', enabled: false }
   ] };
@@ -773,12 +773,15 @@ test('Limits marks only the local CLI identity and switches only saved targets i
     matchesActive: provider => provider.accountKey === cli.activeAccountKey,
     switchTarget: provider => cli.accounts.find(account => account.enabled && account.accountKey === provider.accountKey)
   } });
-  const options = key => owner.accountControlOptions({ accountKey: key }, { accountRow: true });
+  const options = (key, grouped = true) => owner.accountControlOptions({ accountKey: key }, owner.rowPolicy({}, '', { grouped }).options);
   assert.equal(options('a').active, true);
   assert.equal(options('b').switchAccount.id, 'local-b');
   assert.equal(options('c').switchAccount, undefined);
   assert.equal(options('remote').switchAccount, undefined);
-  assert.equal(owner.accountControlOptions({ accountKey: 'a' }, {}), null);
+  cli.accounts.push({ id: 'local-a', accountKey: 'a', enabled: true });
+  assert.deepEqual([options('a', false).active, options('a', false).switchAccount], [false, null]);
+  assert.equal(options('b', false).switchAccount.id, 'local-b');
+  assert.equal(owner.accountControlOptions({ accountKey: 'a' }, {}), null, 'a group header has no control');
 });
 
 function cliIpc(service, runtime = {}, getQuotaSource = () => 'cli', getLinkedAccounts = () => []) {

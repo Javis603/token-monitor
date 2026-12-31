@@ -584,7 +584,7 @@ test('Codex system account switching is exposed from limits account rows', () =>
   // in sync mode that row can be a remote device's record for a different account.
   const codexWindowOwner = require('../../src/electron/renderer/providers/codex/windows')({});
   const controlOptions = codexWindowOwner.accountControlOptions.toString();
-  assert.match(controlOptions, /options\.showActiveBadge && codexAccounts\.matchesActive\(provider\)/);
+  assert.match(controlOptions, /active = codexAccounts\.matchesActive\(provider\)/);
   assert.doesNotMatch(renderHead, /!state\.codexActiveAccount && liveCodexAccount/);
   assert.doesNotMatch(renderHead, /const liveCodexAccount =/);
   assert.match(controlOptions, /codexAccounts\.switchTarget\(provider\)/);
