@@ -3210,7 +3210,7 @@ impl SyncRpc<'_> {
         if let Some(mut reader) = self.desktop_sockets.remove(&key) {
             match exchange_desktop_rpc(&mut reader, &request, expires_at, cap, true) {
                 Ok(message) => return self.finish_desktop_rpc(key, reader, message, method),
-                Err(err) if rpc_socket_disconnected(&err) => {}
+                Err(err) if retry_cached_rpc(reader.get_ref(), &err) => {}
                 Err(err) => return Err(err),
             }
         }
@@ -3973,6 +3973,23 @@ fn exchange_desktop_rpc(
     stream.write_all(request.as_bytes())?;
     let mut deadline_reader = DeadlineTcpReader::new(reader, expires_at);
     read_plain_rpc_message(&mut deadline_reader, cap, keep_alive)
+}
+
+fn retry_cached_rpc(_socket: &TcpStream, err: &anyhow::Error) -> bool {
+    // On Darwin a peer reset can detach the TCP socket before the next
+    // read/write timeout is set. setsockopt then returns EINVAL while
+    // SO_ERROR still holds the disconnect. EINVAL alone is not retryable.
+    #[cfg(target_os = "macos")]
+    if err
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::raw_os_error)
+        == Some(libc::EINVAL)
+    {
+        if let Ok(Some(pending)) = _socket.take_error() {
+            return rpc_socket_disconnected(&pending.into());
+        }
+    }
+    rpc_socket_disconnected(err)
 }
 
 fn rpc_socket_disconnected(err: &anyhow::Error) -> bool {
@@ -5976,6 +5993,36 @@ mod tests {
             "{error:#}"
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cached_rpc_retries_a_pending_reset_but_not_an_unrelated_einval() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let invalid = std::io::Error::from_raw_os_error(libc::EINVAL);
+        assert!(!retry_cached_rpc(&socket, &invalid.into()));
+
+        // Close with unread data to send a reset. Wait for the kernel to
+        // detach the peer without reading and consuming the pending SO_ERROR.
+        let timeout = Duration::from_secs(5);
+        peer.set_read_timeout(Some(timeout)).unwrap();
+        socket.write_all(b"x").unwrap();
+        assert_eq!(peer.peek(&mut [0]).unwrap(), 1);
+        drop(peer);
+        let deadline = Instant::now() + timeout;
+        while socket.peer_addr().is_ok() {
+            assert!(Instant::now() < deadline, "peer did not reset the socket");
+            std::thread::yield_now();
+        }
+
+        let mut reader = BufReader::new(socket);
+        let err =
+            exchange_desktop_rpc(&mut reader, "request", Instant::now() + timeout, 1024, true)
+                .err()
+                .expect("closed socket should fail the exchange");
+        assert!(retry_cached_rpc(reader.get_ref(), &err), "{err:#}");
     }
 
     #[test]

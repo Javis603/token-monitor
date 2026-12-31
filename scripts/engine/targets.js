@@ -23,14 +23,15 @@ function linuxLibc() {
 }
 
 /**
- * Termux can report linux even when its ABI is Android.
  * @param {{platform?: string, arch?: string, env?: NodeJS.ProcessEnv, libc?: () => string}} [options]
  */
 function selectTarget({ platform = process.platform, arch = process.arch, env = process.env, libc = linuxLibc } = {}) {
-  const android = platform === 'android' || (platform === 'linux' &&
-    (env.ANDROID_ROOT === '/system' || env.PREFIX?.startsWith('/data/data/com.termux/')));
-  let target = (android ? 'android' : platform) + '-' + arch;
-  if (!android && platform === 'linux') {
+  let target = platform + '-' + arch;
+  if (platform === 'linux') {
+    // Termux may report Linux, but neither Linux ABI runs on Android.
+    if (env.ANDROID_ROOT === '/system' || env.PREFIX?.startsWith('/data/data/com.termux/')) {
+      throw new Error('Unsupported engine platform: Android');
+    }
     const family = libc();
     if (family !== 'musl' && family !== 'gnu') throw new Error('Unsupported libc: ' + family);
     if (family === 'musl') target += '-musl';

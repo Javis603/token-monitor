@@ -24,7 +24,7 @@ That is the point: a comparator that checks token buckets alone cannot see
 stale model attribution, or the pricing derived from it, survive a migration.
 `expected.json` therefore records a per-model breakdown, and
 `dsh_predecessor_caches_are_rejected_and_rebuilt_by_the_production_scan`
-(in `crates/tokscale-core/src/message_cache.rs`) compares on it.
+(in `engine/crates/tm-core/src/message_cache.rs`) compares on it.
 
 `current` is what a served-model parser reports; `predecessors.3` is what the
 requested-model parser shipped as 4.14.0 reports.

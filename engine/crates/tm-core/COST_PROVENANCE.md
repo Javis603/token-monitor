@@ -5,7 +5,7 @@ The original graph structs and functions retain their Rust field layouts and sig
 Opt into provenance with `GraphResultV2`, the related `V2` aggregate types, and the corresponding `_v2` graph and aggregation functions. The CLI uses these APIs, so its JSON includes `costProvenance` beside the existing cost fields. `From` conversions between original and V2 aggregates preserve numeric values and metadata; converting to the original types discards provenance, and converting legacy data to V2 treats its source as unknown.
 
 ```rust
-use tokscale_core::{generate_graph_v2, GraphResult, ReportOptions};
+use tm_core::{generate_graph_v2, GraphResult, ReportOptions};
 
 async fn report() -> Result<(), String> {
     let graph = generate_graph_v2(ReportOptions::default()).await?;

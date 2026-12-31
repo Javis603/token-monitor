@@ -56,7 +56,7 @@ jobs:
           pattern: tm-engine-*
           merge-multiple: true
           path: dist
-      - uses: actions/attest-build-provenance@v3
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/tm-engine-*
 
@@ -73,7 +73,7 @@ jobs:
           pattern: tm-engine-*
           merge-multiple: true
           path: dist
-      - name: Authenticate the nine SHA-256 digests with Ed25519
+      - name: Authenticate the eight SHA-256 digests with Ed25519
         env:
           TM_ENGINE_MANIFEST_SIGNING_KEY: ${{ secrets.TM_ENGINE_MANIFEST_SIGNING_KEY }}
         run: node scripts/engine/sign-release.js dist
@@ -121,7 +121,13 @@ jobs:
         run: |
           test "$(node scripts/engine/identity.js)" = "$HASH"
           node scripts/engine/verify-release.js dist
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          cat > "$RUNNER_TEMP/engine-notes.md" <<EOF
+          Token Monitor collection engine $HASH
+
+          Includes tokscale (© 2025 Junho Yeo, MIT) and code adapted from blob-decoder 0.2.2 (Apache-2.0). See [third-party notices]($repo/blob/$GITHUB_SHA/engine/THIRD_PARTY_NOTICES.md) and [licenses]($repo/tree/$GITHUB_SHA/engine/licenses/).
+          EOF
           gh release create "engine-$HASH" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "engine-$HASH" --notes "Token Monitor collection engine $HASH" \
+            --title "engine-$HASH" --notes-file "$RUNNER_TEMP/engine-notes.md" \
             --prerelease --latest=false dist/*
           node scripts/engine/check-published.js --require-existing

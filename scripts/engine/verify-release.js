@@ -22,8 +22,11 @@ function readAsset(dir, name) {
 
 /** @param {string[]} actual @param {readonly string[]} expected */
 function exactSet(actual, expected) {
-  if (actual.length !== expected.length || !expected.every(name => actual.includes(name))) {
-    throw new Error('Unexpected or missing engine targets or assets: ' + actual.join(', '));
+  const missing = expected.filter(name => !actual.includes(name));
+  if (missing.length) throw new Error('Missing engine targets or assets: ' + missing.join(', '));
+  if (actual.length !== expected.length) {
+    const extra = actual.filter(name => !expected.includes(name));
+    throw new Error('Unexpected engine targets or assets: ' + extra.join(', '));
   }
 }
 

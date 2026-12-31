@@ -94,12 +94,6 @@ jobs:
           python3 -m pip install --no-cache-dir --target "$RUNNER_TEMP/tools" "ziglang==$zig"
           echo "$RUNNER_TEMP/tools/ziglang" >> "$GITHUB_PATH"
           cargo install --locked --version "=$zigbuild" cargo-zigbuild
-      - name: Set up Android NDK and QEMU
-        if: matrix.linker == 'ndk'
-        uses: taiki-e/setup-cross-toolchain-action@v1
-        with:
-          target: aarch64-linux-android
-          runner: qemu-user
       - name: Build locked engine
         run: |
           command=build
@@ -116,9 +110,6 @@ jobs:
           args=(--locked --profile "$profile" -p "$package" --target "$TRIPLE")
           if [[ -n "$features" ]]; then args+=(--features "$features"); fi
           cargo "$command" "${args[@]}"
-          if [[ "$LINKER" == ndk ]]; then
-            cargo run "${args[@]}" -- --no-spinner --version
-          fi
           mkdir -p ../dist
           cp "target/$TRIPLE/$profile/$BINARY" "../dist/$ASSET"
           test -s "../dist/$ASSET"
