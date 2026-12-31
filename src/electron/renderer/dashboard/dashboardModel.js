@@ -119,9 +119,18 @@
     return client === 'antigravity-cli' ? 'antigravity' : String(client || '');
   }
 
+  function customToolsRegistry() {
+    return /** @type {any} */ (globalThis).TokenMonitorCustomTools;
+  }
+
   /** @param {string} id */
   function hasBrandMask(id) {
-    return Boolean(id && vendorPresentation?.ROW_ICON_MASKS && Object.prototype.hasOwnProperty.call(vendorPresentation.ROW_ICON_MASKS, id));
+    return Boolean(
+      id && (
+        (vendorPresentation?.ROW_ICON_MASKS && Object.prototype.hasOwnProperty.call(vendorPresentation.ROW_ICON_MASKS, id))
+        || customToolsRegistry()?.hasIcon?.(id)
+      )
+    );
   }
 
   /** @param {string} id */
@@ -130,6 +139,7 @@
     // Unknown client slugs pass normalization, so `constructor` must not hit Object.prototype.
     return ownValue(vendorPresentation?.VENDOR_LABELS, id)
       || ownValue(clientCatalog?.CLIENT_LABELS, id)
+      || customToolsRegistry()?.labelFor?.(id)
       || id;
   }
 
@@ -1605,7 +1615,7 @@
       clientKey: canonicalClientKey,
       allowSessionModelAttribution: !projectsIncomplete,
       clientColors: clientColorsMap,
-      clientLabels: clientCatalog?.CLIENT_LABELS || {},
+      clientLabels: { ...(clientCatalog?.CLIENT_LABELS || {}), ...(customToolsRegistry()?.allLabels?.() || {}) },
       modelColor,
       fallbackColors: usageCharts?.fallbackModelColors || ['#6ab4f0'],
       nativeProjects: selectedDeviceId === 'all' || (Boolean(localId) && selectedDeviceId === localId)

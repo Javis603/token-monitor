@@ -2039,6 +2039,7 @@ function readSettings() {
       ])].join(',');
       seededClientSplitsPending = true;
     }
+    merged.customTools = require('../shared/customTools').normalizeTools(merged.customTools);
     merged.customScanPaths = normalizeCustomScanPaths(merged.customScanPaths);
     // A missing settings file is the only reliable fresh-install signal: a
     // missing limitProviders field also occurs when an existing installation
@@ -8147,6 +8148,9 @@ app.whenReady().then(() => {
       normalizedPatch.clients = clientsCsvForSetting(patch.clients, '');
       assertClientArchiveCaptureReady(normalizedPatch.clients, sessionUsageArchiveEnabled);
     }
+    if (patch.customTools !== undefined) {
+      normalizedPatch.customTools = require('../shared/customTools').normalizeTools(patch.customTools, true);
+    }
     if (patch.customScanPaths !== undefined) {
       const limitError = customScanPathLimitError(patch.customScanPaths);
       if (limitError) throw new Error(limitError);
@@ -8745,6 +8749,13 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('usage:clientSources', (_event, clientId) => clientSourceIpcHandlers.clientSources(clientId));
   ipcMain.handle('usage:untrackedClientsWithData', () => clientSourceIpcHandlers.untrackedClientsWithData());
+  ipcMain.handle('usage:previewTool', (_event, tool) => require('../shared/customTools').previewTool(tool));
+  ipcMain.handle('usage:pickToolSource', async (_event, source) => {
+    const result = await dialog.showOpenDialog({
+      properties: [source === 'directory' ? 'openDirectory' : 'openFile']
+    });
+    return result.canceled ? '' : result.filePaths[0];
+  });
   ipcMain.handle('usage:pickCustomScanPath', async (_event, clientId) => {
     const client = String(clientId || '').trim().toLowerCase();
     if (!CUSTOM_SCAN_CLIENT_IDS.includes(client)) return { ok: false, error: 'unsupported-client' };

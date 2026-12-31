@@ -4842,6 +4842,7 @@ function getDashboardSubscriptions() {
     getHistory: () => state.history,
     applySettings: (next) => {
       state.settings = { ...(state.settings || {}), ...next };
+      window.TokenMonitorCustomTools?.syncRegistry(state.settings?.customTools, null, null, document, charts.clientColors);
       render();
     },
     rerender: () => render(),
@@ -4877,8 +4878,8 @@ function connectDashboardLeaderboard() {
     els: { panel: document.getElementById('leaderboardBody'), headline: document.getElementById('leaderboardHeadline'), tabs, shell: els.leaderboardPane, scroller: els.stage },
     translate: t, getLocale: () => state.locale, formatTokens: formatCompact, formatFullTokens: formatExactTokens,
     formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, () => state.currency, effectiveCompactTokenUnits, () => state.locale),
-    toolLabel: id => window.TokenMonitorClientCatalog.CLIENT_LABELS[id] || id, toolColor: id => charts.clientColors[id] || charts.clientColors.default,
-    hasToolIcon: id => window.TokenMonitorVendorPresentation.VENDOR_IDS.includes(id), monthLabel,
+    toolLabel: id => window.TokenMonitorClientCatalog.CLIENT_LABELS[id] || window.TokenMonitorCustomTools?.labelFor?.(id) || id, toolColor: id => charts.clientColors[id] || charts.clientColors.default,
+    hasToolIcon: id => window.TokenMonitorVendorPresentation.VENDOR_IDS.includes(id) || Boolean(window.TokenMonitorCustomTools?.hasIcon?.(id)), monthLabel,
     counters: window.TokenMonitorRowNumberMotion.create({
       numbers: window.TokenMonitorTokenNumberAnimation, mode: () => state.settings?.tokenNumberAnimation, reducedMotion: prefersReducedMotion, format: formatExactTokens, clock: window
     }),
@@ -4947,7 +4948,7 @@ function renderRecap() {
     formatCost: formatRecapCost,
     formatCostInFull: formatRecapCostInFull,
     clientLabel: modelApi.clientDisplayLabel,
-    clientIcon: (id) => (window.TokenMonitorVendorPresentation?.ROW_ICON_MASKS?.[id] ? `row-icon-${id}` : ''),
+    clientIcon: (id) => (window.TokenMonitorVendorPresentation?.ROW_ICON_MASKS?.[id] || window.TokenMonitorCustomTools?.hasIcon?.(id) ? `row-icon-${id}` : ''),
     vendorColor: (id) => (Object.hasOwn(charts.clientColors, id) ? charts.clientColors[id] : charts.clientColors.default),
     copyImage: window.tokenMonitor.dashboard?.copyImage,
     saveImage: window.tokenMonitor.dashboard?.saveImage,
@@ -5766,6 +5767,7 @@ async function boot() {
   const settings = { ...initialSettings, ...state.settings };
   state.locale = i18n.resolveLocale(settings.locale || settings.language, navigator.languages);
   state.settings = settings;
+  window.TokenMonitorCustomTools?.syncRegistry(state.settings?.customTools, null, null, document, charts.clientColors);
   if (settings.systemMonitorEnabled === true) await syncSystemTab();
   state.currency = settings.currency || 'USD';
   state.compactTokenUnits = compactTokenApi.normalizeCompactTokenUnits(settings.compactTokenUnits);
@@ -5808,6 +5810,7 @@ window.tokenMonitor.onSettingsPush?.((next) => {
   const prevHubMode = previousSettings?.hubMode;
   const prevHubUrl = previousSettings?.hubUrl;
   state.settings = { ...(state.settings || {}), ...next };
+  window.TokenMonitorCustomTools?.syncRegistry(state.settings?.customTools, null, null, document, charts.clientColors);
   if (previousSettings?.systemMonitorEnabled !== state.settings.systemMonitorEnabled) void syncSystemTab();
   const destinationChanged = ('hubMode' in next && next.hubMode !== prevHubMode)
     || (state.settings.hubMode === 'client' && 'hubUrl' in next && next.hubUrl !== prevHubUrl);

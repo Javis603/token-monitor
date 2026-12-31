@@ -4,9 +4,10 @@
 // catalog (loaded as a script before this file). Destructured to the bare
 // names the call sites below already use.
 const {
-  CLIENT_LABELS: clientLabels,
+  CLIENT_LABELS: builtInLabels,
   KNOWN_CLIENT_LIST: KNOWN_CLIENTS
 } = window.TokenMonitorClientCatalog;
+const clientLabels = Object.assign(Object.create(null), builtInLabels);
 // Limits provider identity comes from its own shared catalog, bound here rather
 // than at its first use below because the icon tables are derived from it.
 const { LIMIT_PROVIDER_CATALOG: LIMIT_PROVIDERS, LIMIT_PROVIDER_IDS } = window.TokenMonitorLimitProviders;
@@ -8678,6 +8679,7 @@ function setRendererSettings(next) {
   const detailUnitsChanged = (state.settings?.compactTokenUnits === 'localized') !== (next.compactTokenUnits === 'localized');
   const monitorChanged = state.settings?.systemMonitorEnabled !== next.systemMonitorEnabled;
   state.settings = next;
+  if (typeof syncCustomTools === 'function') syncCustomTools();
   if (monitorChanged) void syncSystemMonitor();
   const localeChanged = previousLocale !== currentLocale();
   if (next.periodTabOrder?.length) ensureVisiblePeriod(next.periodTabOrder);
@@ -13801,6 +13803,13 @@ const clientPreferenceRowDrag = rowDragControllerApi.createRowDragController({
   requestRender: () => renderToolPreferences()
 });
 
+function syncCustomTools() {
+  window.TokenMonitorCustomTools?.render({
+    settings: state.settings, query: state.toolSearchQuery, save: saveSettings,
+    labels: clientLabels, icons: clientsWithIcon, colors: clientColors, locale: currentLocale()
+  });
+}
+
 function renderToolPreferences() {
   if (!els.clientDisplayList) return;
   // A stats update mid-drag would replace the rows under the pointer and kill
@@ -14040,6 +14049,7 @@ function toolPreferenceRenderSignature(untrackedTags) {
 }
 
 function renderToolPreferencesNow() {
+  if (typeof syncCustomTools === 'function') syncCustomTools();
   const { clients, matched } = toolPreferenceRows();
   const untrackedClients = clients.filter(({ id }) => !clientRowTracked(id));
   const localUsage = clientHealthPresentationApi.clientIdsWithUsage([localDevice()]);
@@ -16035,6 +16045,7 @@ async function init() {
   if (!systemUiThemeSeeded) state.systemDarkUi = state.appInfo?.systemDarkUi === true;
   if (els.aboutVersion) els.aboutVersion.textContent = state.appInfo?.version ? `v${state.appInfo.version}` : '—';
   state.settings = await window.tokenMonitor.getSettings();
+  if (typeof syncCustomTools === 'function') syncCustomTools();
   if (state.settings.systemMonitorEnabled === true) void syncSystemMonitor();
   if (state.settings.periodTabOrder?.length) ensureVisiblePeriod(state.settings.periodTabOrder);
   await refreshAccountSlotPanels();

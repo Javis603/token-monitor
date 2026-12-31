@@ -190,6 +190,8 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   copyText: (text) => ipcRenderer.invoke('clipboard:write', text),
   clientSources: (clientId) => ipcRenderer.invoke('usage:clientSources', clientId),
   untrackedClientsWithData: () => ipcRenderer.invoke('usage:untrackedClientsWithData'),
+  previewTool: tool => ipcRenderer.invoke('usage:previewTool', tool),
+  pickToolSource: source => ipcRenderer.invoke('usage:pickToolSource', source),
   pickCustomScanPath: (clientId) => ipcRenderer.invoke('usage:pickCustomScanPath', clientId),
   revealClientSource: (clientId) => ipcRenderer.invoke('usage:revealClientSource', clientId),
   revealClientSyncLock: (clientId) => ipcRenderer.invoke('usage:revealClientSyncLock', clientId),

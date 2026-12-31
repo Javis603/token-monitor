@@ -32,6 +32,7 @@ const USAGE_STRUCTURAL_KEYS = Object.freeze([
   'clients',
   'codexDotsEnabled',
   'codexCloudEnabled',
+  'customTools',
   'customScanPaths',
   'allTimeSince',
   'collectionIntervalMs',
@@ -51,6 +52,7 @@ const USAGE_CONFIG_FINGERPRINT_KEYS = Object.freeze([
   'codexCloudEnabled',
   'nativeRangesEnabled', 'dailySessionSyncEnabled',
   'weekStartsOn',
+  'customTools',
   'customScanPaths',
   'allTimeSince',
   'intervalMs',
@@ -104,7 +106,11 @@ function normalizeAllTimeSince(value, fallback = DEFAULT_ALL_TIME_SINCE) {
 }
 
 function usageConfigFromSettings(settings = {}, context = {}) {
+  const customTools = require('../shared/customTools').normalizeTools(settings.customTools)
+    .filter(tool => tool.enabled).map(({ icon, name, ...tool }) => ({ ...tool, name: tool.id }));
+  const liveCustom = customTools.length && context.watchTriggersCollection;
   return {
+    ...(customTools.length ? { customTools } : {}),
     clients: clientsCsvForSetting(settings.clients),
     codexDotsEnabled: settings.codexDotsEnabled === true,
     codexCloudEnabled: settings.codexCloudEnabled === true,
@@ -115,7 +121,8 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     deviceId: settings.deviceId || context.defaultDeviceId,
     agentVersion: context.agentVersion,
     agentRuntime: context.agentRuntime || 'electron-widget',
-    intervalMs: context.intervalMs ?? settings.collectionIntervalMs,
+    intervalMs: liveCustom ? (customTools.some(t => !['api', 'clidex'].includes(t.source)) ? 5000 : 30000)
+      : context.intervalMs ?? settings.collectionIntervalMs,
     historyEnabled: settings.historyEnabled !== false,
     dailyHistoryArchiveEnabled: settings.sessionUsageArchiveEnabled !== false,
     dailyHistoryArchiveWriteEnabled: context.dailyHistoryArchiveWriteEnabled,
@@ -127,7 +134,7 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     // default and the TOKEN_MONITOR_WATCH_POLLING override.
     watchUsePolling: context.watchUsePolling,
     watchTriggersCollection: context.watchTriggersCollection !== false,
-    intervalRequiresActivity: Boolean(context.intervalRequiresActivity),
+    intervalRequiresActivity: !customTools.length && Boolean(context.intervalRequiresActivity),
     watchDebounceMs: Number(context.watchDebounceMs || 1500),
     deferAntigravityStartupSync: context.deferAntigravityStartupSync === true,
     wslScanEnabled: settings.wslScanEnabled === true,

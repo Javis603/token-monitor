@@ -148,6 +148,7 @@ test('every usage structural setting maps to an effective fingerprint change', (
     clients: { clients: 'claude,codex' },
     codexDotsEnabled: { codexDotsEnabled: true },
     codexCloudEnabled: { codexCloudEnabled: true },
+    customTools: { customTools: [{ id: 'custom-0123456789abcdef0123456789abcdef', name: 'Clidex', source: 'clidex' }] },
     customScanPaths: { customScanPaths: { claude: [path.resolve('tmp', 'claude-sessions')] } },
     allTimeSince: { allTimeSince: '2025-01-01' },
     collectionIntervalMs: {

@@ -1888,6 +1888,10 @@ async function collectUsageOnce(options) {
     assertCollectionCalendar();
     if (history) summary.history = history;
   }
+  if (options.customTools?.length) {
+    await require('./customTools').includeCustomTools(summary, options);
+    throwIfAborted(options.signal);
+  }
   // After history, so `lastActivityDay` can come from the daily buckets this
   // scan already produced rather than from a second source of truth.
   const clientHealth = deriveClientHealth(normalizedClients, allTime, {
@@ -2312,6 +2316,7 @@ const SESSION_IDENTITY_VERSION = 4;
 const WATCH_MAX_WAIT_MS = 5000;
 
 function startCollector(options) {
+  const customToolCache = new Map();
   const {
     clients, allTimeSince, commandTimeoutMs, deviceId, agentVersion, agentRuntime,
     historyIntervalMs = 15 * 60 * 1000, historyEnabled = true, watchEnabled,
@@ -2946,6 +2951,7 @@ function startCollector(options) {
       const watchEvent = String(reason || '').startsWith('watch:');
       const summary = await collectUsageOnce({
         ...options,
+        customToolCache,
         ampSyncManaged: true,
         antigravityAcpPaths,
         ...(tickCursorSnapshot ? { cursorSnapshot: tickCursorSnapshot } : {}),
