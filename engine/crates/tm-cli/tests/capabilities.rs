@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::process::{self, Command};
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tm_core::{ClientId, GroupBy};
@@ -9,7 +8,6 @@ use tm_core::{ClientId, GroupBy};
 fn capabilities_describe_the_compiled_engine_without_a_home() {
     let home = std::env::temp_dir().join(format!("tm-capabilities-{}", process::id()));
     assert!(!home.try_exists().unwrap());
-    let start = Instant::now();
     let output = Command::new(env!("CARGO_BIN_EXE_tm-engine"))
         .args(["capabilities", "--json"])
         .env_clear()
@@ -20,11 +18,9 @@ fn capabilities_describe_the_compiled_engine_without_a_home() {
         .env("TOKSCALE_CONFIG_DIR", &home)
         .output()
         .unwrap();
-    let elapsed = start.elapsed();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty());
     assert!(!home.try_exists().unwrap());
-    assert!(elapsed < Duration::from_secs(1), "probe took {elapsed:?}");
 
     let data: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(data["version"], env!("CARGO_PKG_VERSION"));

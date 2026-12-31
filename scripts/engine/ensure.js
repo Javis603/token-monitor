@@ -75,13 +75,13 @@ function cargoPath(target) {
 
 // Specify the target even on the host so Cargo config cannot redirect the build.
 // A previous executable at the expected path is not proof this build emitted it.
-/** @param {string} target */
-function cargoBuild(target) {
+/** @param {string} target @param {string} hash */
+function cargoBuild(target, hash) {
   const args = ['build', '--locked', '-p', recipe.package, '--bin', recipe.binary,
     '--target', targets[target].triple, '--message-format=json-render-diagnostics'];
   const result = spawnSync('cargo', args, {
     cwd: workspace, stdio: ['ignore', 'pipe', 2], encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, CARGO_TARGET_DIR: path.join(workspace, 'target') }
+    env: { ...process.env, CARGO_TARGET_DIR: path.join(workspace, 'target'), TM_ENGINE_SOURCE_HASH: hash }
   });
   if (result.status !== 0) throw new Error('Local engine build requires cargo ' + args.join(' ') +
     ' in engine/. ' + (result.error?.message || 'Build failed.'));
@@ -99,7 +99,7 @@ function cargoBuild(target) {
 
 /** @param {string} target @param {string} hash */
 function buildLocal(target, hash) {
-  const file = cargoBuild(target);
+  const file = cargoBuild(target, hash);
   install(file + '.hash', hash + '\n' + sha256(fs.readFileSync(file)), 0o600);
   return { path: file, source: 'local', hash };
 }
@@ -253,7 +253,7 @@ async function stageWidget(options) {
     return ensureEngine({ ...options, stage: true });
   }
   const hash = pinnedHash();
-  const binary = fs.readFileSync(cargoBuild(target));
+  const binary = fs.readFileSync(cargoBuild(target, hash));
   const manifest = Buffer.from(JSON.stringify({ engineHash: hash, source: 'widget-ci', target, sha256: sha256(binary) }));
   return stageFiles(target, hash, manifest, binary, options.stageRoot);
 }
