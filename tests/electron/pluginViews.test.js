@@ -287,12 +287,35 @@ test('per-plugin release drains async mounts, subscriptions, styles and disposal
 test('pending activation is cleaned on disable without ever mounting; cleanup failures propagate for recovery', async () => {
   const document=dom(),node=document.createElement('div');document.body.append(node);let resolve,mounted=0,cleaned=0;
   const host=createHost({document,window:{},bridge:{},importModule:()=>new Promise(r=>{resolve=r;})});
-  const mount=host.mount(node,descriptor);const release=host.release(['fixture']);
+  const mount=host.mount(node,descriptor);
+  assert.equal(host.hasPendingWork(),true);
+  const release=host.release(['fixture']);
   resolve({mount(){mounted++;},dispose(){cleaned++;}});await mount;await release;
+  assert.equal(host.hasPendingWork(),false);
   assert.equal(mounted,0);assert.equal(cleaned,1);await host.dispose();
   const bad=createHost({document,window:{},bridge:{},importModule:async()=>({mount(){return {dispose:async()=>{throw Error('async disposal failure');}};}})});
   await bad.mount(node,descriptor);await assert.rejects(bad.release(['fixture']),/async disposal failure/);await bad.dispose();
 });
+test('direct plugin loads are pending until activation succeeds or fails', async () => {
+  for (const fails of [false, true]) {
+    let resolve, reject;
+    const host = createHost({ document: dom(), window: {}, bridge: {},
+      importModule: () => new Promise((yes, no) => { resolve = yes; reject = no; }) });
+    const loading = host.load(descriptor);
+    assert.equal(host.load(descriptor), loading);
+    assert.equal(host.hasPendingWork(), true);
+    if (fails) {
+      reject(new Error('import failed'));
+      await assert.rejects(loading, /import failed/);
+    } else {
+      resolve({ renderTray() {} });
+      await loading;
+    }
+    assert.equal(host.hasPendingWork(), false);
+    await host.dispose();
+  }
+});
+
 test('unsaved checks are per plugin, before cleanup, including retained hidden drafts', async () => {
   const document=dom(),node=document.createElement('div');document.body.append(node);let lifecycle;
   const host=createHost({document,window:{},bridge:{onLifecycle(fn){lifecycle=fn;}},importModule:async()=>({mount(){return {hasUnsavedChanges:()=>true};}})});

@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const { createDocument } = require('./accountOwnerDom.fixture.cjs');
 const legacyList = require('../../src/electron/renderer/limits/legacyAccountList');
 const accountShellApi = require('../../src/electron/renderer/limits/accountShell');
@@ -10,7 +11,7 @@ const accountIdentityApi = require('../../src/electron/renderer/accountIdentity'
 const { createAccountControl } = require('../../src/electron/renderer/limits/accountControl');
 const renderer = path.resolve(__dirname, '../../src/electron/renderer');
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function harness(provider, overrides = {}, context = {}, localReadings = []) {
+function harness(provider, overrides = {}, context = {}, localReadings = [], statusReaders = {}) {
   const document = createDocument();
   const source = fs.readFileSync(path.join(renderer, `limits/providerOwners/${provider}.js`), 'utf8');
   const nodes = {};
@@ -46,7 +47,7 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
     t: (key, params) => key === 'settings.slots.add' ? `＋ Add ${params.provider} account` : key === 'settings.slots.connectedCount' ? `${params.linked}/${params.total}` : key,
     window: { TokenMonitorLegacyAccountList: legacyList, tokenMonitor: { [provider]: api } },
     isSettingsSurfaceVisible: () => true, localProviderStatuses: () => localReadings,
-    strictLocalProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
+    strictLocalProviderStatuses: () => localReadings, ...statusReaders, limitProviderEnabled: () => true,
     accountShellApi, setCursorStatusText(element, text) { element.textContent = text; }, setCursorCheckboxesEnabled() {}, setSettingsSectionExpanded() {}, accountShellErrors: {},
     accountIdentityApi, getActiveAccount: () => activeAccount,
     accountControl: createAccountControl({
@@ -81,6 +82,134 @@ const headerStatus = {
   opencode: h => h.nodes.opencodeCookieStatus.textContent,
   thirdparty: h => h.nodes.thirdpartyStatus.textContent
 };
+
+for (const [provider, source, sourceDetail, settingsKey] of [
+  ['codex', 'oauth', '', 'codexManagedAccounts'],
+  ['workbuddy', 'local', 'app', 'workbuddyManagedAccounts']
+]) {
+  test(`${provider}: a local app login updates the account list and connection count`, async () => {
+    const readings = [];
+    const records = [];
+    const h = harness(provider, { switchSystemAccount() { assert.fail('automatic accounts cannot replace the system login'); } },
+      { records, localDeviceId: 'local' }, readings);
+    const rows = () => h.document.root.querySelectorAll('.slot-row');
+    const action = (row, name) => [...row.walk()].find(node => node.dataset.slotAction === name);
+    const reading = { provider, source, sourceDetail, sourceDeviceId: 'local',
+      accountKey: 'local-account', accountEmail: 'local@example.invalid', status: 'ok' };
+    await h.render();
+    assert.equal(headerStatus[provider](h), `settings.${provider}.notConfigured`);
+
+    readings.push(reading);
+    h.owner.refreshReadings();
+    assert.equal(headerStatus[provider](h), '1/1');
+    assert.equal(rows()[0].querySelector('.slot-name').textContent, reading.accountEmail);
+    assert.match(rows()[0].querySelector('.slot-status').className, /slot-connected/);
+    assert.ok(action(rows()[0], 'pause').classList.contains('hidden'));
+    assert.ok(action(rows()[0], 'remove').classList.contains('hidden'));
+    if (provider === 'codex') assert.equal(rows()[0].querySelector('.slot-inline-action').hidden, true);
+
+    records.push({ ...reading, sourceDeviceId: 'peer' });
+    h.owner.refreshReadings();
+    assert.equal(headerStatus[provider](h), '1/1', 'the same account on another device belongs to the local row');
+
+    readings[0] = { ...reading, stale: true };
+    h.owner.refreshReadings();
+    assert.equal(headerStatus[provider](h), '0/1', 'a healthy peer does not make the local login healthy');
+
+    readings[0] = { ...reading, accountKeyAliases: ['saved-alias'] };
+    h.settings[settingsKey] = [{ id: 'saved', accountKey: 'another-account', enabled: true }];
+    await h.render();
+    assert.equal(headerStatus[provider](h), '1/2', 'a distinct local login stays visible alongside a saved account');
+
+    h.settings[settingsKey][0].accountKey = 'saved-alias';
+    await h.render();
+    assert.equal(headerStatus[provider](h), '1/1', 'a saved alias and its local reading are one account');
+    assert.deepEqual(rows().map(row => row.dataset.slotId), ['saved']);
+
+    records.length = 0;
+    h.settings[settingsKey][0].enabled = false;
+    if (provider === 'workbuddy') readings.length = 0; // Its collector suppresses the saved identity's desktop lane.
+    await h.render();
+    assert.equal(headerStatus[provider](h), provider === 'codex' ? '1/1' : '0/1');
+    assert.equal(action(rows()[0], 'resume').classList.contains('hidden'), false);
+    if (provider === 'codex') assert.equal(rows()[0].querySelector('.slot-inline-action').hidden, true);
+  });
+}
+
+test('a paused Codex account needs a fresh successful system reading to show connected', async () => {
+  const live = { provider: 'codex', source: 'oauth', sourceDeviceId: 'local', accountKey: 'same-account', status: 'ok' };
+  const readings = [live];
+  const h = harness('codex', {}, { localDeviceId: 'local' }, readings);
+  h.settings.codexManagedAccounts = [{ id: 'saved', accountKey: live.accountKey, enabled: false }];
+  await h.render();
+  assert.equal(headerStatus.codex(h), '1/1');
+
+  for (const [scenario, patch] of [
+    ['stale', { stale: true }], ['rate-limited', { status: 'rateLimited' }],
+    ['unauthorized', { status: 'unauthorized' }], ['unavailable', { status: 'unavailable' }]
+  ]) {
+    readings[0] = { ...live, ...patch };
+    h.owner.refreshReadings();
+    const row = h.document.root.querySelector('.slot-row');
+    assert.equal(row.querySelector('.slot-status').textContent, 'settings.slots.paused', scenario);
+    assert.equal(headerStatus.codex(h), '0/1', scenario);
+  }
+
+  readings[0] = live;
+  h.owner.refreshReadings();
+  assert.equal(headerStatus.codex(h), '1/1');
+});
+
+test('WorkBuddy does not count a failed desktop probe without an account identity', async () => {
+  const readings = [{ provider: 'workbuddy', source: 'local', sourceDetail: 'app', status: 'unauthorized',
+    accountKey: 'sha256:6ff2121c4f5c0196427ef836a66871994d1208557ff71d282c5ada1964378185' }];
+  const h = harness('workbuddy', {}, {}, readings);
+  await h.render();
+  assert.equal(headerStatus.workbuddy(h), 'settings.workbuddy.notConfigured');
+  assert.equal(h.document.root.querySelectorAll('.slot-row').length, 0);
+});
+
+test('Settings applies local Codex and WorkBuddy quota pushes without adopting Hub-only accounts', async () => {
+  const app = fs.readFileSync(path.join(renderer, 'app.js'), 'utf8');
+  const records = [
+    { provider: 'codex', source: 'oauth', accountKey: 'codex-account', status: 'ok' },
+    { provider: 'workbuddy', source: 'local', sourceDetail: 'app', accountKey: 'workbuddy-account', status: 'ok' }
+  ];
+  const localDeviceId = 'here';
+  const rendererContext = vm.createContext({
+    state: { mode: 'sync', settings: { deviceId: localDeviceId, hubMode: 'client' }, stats: { limits: { providers: records } } },
+    accountIdentityApi, settingsLocalLimits: null, limitProbes: [],
+    isSettingsSurfaceVisible: () => true, preserveSettingsPanelScroll: render => render(),
+    limitWindowsView: { syncLimitRefreshButtons() {} },
+    accountSlotPanels: new Map(), automaticAccountPanels: new Map(), legacyAccountOwners: {}
+  });
+  vm.runInContext(app.slice(app.indexOf('function localDeviceLimitsProviders('), app.indexOf('function renderWorkbuddyStatus(')), rendererContext);
+  vm.runInContext(app.slice(app.indexOf('function setLimitProbes('), app.indexOf('let limitProbesPushed')), rendererContext);
+  const { localProviderStatuses, strictLocalProviderStatuses, setLimitProbes } = rendererContext;
+  const fixtures = new Map();
+  for (const { provider } of records) {
+    const h = harness(provider, {}, { records, localDeviceId }, [], { localProviderStatuses, strictLocalProviderStatuses });
+    rendererContext.legacyAccountOwners[provider] = h.owner;
+    await h.render();
+    assert.equal(localProviderStatuses(provider).length, 1, 'the legacy reader sees the aggregate');
+    assert.equal(headerStatus[provider](h), `settings.${provider}.notConfigured`);
+    fixtures.set(provider, h);
+  }
+
+  setLimitProbes([], { deviceId: localDeviceId, revision: 1, limits: { providers: records } });
+  for (const [provider, h] of fixtures) assert.equal(headerStatus[provider](h), '1/1', provider);
+
+  const stale = records.map(row => ({ ...row, stale: true }));
+  setLimitProbes([], { deviceId: localDeviceId, revision: 2, limits: { providers: stale } });
+  for (const [provider, h] of fixtures) assert.equal(headerStatus[provider](h), '0/1', provider);
+
+  setLimitProbes([], null);
+  for (const [provider, h] of fixtures) {
+    assert.equal(headerStatus[provider](h), `settings.${provider}.notConfigured`);
+    assert.equal(h.document.root.querySelectorAll('.slot-row').length, 0);
+  }
+});
+
 for (const [provider, read] of Object.entries(headerStatus)) {
   test(`${provider}: the account header counts connected accounts from other devices`, async () => {
     const records = [
