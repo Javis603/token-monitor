@@ -211,7 +211,8 @@
 
   // Transcript activity is running, ended or idle. A validated live provider
   // observation can override it with explicit running, waiting or idle while
-  // its short lease is current. Unknown and expired observations fall back.
+  // its short lease is current. Unknown and expired observations fall back, and
+  // idle leaves a finished turn alone: an open client is idle after every turn.
   // A live session's transcript says whether the agent
   // is still working on a turn, and reading that is strictly better than a
   // timeout for the clients that report it: the run ends when it ends, not up
@@ -228,7 +229,8 @@
   // for the rest of the window.
   function sessionActivityState(session, now = Date.now()) {
     if (isArchivedSession(session)) return 'idle';
-    if (liveActivityExpiryAt(session, now)) return session.liveActivity.state;
+    const liveState = liveActivityExpiryAt(session, now) ? session.liveActivity.state : null;
+    if (liveState && (liveState !== 'idle' || session.turnEnded !== true)) return liveState;
     // An ACP display row uses its live lease even when it carries archived counters.
     if (session?.client === 'antigravity' && session.native === true) return 'idle';
     const last = timestampMs(session?.lastUsedAt);
