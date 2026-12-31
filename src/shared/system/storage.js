@@ -7,8 +7,7 @@ const os = require('node:os');
 /** @typedef {{total:number, free:number}} Storage */
 /** @type {Storage|null} */
 let latest = null;
-/** @type {Promise<Storage|null>|undefined} */
-let pending;
+let pending = false;
 let nextRead = -Infinity;
 
 async function measure() {
@@ -22,23 +21,22 @@ async function measure() {
   return null;
 }
 
-// Device details, Fleet and the publisher share one on-demand filesystem read.
-function read() {
-  if (pending) return pending;
-  if (performance.now() < nextRead) return Promise.resolve(latest);
-  pending = measure().then(value => {
-    latest = value;
-    nextRead = performance.now()+60000;
-    pending = undefined;
-    return value;
-  });
-  return pending;
-}
-
 // A network-mounted home directory must not hold up live counters or Hub PUTs.
 function current() {
-  if (performance.now() >= nextRead) void read();
+  if (!pending && performance.now() >= nextRead) {
+    pending = true;
+    void measure().then(value => {
+      latest = value;
+      nextRead = performance.now()+30000;
+      pending = false;
+    });
+  }
   return latest;
 }
 
-module.exports = { read, current };
+// The Dock can sleep until expiry when capacity is its only metric.
+function poll() {
+  return {storage:current(), refreshAfterMs:Math.max(0,Math.ceil(nextRead-performance.now()))};
+}
+
+module.exports = { current, poll };

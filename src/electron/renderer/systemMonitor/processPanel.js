@@ -350,9 +350,9 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
       };
     }
     const memory=capacity('sysRam',n=>fmt('ram',n));
-    if (info.storage) {
+    if (reading.storage) {
       const disk=capacity('sysStorage',n=>fmt('storage',n));
-      disk(info.storage.total-info.storage.free,info.storage.total);
+      disk(reading.storage.total-reading.storage.free,reading.storage.total);
     }
     updateMeters=()=>{
       if (!row) return;
@@ -461,9 +461,10 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     /** @param {SystemReading} reading @param {number} range */
     view(reading,range){
       if (minutes!==range || row?.deviceId!==reading.deviceId) dirty=true;
+      const storageChanged=row?.storage?.free!==reading.storage?.free || row?.storage?.total!==reading.storage?.total;
       row=reading;minutes=range;
       if (dirty || root.lang!==document.documentElement.lang) {root.lang=document.documentElement.lang; render();}
-      else if (whole) render(true);
+      else if (whole || (updateMeters && storageChanged)) render(true);
       else updateMeters?.();
       return root;
     }

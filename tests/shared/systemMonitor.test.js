@@ -212,21 +212,23 @@ test('Linux distinguishes missing DRM counters from idle and shared clients', t 
   assert.deepEqual(reader.processes().map(row => row.rates.gpu), [undefined,50,0,0]);
 });
 
-test('storage is read on demand, shared across surfaces and refreshed after a minute',async t=>{
+test('storage shares one 30-second deadline across live and storage-only reads',async t=>{
   let now=0;
   t.mock.method(performance,'now',()=>now);
   const read=t.mock.method(fs.promises,'statfs',async()=>({blocks:100,bavail:32,bsize:1024}));
   assert.equal(storage.current(),null);
-  assert.equal(storage.current(),null);
-  const value=await storage.read();
+  assert.deepEqual(storage.poll(),{storage:null,refreshAfterMs:0});
+  await new Promise(resolve=>setImmediate(resolve));
+  const value=storage.current();
   assert.deepEqual(value,{total:102400,free:32768});
-  now=59999;
-  assert.equal(storage.current(),value);
+  now=29999;
+  assert.deepEqual(storage.poll(),{storage:value,refreshAfterMs:1});
   assert.equal(read.mock.callCount(),1);
-  now=60000;
+  now=30000;
   read.mock.mockImplementation(async()=>{throw Error('unavailable');});
   assert.equal(storage.current(),value);
-  assert.equal(await storage.read(),null);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(storage.poll(),{storage:null,refreshAfterMs:30000});
   assert.equal(read.mock.callCount(),2);
 });
 

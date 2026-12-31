@@ -1,7 +1,6 @@
 import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import storage from '../../shared/system/storage.js';
 import osVersion from '../../shared/osVersion.js';
 import { linuxAdapters, windowsAdapters, type Adapter } from './gpuAdapters.mts';
 
@@ -81,6 +80,6 @@ export function deviceReader(app: Pick<Electron.App, 'getGPUInfo'>, sampler: {
     const [info, {retry, ...osInfo}] = await Promise.all([fixed, release]);
     // A fallback is usable now. Retry only the OS lookup on the next Dashboard read.
     if (retry) release = undefined;
-    return { ...info, ...osInfo, uptime: os.uptime(), storage: await storage.read() };
+    return { ...info, ...osInfo, uptime: os.uptime() };
   };
 }

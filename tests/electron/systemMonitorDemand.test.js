@@ -84,7 +84,7 @@ function renderer(tokenMonitor, pane = null, share = null) {
       tokenMonitor
     },
     matchMedia: () => ({ addEventListener() {} }),
-    queueMicrotask() {},
+    queueMicrotask: pane ? queueMicrotask : () => {},
     setTimeout: pane || share ? setTimeout : () => {},
     clearTimeout
   });
@@ -177,7 +177,7 @@ test('storage alone skips live sampling and shares the Home reading in mixed vie
     /** @param {{storageOnly?:boolean,needStorage?:boolean}} request */
     async systemRead(request) {
       requests.push(request);
-      if (request.storageOnly) return storage;
+      if (request.storageOnly) return { storage, refreshAfterMs: 30000 };
       const local = { deviceId:'local', at:Date.now(), ram:1, total:4, storage:available && request.needStorage ? storage : null };
       return { generation:1, localDeviceId:'local', local, history:[], remote:[] };
     }
@@ -204,6 +204,38 @@ test('storage alone skips live sampling and shares the Home reading in mixed vie
   assert.equal(rail.lastChild.textContent, '—');
   assert.match(bubble.textContent, /system.unavailable/);
   assert.match(home.textContent, /system.storage.*—.*—/);
+});
+
+test('storage-only Dock follows the shared deadline and wakes for live meters', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let polls = 0, live = 0;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead(/** @type {{storageOnly?:boolean}} */ request) {
+      if (!request.storageOnly) { live++; return null; }
+      polls++;
+      return { storage: null, refreshAfterMs: polls === 1 ? 0 : 12000 };
+    }
+  }, new SystemElement('section', null));
+  const rail = (/** @type {string} */ key) => monitor.meter('rail', key, () => new FixtureElement('svg', null));
+  rail('sysStorage').connectedCallback();
+  await settle();
+  assert.equal(polls, 1);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(polls, 2);
+  t.mock.timers.tick(11999);
+  await settle();
+  assert.equal(polls, 2);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(polls, 3);
+  rail('sysCpu').connectedCallback();
+  await settle();
+  assert.equal(live, 1);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(live, 2);
 });
 
 test('the Fleet bubble requests full readings while the count-only rail skips local I/O', () => {
@@ -379,9 +411,12 @@ test('remote details show the selected device’s storage separately from disk I
   const pane = new SystemElement('section', null);
   let at = Date.now() - 5000;
   let hasStorage = true;
+  /** @type {boolean[]} */
+  const demand = [];
   const monitor = renderer({
     onSystemPrefs() {},
-    async systemRead() {
+    async systemRead(/** @type {{needStorage:boolean}} */ request) {
+      demand.push(request.needStorage);
       const local = { deviceId: 'local', at, ram: 1, total: 4, storage: { total: 1000e9, free: 320e9 } };
       const remote = [{ ...local, deviceId: 'peer', storage: hasStorage ? { total: 500e9, free: 80e9 } : null }];
       return { generation: 1, localDeviceId: 'local', local, history: [], remote };
@@ -397,6 +432,9 @@ test('remote details show the selected device’s storage separately from disk I
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(pane.querySelector('.sm-stats .sm-storage'), null);
+  monitor.dashboard(true, 'local', []);
+  await settle();
+  assert.deepEqual(demand, [false, false, true]);
 });
 
 test('Dashboard keeps keyboard focus through sort, range and remote time changes', async t => {

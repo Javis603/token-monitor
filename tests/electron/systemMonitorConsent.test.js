@@ -201,12 +201,13 @@ function dashboardFixture(t) {
 test('storage-only reads use the volume cache without starting a worker', async t => {
   const storage = require('../../src/shared/system/storage');
   const capacity = { total: 1000e9, free: 320e9 };
-  t.mock.method(storage, 'current', () => capacity);
+  const result = { storage: capacity, refreshAfterMs: 12000 };
+  t.mock.method(storage, 'poll', () => result);
   const { read } = dashboardFixture(t);
   const onWorker = () => assert.fail('storage started a sampler');
   process.on('worker', onWorker);
   t.after(() => process.off('worker', onWorker));
-  assert.deepEqual(await read({ storageOnly: true }), capacity);
+  assert.deepEqual(await read({ storageOnly: true }), result);
 });
 
 test('disabling the monitor cancels a device-only read and stops its worker', async t => {
@@ -236,6 +237,7 @@ test('disabling the monitor suppresses a late device reply after discovery', asy
   close();
   const reply = await pending.finally(() => exited);
   assert.ok(first.memory > 0);
+  assert.ok(!('storage' in first));
   assert.equal(reply, null);
 });
 

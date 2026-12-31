@@ -90,7 +90,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       return closed ? null : info;
     }
     if (request?.prefs) return prefs();
-    if (request?.storageOnly === true) return storage.current();
+    if (request?.storageOnly === true) return storage.poll();
     const rank = request?.rank === true;
     if (rank) {
       clearTimeout(rankTimeout);

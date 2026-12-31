@@ -20,7 +20,7 @@
   /** @type {{
    *   systemRead(request:{prefs:true}): Promise<Prefs|null>,
    *   systemRead(request:{deviceInfo:true}): Promise<import('./charts').DeviceInfo|null>,
-   *   systemRead(request:{storageOnly:true}): Promise<SystemReading['storage']>,
+   *   systemRead(request:{storageOnly:true}): Promise<ReturnType<typeof import('../../../shared/system/storage').poll>|null>,
    *   systemRead(request:{rank:boolean,field?:string,needIo:boolean,needStorage:boolean,fleet:boolean,since?:number,revision?:number,icons?:number[]}): Promise<SystemSnapshot|null>,
    *   systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>,
    *   onSystemPrefs(listener:(prefs:Prefs|null) => void): void
@@ -59,6 +59,7 @@
   let active = false, session = 0;
   /** @type {ReturnType<typeof setTimeout>|undefined} */
   let timer;
+  let waitingForStorage = false;
   let surfaceHidden = false, busy = false, enabled = false, paused = false;
   /** @type {Machine[]} */
   let machines = [];
@@ -838,6 +839,7 @@
   async function refresh() {
     clearTimeout(timer);
     timer = undefined;
+    waitingForStorage = false;
     if (!active || busy || document.hidden || surfaceHidden) return;
     const started = session;
     // A meter stays connected while its view is only CSS-hidden (Home behind
@@ -849,11 +851,17 @@
       return;
     }
     busy = true;
+    let delay = 1000;
     try {
       // A storage-only Dock needs neither live counters nor a Hub snapshot.
       if (!enabled && visible.every(n=>n.dataset.key==='sysStorage')) {
-        const storage = await api.systemRead({storageOnly:true});
-        if (started===session) for (const node of visible) paintMeter(node,storage);
+        const result = await api.systemRead({storageOnly:true});
+        if (started!==session || !result) return;
+        for (const node of visible) paintMeter(node,result.storage);
+        // Keep checking hidden or newly attached live meters at their normal cadence.
+        if (!enabled && meters.size===visible.length && visible.every(n=>meters.has(n))) {
+          delay = Math.max(delay,result.refreshAfterMs);
+        }
         return;
       }
       const bubble = visible.find(n=>n.getAttribute('mode')==='bubble');
@@ -872,7 +880,7 @@
       });
       /** @type {{revision?:number, icons?:number[]}} */
       const processRequest = enabled && rank ? panel.request() : {};
-      const needStorage = Boolean(fleetView) || visible.some(n=>n.getAttribute('mode')==='home' || n.dataset.key==='sysStorage');
+      const needStorage = (enabled && local) || visible.some(n=>n.getAttribute('mode')==='home' || n.dataset.key==='sysStorage');
       const next = await api.systemRead({rank,field,needIo,needStorage,...processRequest,
         fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
       if (started === session && next && acceptGeneration(next.generation)) {
@@ -890,7 +898,11 @@
       // A paused view keeps its toolbar, so Resume stays available.
       if (enabled && !paused) pane?.replaceChildren(el('p','sm-dim',t('unavailable')));
     } finally {
-      if (started === session) { busy=false; timer=setTimeout(refresh,1000); }
+      if (started === session) {
+        busy=false;
+        waitingForStorage=delay>1000;
+        timer=setTimeout(refresh,delay);
+      }
     }
   }
   const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
@@ -938,7 +950,7 @@
       paintMeter(this);
       if (this.closest('.edge-dock-card[aria-hidden="true"]')) return;
       meters.add(this);
-      if (!busy && (!timer || this.getAttribute('mode')==='bubble')) queueMicrotask(refresh);
+      if (!busy && (!timer || waitingForStorage || this.getAttribute('mode')==='bubble')) queueMicrotask(refresh);
     }
     disconnectedCallback() {
       meters.delete(this);
