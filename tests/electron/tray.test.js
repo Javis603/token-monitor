@@ -1503,6 +1503,32 @@ test('DeepRelay exhausted usage backstop gates compact selection and Edge Dock',
   assert.equal(otherSpend.exhaustedWindow, null);
 });
 
+test('DeepRelay informational web searches never become the automatic compact headline over tokens', () => {
+  const searches = {
+    kind: 'billing',
+    limitId: 'deeprelay-web-searches',
+    label: 'Web searches',
+    remainingPercent: 0
+  };
+  const tokenWindows = [
+    { kind: 'billing', limitId: 'deeprelay-monthly-input', label: 'Monthly Input', remainingPercent: 90 },
+    { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', remainingPercent: 95 },
+    { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', showMeter: false, remainingPercent: null },
+    { kind: 'weekly', limitId: 'deeprelay-weekly-output', label: 'Weekly Output', showMeter: false, remainingPercent: null }
+  ];
+  const provider = { provider: 'deeprelay', status: 'ok', windows: [...tokenWindows, searches] };
+  const selection = compactLimitSelection(provider);
+  assert.equal(selection.primaryWindow.limitId, 'deeprelay-monthly-input');
+  assert.equal(selection.exhaustedWindow, null);
+
+  const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
+  const cells = buildEdgeDockCells({ limits: { providers: [provider] } }, { items: [{ type: 'limit', provider: 'deeprelay' }] });
+  assert.equal(cells[0].remainingPercent, 90);
+
+  const searchesOnly = compactLimitSelection({ provider: 'deeprelay', status: 'ok', windows: [searches] });
+  assert.equal(searchesOnly.primaryWindow.limitId, 'deeprelay-web-searches');
+});
+
 test('tray session quota text keeps lowest-remaining account selection when showing used percent', () => {
   const limitStats = {
     limits: {
