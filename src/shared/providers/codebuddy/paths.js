@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { kettuPathsFor } = require('../../kettuPaths');
 
 // CodeBuddy Code keeps one transcript per session under a directory named after
 // the working directory it ran in, the same storage shape Claude Code uses:
@@ -25,6 +26,10 @@ const path = require('node:path');
 // from one root and a title or a transcript from another. Mirror the scan.
 function codebuddyProjectsRoot(options = {}) {
   return path.join(String(options.homeDir ?? ''), '.codebuddy', 'projects');
+}
+
+function codebuddyProjectsRoots(options = {}) {
+  return [...new Set([codebuddyProjectsRoot(options), ...kettuPathsFor('codebuddy', options)])];
 }
 
 // The VS Code extension keeps its conversations outside the CLI tree, in the
@@ -59,4 +64,4 @@ function nonBlank(value) {
   return String(value ?? '').trim();
 }
 
-module.exports = { codebuddyExtensionDataRoots, codebuddyProjectsRoot };
+module.exports = { codebuddyExtensionDataRoots, codebuddyProjectsRoot, codebuddyProjectsRoots };

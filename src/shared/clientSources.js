@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { simpleHostSourceRoots } = require('./clientSourceRegistration');
+const { discoverKettuSources, isKettuProfile, kettuPathsFor } = require('./kettuPaths');
 const { additionalAntigravityExtensionDirs, normalizeCustomScanPaths } = require('./customScanPaths');
 const {
   ANTIGRAVITY_ACP_SOURCE_ID,
@@ -601,11 +602,21 @@ function clientSourceRoots(clientsCsv, options = {}) {
   // platform (clients.rs PathRoot::Home), holding per-session
   // `usage-v2.json` snapshots, v2 session logs and the shared `index.json` titles file.
   add('fx', ...simpleHostSourceRoots('fx', home));
+  const kettuPaths = options.kettuPaths ?? discoverKettuSources([...enabled].join(','), options).paths;
+  for (const client of Object.keys(kettuPaths)) {
+    if (!enabled.has(client)) continue;
+    for (const dir of kettuPathsFor(client, { kettuPaths })) {
+      const id = client === 'antigravity' ? 'antigravity-cli-data'
+        : client === 'codex' ? 'codex-sessions' : client + '-' + path.basename(dir);
+      if (!byClient[client].some(root => root.dir === dir)) byClient[client].push({ id, dir, optional: true });
+    }
+  }
   const customScanPaths = normalizeCustomScanPaths(options.customScanPaths, { platform });
   for (const [client, dirs] of Object.entries(customScanPaths)) {
     if (!enabled.has(client)) continue;
     const roots = byClient[client] || (byClient[client] = []);
-    roots.push(...dirs.map((dir) => ({ id: 'custom-scan-path', dir, custom: true })));
+    roots.push(...dirs.filter(dir => !isKettuProfile(client, dir, kettuPaths))
+      .map((dir) => ({ id: 'custom-scan-path', dir, custom: true })));
   }
   return byClient;
 }

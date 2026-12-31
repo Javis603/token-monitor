@@ -19,6 +19,7 @@ const {
 } = require('./clientSources');
 const { dirExists } = require('./clientSourceObservations');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
+const { kettuPathsFor, matchesKettuAgent } = require('./kettuPaths');
 const {
   ANTIGRAVITY_ACP_SOURCE_ID,
   ORCA_ANTIGRAVITY_SESSION_CONTAINERS,
@@ -106,7 +107,9 @@ function antigravityMetadataWatchSources(options = {}) {
     home: options.homeDir || os.homedir(),
     env: options.env || process.env,
     useEnvRoot: options.useEnvRoot !== false,
-    antigravityAcpPaths: options.antigravityAcpPaths
+    antigravityAcpPaths: options.antigravityAcpPaths,
+    kettuPaths: options.kettuPaths,
+    platform: options.platform
   });
   return [...catalogs, cliContextPath(options)].map((candidate) => {
     const file = canonicalWatchFilePath(candidate);
@@ -196,7 +199,8 @@ function watchClientRootsForClients(clientsCsv, options = {}) {
     const watchedAntigravityRoots = new Set((rootsByClient.antigravity || []).map((dir) => path.resolve(dir)));
     const extraExtensionDirs = additionalAntigravityExtensionDirs(options)
       .filter((dir) => dirExists(dir) && !watchedAntigravityRoots.has(path.resolve(path.dirname(dir))));
-    const acpRoots = [...nonOrcaAcpDirs, ...summaryDirs, ...extraExtensionDirs, ...orcaRoots];
+    const acpRoots = [...nonOrcaAcpDirs, ...summaryDirs, ...extraExtensionDirs, ...orcaRoots,
+      ...kettuPathsFor('antigravity', options)];
     const orcaSessionExact = new Set(orcaRoots.flatMap((dir) => ORCA_ANTIGRAVITY_SESSION_CONTAINERS.map((container) => (
       path.resolve(canonicalWatchPath(path.join(canonicalWatchPath(dir), container)))
     ))));
@@ -271,6 +275,7 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
       ...antigravityDataRoots(options.homeDir || os.homedir()), antigravityCliDataDir(options),
       ...extensionDirs,
       ...(options.antigravityAcpPaths ?? discoverAntigravityAcpPaths(options)),
+      ...kettuPathsFor('antigravity', options),
       ...(normalizeCustomScanPaths(options.customScanPaths, options).antigravity || [])
     ].map(canonicalRoot));
     const orcaRoots = options.orcaUserDataDirs ?? orcaUserDataDirs(options);
@@ -564,6 +569,14 @@ function watchPolicyEntries(clientsCsv, options = {}) {
 
   const sourceRoots = (client, ...ids) => (rootsByClient[client] || [])
     .filter((root) => ids.includes(root.id)).map((root) => root.dir);
+  // Discovery sees the settings file, new agent names and the creation of a
+  // missing transcript root. Only separately registered usage trees recurse.
+  for (const { dir, kind } of options.kettuWatch || []) {
+    const policy = directChildOnly(name => kind === 'settings' ? name === 'settings.json'
+      : kind === 'agents' && matchesKettuAgent(name, Object.keys(candidates)));
+    entries.push({ root: dir, prefix: descendantPrefix(dir), policy });
+    boundedCount += 1;
+  }
   // Watch the parent for late creation of COPILOT_OTEL_FILE_EXPORTER_PATH.
   // Check it before other policies can accept an overlapping path, so even
   // discovery with ignoreInitial can record the alias for a later unlink.
@@ -733,6 +746,7 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     );
     const ignoreConversation = recursiveSourceFiles(name => /\.db(?:-wal)?$/.test(name));
     bound('antigravity', additionalAntigravityExtensionDirs(options), ignoreConversation);
+    bound('antigravity', sourceRoots('antigravity', 'antigravity-cli-data'), ignoreConversation);
     // Orca creates a new slot for an isolated chat. Keep the directory chain
     // live while pruning the rest of Orca's state and each slot's side files,
     // even if the user also persisted the Orca data root as a custom path.
@@ -1159,6 +1173,8 @@ function openWatch(chokidar, config = {}, onEvent) {
   const ignored = activityWatchIgnored(watchIgnoreMatcher(config.clients, {
     customScanPaths: config.customScanPaths,
     antigravityAcpPaths: config.antigravityAcpPaths,
+    kettuPaths: config.kettuPaths,
+    kettuWatch: config.kettuWatch,
     orcaUserDataDirs: config.orcaUserDataDirs,
     cursorDesktopRoots: config.cursorDesktopRoots,
     homeDir: config.homeDir,

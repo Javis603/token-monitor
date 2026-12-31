@@ -32,7 +32,10 @@ async function resolveSessionDetailForPlatform(args = {}, deps = {}) {
   // back to a host-configured DSH_HOME. Only the native attempt gets the
   // real env; every WSL attempt gets none, forcing `home` to be authoritative.
   const readDetail = args.client === 'dsh'
-    ? (detailArgs, scoped) => (deps.readDshSessionDetail || readDshSessionDetail)({ ...detailArgs, platform, env: scoped ? {} : deps.env, cwdDir: deps.cwdDir })
+    ? (detailArgs, scoped) => (deps.readDshSessionDetail || readDshSessionDetail)({
+      ...detailArgs, platform, cwdDir: deps.cwdDir,
+      ...(scoped ? { env: {}, useEnvRoots: false } : { env: deps.env })
+    })
     : (detailArgs, scoped) => (deps.readSessionDetail || readSessionDetail)({
       ...detailArgs,
       ...(scoped

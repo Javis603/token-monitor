@@ -38,6 +38,10 @@ model/provider in `data.message.source.{model,provider}`.
 
 ## Discovery rules
 
+Metadata and Session Detail search the primary DSH root before
+[Kettu profiles](../architecture/collection.md#kettu-profiles). A profile change
+invalidates cached header lookups even when the old files remain on disk.
+
 `sessions/<project>/<session>/` can hold **both** encodings of one session at once, and the
 versioned file is the live one — the unversioned file stopped being appended to when the harness
 upgraded. So `sessionFiles.js` matches the version segment generically

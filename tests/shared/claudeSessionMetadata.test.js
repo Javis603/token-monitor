@@ -2055,6 +2055,63 @@ test('Claude session titles resolve from custom scan paths but not for scoped ho
   assert.ok(!run({ scopedHome: true }));
 });
 
+test('Kettu Claude titles and details use the agent transcript roots only on the host', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const { resolveSessionFile } = require('../../src/shared/sessionFiles');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-claude-kettu-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const agent = path.join(home, '.kettu', 'agents', 'claude-code~one');
+  const ids = new Set(['project', 'transcript']);
+  for (const id of ids) {
+    const dir = id === 'project' ? path.join(agent, 'projects', 'workspace') : path.join(agent, 'transcripts');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'custom-title', customTitle: id }) + '\n');
+  }
+  const read = (deps) => resolveSessionMetadata(ids, {
+    home, deps: { env: {}, ...deps }, metadata: new Map(), fileSessionMetadata: () => ({})
+  });
+  assert.deepEqual([...read({}).values()].map(row => row.title).sort(), [...ids]);
+  assert.equal(read({ kettuPaths: {} }).size, 0);
+  assert.equal(read({ scopedHome: true }).size, 0);
+  for (const id of ids) {
+    assert.ok(resolveSessionFile('claude', id, home, { env: {} }));
+    assert.equal(resolveSessionFile('claude', id, home, { env: {}, useEnvRoots: false }), '');
+  }
+});
+
+test('Claude titles and details narrow custom and inherited Kettu profile aliases to scanned trees', (t) => {
+  const { discoverKettuSources } = require('../../src/shared/kettuPaths');
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const { resolveSessionFile } = require('../../src/shared/sessionFiles');
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-claude-alias-')));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const profile = path.join(home, '.kettu', 'agents', 'claude-code~one');
+  const alias = path.join(home, 'alias');
+  const write = (dir, id) => {
+    const file = path.join(profile, dir, id + '.jsonl');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ type: 'custom-title', customTitle: dir }) + '\n');
+    return file;
+  };
+  write('a-stale', 'session');
+  write('a-stale', 'unscanned');
+  const counted = write('transcripts', 'session');
+  fs.symlinkSync(profile, alias, 'junction');
+  const kettuPaths = discoverKettuSources('claude', { homeDir: home, env: {} }).paths;
+  for (const deps of [
+    { env: {}, customScanPaths: { claude: [alias] }, kettuPaths },
+    { env: { TOKSCALE_EXTRA_DIRS: 'claude:' + alias } }
+  ]) {
+    const titles = resolveSessionMetadata(new Set(['session', 'unscanned']), {
+      home, deps, metadata: new Map(), fileSessionMetadata: () => ({})
+    });
+    assert.deepEqual([titles.get('session')?.title, resolveSessionFile('claude', 'session', home, deps)],
+      ['transcripts', counted]);
+    assert.equal(titles.has('unscanned'), false);
+    assert.equal(resolveSessionFile('claude', 'unscanned', home, deps), '');
+  }
+});
+
 test('Claude metadata and detail select the same extra-root transcript in a batch with a miss', (t) => {
   const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
   const { resolveSessionFile } = require('../../src/shared/sessionFiles');

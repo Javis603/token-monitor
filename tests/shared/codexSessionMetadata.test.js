@@ -618,6 +618,32 @@ maybe('custom Codex scan paths contribute titles and transcripts', () => {
   assert.equal(periods.allTime.sessions[`codex:${inheritedId}`].title, 'Inherited home title');
 });
 
+maybe('Kettu Codex titles, identity and details resolve even from an archived-only home', () => {
+  const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
+  const { resolveSessionFile } = require('../../src/shared/sessionFiles');
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-kettu-')));
+  tmpDirs.push(home);
+  const agent = path.join(home, '.kettu', 'agents', 'codex~one');
+  const nativeId = '11111111-1111-4111-8111-111111111111';
+  const id = `rollout-2026-11-01T10-00-00-${nativeId}`;
+  const file = path.join(agent, 'archived_sessions', `${id}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.copyFileSync(makeDb([{ id: nativeId, name: 'Isolated title' }]), path.join(agent, 'state_5.sqlite'));
+  fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id: nativeId } }) + '\n');
+  const read = (deps) => {
+    const session = { client: 'codex', sessionId: id, totalTokens: 1 };
+    applySessionMetadata({ allTime: { sessions: { [`codex:${id}`]: session } } }, home, {
+      env: {}, codexDeps: { sqlite }, readT3Meta: () => new Map(), ...deps
+    });
+    return [session.title, session.nativeSessionId];
+  };
+  assert.deepEqual(read({}), ['Isolated title', nativeId]);
+  assert.deepEqual(read({ kettuPaths: {} }), [undefined, undefined]);
+  assert.deepEqual(read({ scopedHome: true }), [undefined, undefined]);
+  assert.equal(resolveSessionFile('codex', id, home, { env: {} }), file);
+  assert.equal(resolveSessionFile('codex', id, home, { env: {}, useEnvRoots: false }), '');
+});
+
 maybe('primary Codex home fallback transcripts outrank additional homes', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-primary-home-'));
   const taskHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-additional-home-'));

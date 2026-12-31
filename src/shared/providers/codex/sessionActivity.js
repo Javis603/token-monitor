@@ -6,8 +6,9 @@ const path = require('node:path');
 const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
 const { nativeIdForFile } = require('./sessionIdentity');
 const { readT3Activity } = require('../../t3/sessionActivity');
-const { clientSourceRoots } = require('../../clientSources');
-const { codexSessionFile, preferredCodexSessionFile } = require('../../sessionFiles');
+const { normalizeCustomScanPaths } = require('../../customScanPaths');
+const { discoverKettuSources, isKettuProfile, kettuPathsFor } = require('../../kettuPaths');
+const { codexSessionFile, codexSessionHomes, preferredCodexSessionFile } = require('../../sessionFiles');
 const { RUNNING_WINDOW_MS, isArchivedSession, sessionActivityState } = require('../../sessionLive');
 const { readCodexSessionState } = require('./sessionContext');
 const { codexHomeDir, discoverDbPaths, readSessionMeta, readT3SessionMeta } = require('./sessionMetadata');
@@ -30,11 +31,13 @@ function isPathInside(root, file) {
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-
-
 function sessionRoots(options) {
-  const custom = (clientSourceRoots('codex', options).codex || []).filter((root) => root.custom).map((root) => root.dir);
-  return [...new Set([path.join(codexHomeDir(options), 'sessions'), ...custom].map((root) => path.resolve(root)))];
+  const primary = path.join(codexHomeDir(options), 'sessions');
+  if (options.useEnvRoot === false) return [path.resolve(primary)];
+  const custom = normalizeCustomScanPaths(options.customScanPaths, options).codex || [];
+  const kettu = kettuPathsFor('codex', options).filter(dir => path.basename(dir) === 'sessions');
+  const roots = [primary, ...custom.filter(dir => !isKettuProfile('codex', dir, options.kettuPaths)), ...kettu];
+  return [...new Set(roots.map((root) => path.resolve(root)))];
 }
 
 function localDayParts(clock, offset = 0) {
@@ -43,25 +46,28 @@ function localDayParts(clock, offset = 0) {
   return [String(date.getFullYear()), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')];
 }
 
-function discoverFilesUncached(options, activity, summary) {
+function discoverFilesUncached(options, activity, summary, roots, catalogs) {
   const files = new Map();
-  const roots = sessionRoots(options);
   const realRoots = roots.flatMap((root) => {
     try { return [fs.realpathSync(root)]; } catch (_) { return []; }
   });
   const accepted = new Set();
   const now = Number(new Date(options.now ?? Date.now()));
   const accept = (file, catalogActive = false) => {
-    if (files.size >= MAX_SESSIONS || !/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
+    if (!/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
+    const id = path.basename(file).replace(/\.jsonl(?:\.zst)?$/, '');
+    const existing = files.get(id);
+    if (files.size >= MAX_SESSIONS && !existing) return;
     file = preferredCodexSessionFile(file);
     if (!file) return;
-    const id = path.basename(file).replace(/\.jsonl(?:\.zst)?$/, '');
     // Today's usage rows get native metadata through the normal collector.
     // A historical session resumed without new tokens still needs a Today row.
     if (!activity.size && hasKnownSession(summary, 'codex', id, 'today', false)) return;
     try {
       const real = fs.realpathSync(file);
-      if (!realRoots.some((root) => isPathInside(root, real))) return;
+      // Catalog and date-folder discovery can encounter copies in either order.
+      const rootRank = realRoots.findIndex((root) => isPathInside(root, real));
+      if (rootRank < 0 || (existing && existing.rootRank <= rootRank)) return;
       if (accepted.has(real)) return;
       accepted.add(real);
       const stat = fs.statSync(real);
@@ -71,13 +77,13 @@ function discoverFilesUncached(options, activity, summary) {
       const nativeId = nativeIdForFile(real);
       const reading = activity.get(nativeId);
       if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !['running', 'waiting'].includes(reading?.state)) return;
-      files.set(id, { file: real, sourcePath: file,
+      files.set(id, { file: real, sourcePath: file, rootRank,
         sourceSignature: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`,
         nativeId, lastUsedAt: new Date(stat.mtimeMs).toISOString() });
     } catch (_) { /* Removed, unreadable and out-of-scope files are ignored. */ }
   };
   const sqlite = resolveSqlite(options);
-  if (sqlite) for (const file of discoverDbPaths(options)) {
+  if (sqlite) for (const file of catalogs) {
     let db;
     try {
       db = openDb(file, sqlite);
@@ -123,7 +129,7 @@ function discoverFiles(options, activity, summary) {
     paths.add(path.join(root, ...localDayParts(clock, offset)));
   }
   const signatures = new Map([...paths].map((file) => [file, fileSignature(file)]));
-  const files = discoverFilesUncached(options, activity, summary);
+  const files = discoverFilesUncached(options, activity, summary, roots, catalogs);
   // This cache holds at most the bounded discovery set, never historical usage
   // identities. Native DB/WAL, date folders and accepted source paths invalidate
   // it; T3 WAL alone does not. Requests/PID validation remain fresh every read.
@@ -148,23 +154,30 @@ function transcriptReading(state, lastUsedAt, clock) {
 }
 
 async function readSessionActivity(summary, options = {}) {
+  if (options.scopedHome) options = { ...options, useEnvRoot: false };
+  if (!options.kettuPaths) options = { ...options, kettuPaths: discoverKettuSources('codex', options).paths };
   const clock = Number(new Date(options.now ?? Date.now()));
   const activity = await readT3Activity(options);
   const files = discoverFiles(options, activity, summary);
   const readings = new Map();
   const candidates = codexActivityCandidates(summary, activity.keys(), files);
+  let homes;
   for (const id of candidates) {
-    const session = { sessionId: id };
     // Indexed filename hints and bounded catalog candidates narrow the lookup;
     // only a verified session_meta header establishes the native identity.
-    const file = files.get(session.sessionId)?.file || codexSessionFile(options.homeDir, session.sessionId, {
-      codexHome: codexHomeDir(options)
-    });
-    const nativeId = files.get(session.sessionId)?.nativeId || (file && nativeIdForFile(file));
+    const candidate = files.get(id);
+    let file = candidate?.file;
+    if (!file) {
+      homes ??= codexSessionHomes(options);
+      for (const codexHome of homes) {
+        file = codexSessionFile(options.homeDir, id, { codexHome });
+        if (file) break;
+      }
+    }
+    const nativeId = candidate?.nativeId || (file && nativeIdForFile(file));
     let reading = activity.get(nativeId);
     if (reading?.state === 'idle') {
-      const lastUsedAt = files.get(session.sessionId)?.lastUsedAt;
-      let modifiedAt = Date.parse(lastUsedAt);
+      let modifiedAt = Date.parse(candidate?.lastUsedAt);
       if (!Number.isFinite(modifiedAt)) {
         try { modifiedAt = fs.statSync(file).mtimeMs; } catch (_) { /* No newer native evidence. */ }
       }
@@ -172,7 +185,7 @@ async function readSessionActivity(summary, options = {}) {
         reading = transcriptReading(readCodexSessionState(file, options.codexDeps), new Date(modifiedAt).toISOString(), clock);
       }
     }
-    if (reading) readings.set(session.sessionId, reading);
+    if (reading) readings.set(id, reading);
   }
   const ids = new Set([...files]
     .filter(([id, file]) => file.nativeId && !hasKnownSession(summary, 'codex', id, 'today', false))

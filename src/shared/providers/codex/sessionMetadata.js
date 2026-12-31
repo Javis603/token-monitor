@@ -178,10 +178,13 @@ function readT3SessionMeta(sessionIds, deps = {}) {
 }
 
 function filesForSessionIds(sessionIds, { home, deps }) {
-  const homeOptions = { homeDir: home, env: deps.env, useEnvRoot: !deps.scopedHome, customScanPaths: deps.customScanPaths };
-  const codexHomes = codexSessionHomes(homeOptions);
   const files = new Map();
   const missing = new Set(sessionIds);
+  if (!missing.size) return files;
+  const codexHomes = codexSessionHomes({
+    homeDir: home, env: deps.env, useEnvRoot: !deps.scopedHome,
+    platform: deps.platform, kettuPaths: deps.kettuPaths, customScanPaths: deps.customScanPaths
+  });
   for (const codexHome of codexHomes) {
     if (missing.size === 0) break;
     for (const id of [...missing]) {
@@ -221,6 +224,8 @@ function resolveSessionMetadata(sessionIds, context) {
       titleSourceById: generatedTitleById,
       homeDir: home,
       env: deps.env,
+      platform: deps.platform,
+      kettuPaths: deps.kettuPaths,
       customScanPaths: deps.customScanPaths
     }));
   for (const [sessionId, meta] of readMetadata(sessionIds)) {

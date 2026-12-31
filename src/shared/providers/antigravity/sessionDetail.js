@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
+const { discoverKettuSources, isKettuProfile, kettuPathsFor } = require('../../kettuPaths');
 const { openDb, resolveSqlite } = require('../../sqliteReadOnly');
 const { discoverAntigravityAcpPaths } = require('./acpPaths');
 const { antigravityDataRoots } = require('./selfSync');
@@ -28,14 +29,15 @@ const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /**
  * @param {string} home
  * @param {NodeJS.ProcessEnv} env
- * @param {string[]} [acpPaths]
+ * @param {Parameters<typeof kettuPathsFor>[1] & { antigravityAcpPaths?: string[] }} [options]
  */
-function conversationRoots(home, env, acpPaths) {
+function conversationRoots(home, env, options = {}) {
   return [
     antigravityCliDataDir({ homeDir: home, env }),
     ...antigravityDataRoots(home).map(root => path.join(root, 'conversations')),
     ...additionalAntigravityExtensionDirs({ homeDir: home, env }),
-    ...(acpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env }))
+    ...(options.antigravityAcpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env })),
+    ...kettuPathsFor('antigravity', { ...options, homeDir: home, env })
   ];
 }
 
@@ -43,13 +45,10 @@ function conversationRoots(home, env, acpPaths) {
  * Every copy of a conversation in the fixed source roots, in priority order.
  * Orca can copy a CLI conversation, and either copy can take new turns.
  * @param {string} sessionId
- * @param {string} home
- * @param {NodeJS.ProcessEnv} env
- * @param {string[]} [acpPaths] ACP conversation directories already discovered by the caller.
- * @param {string[]} [roots]
+ * @param {string[]} roots
  * @returns {string[]}
  */
-function resolveConversationDbs(sessionId, home, env, acpPaths, roots = conversationRoots(home, env, acpPaths)) {
+function resolveConversationDbs(sessionId, roots) {
   // Native conversation IDs are single UUID path segments.
   if (!SESSION_ID.test(sessionId)) return [];
   const filename = sessionId + '.db';
@@ -69,14 +68,12 @@ function resolveConversationDbs(sessionId, home, env, acpPaths, roots = conversa
 
 /**
  * @param {string} sessionId
- * @param {string} home
- * @param {NodeJS.ProcessEnv} env
+ * @param {string[]} roots
  * @param {string[]} customRoots
  */
-function resolveConversationDb(sessionId, home, env, customRoots) {
-  if (!SESSION_ID.test(sessionId)) return '';
+function resolveConversationDb(sessionId, roots, customRoots) {
   const filename = sessionId + '.db';
-  const [first] = resolveConversationDbs(sessionId, home, env);
+  const [first] = resolveConversationDbs(sessionId, roots);
   if (first) return first;
 
   // Tokscale searches additional user-configured source directories recursively.
@@ -104,7 +101,9 @@ function resolveConversationDb(sessionId, home, env, customRoots) {
                 }
               }
             }
-            if (entry.isDirectory() && depth < 32) pending.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+            if (entry.isDirectory() && entry.name !== '.kettu-usage-probe' && depth < 32) {
+              pending.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+            }
           }
         } finally {
           entries.closeSync();
@@ -351,9 +350,13 @@ function readEvents(db, file) {
  * @returns {{ found: boolean, events: SessionEvent[], error?: 'read-failed' | 'line-too-large' }}
  */
 function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = process.env, useEnvRoots, customScanPaths }) {
+  if (!SESSION_ID.test(sessionId)) return { found: false, events: [] };
   const configured = /** @type {Record<string, string[]>} */ (normalizeCustomScanPaths(customScanPaths));
-  const customRoots = useEnvRoots === false ? [] : configured.antigravity ?? [];
-  const file = resolveConversationDb(sessionId, home, useEnvRoots === false ? {} : env, customRoots);
+  const kettuPaths = discoverKettuSources('antigravity', { homeDir: home, env, useEnvRoots }).paths;
+  const customRoots = useEnvRoots === false ? [] : (configured.antigravity ?? [])
+    .filter(dir => !isKettuProfile('antigravity', dir, kettuPaths));
+  const roots = conversationRoots(home, useEnvRoots === false ? {} : env, { useEnvRoots, kettuPaths });
+  const file = resolveConversationDb(sessionId, roots, customRoots);
   if (!file) return { found: false, events: [] };
   const sqlite = resolveSqlite({});
   if (!sqlite) return { found: false, events: [], error: 'read-failed' };
