@@ -18526,8 +18526,9 @@ function renderCustomTrayLayout(stats, layout, height = 44, colors = {}, options
   const followProvider = options.followProvider || '';
   const resolved = trayLayoutApi.resolveTrayLayout(layout, stats, {
     followProvider,
-    followAccountKey: followProvider === 'antigravity' ? cli?.activeAccountKey
-      : followProvider === 'codex' ? selectedCodexKey || detectedCodexKey : '',
+    followLocalProviders: followProvider ? localDeviceLimitsProviders() : null,
+    followAccountKey: followProvider === 'antigravity' ? cli?.activeAccountKey || ''
+      : followProvider === 'codex' ? selectedCodexKey : '',
     currency: currentCurrency(),
     ...compactTokenDisplayOptions(),
     nowMs: Date.now(),
@@ -18618,7 +18619,9 @@ function customTrayFrame(mode, items, colors, showProviderBadge) {
     if (provider) images.push(trayProviderImages[provider]);
     if (item.type === 'icon') return ['icon', provider];
     if (item.type === 'spacer') return ['spacer', item.variant, item.size];
-    if (item.type === 'bars') return ['bars', provider, item.rows.slice(0, 2).map(row => row.percent)];
+    if (item.type === 'bars') return ['bars', provider, item.rows.slice(0, 2).map(row => (
+      row.followed && !row.available ? 'dash' : row.percent
+    ))];
     if (item.type === 'stack') {
       return ['stack', provider, item.fontStyle, item.alignment,
         item.rows.slice(0, 2).map(row => [row.text, row.available])];

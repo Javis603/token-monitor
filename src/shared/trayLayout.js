@@ -1062,15 +1062,29 @@
   // a window from a different account or silently revert to the saved tool.
   function followedBars(item, stats, options) {
     const provider = options.followProvider;
-    const key = options.followAccountKey || options.activeAccountKeys?.[provider];
-    const candidates = (stats?.limits?.providers || []).filter(row => row?.provider === provider &&
-      (!row.sourceDeviceId || !options.deviceId || row.sourceDeviceId === options.deviceId));
-    const matches = key ? candidates.filter(row => row.accountKey === key)
-      : candidates.filter(row => activeAccountCandidate(row, options));
-    const scoped = { limits: { providers: matches.length === 1 ? matches : [] } };
+    // A merged reading can come from another device using the same login.
+    // Establish identity locally, then match the aggregate by account key.
+    const local = (options.followLocalProviders || []).filter(row => providerId(row) === provider
+      && !row.removed && activeAccountCandidate(row));
+    const activeKey = options.followAccountKey ?? options.activeAccountKeys?.[provider];
+    const key = clean(activeKey || (local.length === 1 && usableProvider(local[0]) ? local[0].accountKey : ''));
+    const matches = key ? providersFromStats(stats).filter(row => providerId(row) === provider
+      && clean(row.accountKey) === key) : [];
+    const reading = matches.length === 1 ? matches[0] : null;
+    // Keep reset-only windows out of numeric coercion, including when just
+    // one side of the percentage pair is null and the other is meaningful.
+    const normalizedReading = reading && {
+      ...reading,
+      windows: (reading.windows || []).map(window => ({
+        ...window,
+        remainingPercent: window?.remainingPercent ?? undefined,
+        usedPercent: window?.usedPercent ?? undefined
+      }))
+    };
+    const scoped = { limits: { providers: normalizedReading ? [normalizedReading] : [] } };
     const rows = ['session', 'weekly'].map((window, index) => {
       const source = { provider, window, accountMode: 'active', valueMode: item.rows[index]?.valueMode || 'remaining' };
-      const selection = selectSource(scoped, source, key ? { ...options, activeAccountKeys: { [provider]: key } } : options);
+      const selection = selectSource(scoped, source, { ...options, activeAccountKeys: { [provider]: key } });
       return { followed: true, provider, source, selection, available: Boolean(selection), percent: selection?.percent ?? null };
     });
     return { ...item, rows, available: rows.some(row => row.available) };
