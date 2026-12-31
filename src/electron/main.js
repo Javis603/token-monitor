@@ -7041,7 +7041,6 @@ function isAllowedExternalUrl(value) {
   if (isAllowedVerificationUrl(value, enterpriseHost)) return true;
   if (isAllowedCodexLoginUrl(value) || isAllowedAntigravityLoginUrl(value)) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/junhoyeo/tokscale')) return true;
-  if (parsed.hostname === 'www.npmjs.com' && parsed.pathname.startsWith('/package/@tokscale/')) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/Javis603/token-monitor')) return true;
   if (parsed.hostname === 'codex-resets.com' && (parsed.pathname === '' || parsed.pathname === '/')) return true;
   if (

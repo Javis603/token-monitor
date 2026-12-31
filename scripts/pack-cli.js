@@ -5,7 +5,8 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const app = require('../package.json');
-const pin = require('./vendor/tokscale.json');
+const { engineHash } = require('./engine/identity');
+const { TARGETS } = require('./engine/targets');
 
 // Stage an independent CLI manifest. Never inherit desktop lifecycle scripts,
 // Electron dependencies, a checkout .env or scanner binaries from this host.
@@ -16,7 +17,6 @@ function stageCli(dir) {
     if (!version) throw new Error('Missing CLI dependency: ' + name);
     return [name, version];
   }));
-  dependencies.tokscale = pin.baseVersion;
   const manifest = {
     name: 'token-monitor-cli',
     version: app.version,
@@ -25,9 +25,14 @@ function stageCli(dir) {
     bin: { tm: 'src/agent/cli.js', 'token-monitor-cli': 'src/agent/cli.js' },
     dependencies
   };
-  for (const file of ['LICENSE', 'scripts/vendor/tokscale.json', 'scripts/ensure-vendored-tokscale.js', 'scripts/vendoredTokscale.js']) {
-    fs.cpSync(path.join(root, file), path.join(dir, file));
+  for (const file of [
+    'LICENSE', 'engine/build-recipe.json', 'engine/THIRD_PARTY_NOTICES.md', 'engine/licenses',
+    ...['ensure.js', 'oci.js', 'targets.js', 'verify-release.js', 'manifest-public.pem'].map(name => 'scripts/engine/' + name)
+  ]) {
+    fs.cpSync(path.join(root, file), path.join(dir, file), { recursive: true });
   }
+  fs.writeFileSync(path.join(dir, 'scripts/engine/pin.json'),
+    JSON.stringify({ engineHash: engineHash(), targets: TARGETS }, null, 2) + '\n');
   for (const folder of ['src/agent', 'src/hub', 'src/shared']) {
     fs.cpSync(path.join(root, folder), path.join(dir, folder), {
       recursive: true,

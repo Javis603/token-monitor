@@ -191,9 +191,7 @@ normalizes for the first and subtracts cache reads unconditionally, so a row wit
 was written against that is 401 of 15,668 Cline messages, about 3.6% of the volume, concentrated in the
 free and ClinePass families.
 
-This is tokscale's arithmetic, not this repository's: it lives in `sessions/cline.rs` of the pinned
-release (`scripts/vendor/tokscale.json`), reproduces on both the published 4.17.0 binary and this fork's
-build, and nothing here adjusts token totals. A fix belongs upstream.
+The calculation lives in `engine/crates/tm-core/src/sessions/cline.rs`. Keep the correction in the parser so all consumers receive the same token totals.
 
 Run focused tests while iterating, then finish with `npm run sync:worker` when shared Worker files
 changed, `npm run update:hub-build`, `npm run verify`, and `git diff --check`.

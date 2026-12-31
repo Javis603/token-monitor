@@ -6,12 +6,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { CLIENT_CATALOG } = require('../../src/shared/clientCatalog');
-const { TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, applicableTokenContracts, assertTokenContract, hermeticEnv } = require('../../scripts/verify-vendored-tokscale');
+const { TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, applicableTokenContracts, assertTokenContract, hermeticEnv } = require('../engine/fixtures');
 
 // Existing Tokscale-parsed clients before this gate was introduced. Keep this
 // baseline fixed when adding a client: each new id needs a runnable contract
-// case in verify-vendored-tokscale.js. Fork-only clients are included: the
-// gate runs against the pinned fork build that parses them.
+// case in tests/engine/fixtures.js. Fork-only clients are included: the
+// gate runs against the engine build that parses them.
 const LEGACY_CLIENT_IDS = new Set(
   'claude,codex,opencode,hermes,openclaw,cursor,antigravity,cline,amp,droid,kimi,qwen,grok,copilot,pi,omp,zed,kilo,commandcode,mimo,zcode,kiro,codebuddy,workbuddy,reasonix,dsh,cherrystudio,lmstudio,unsloth,devin'.split(',')
 );

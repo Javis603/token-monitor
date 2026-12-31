@@ -39,3 +39,31 @@ test('unsupported platforms, architectures, ABIs and names fail closed', () => {
   assert.throws(() => selectTarget({ platform: 'darwin', arch: 'ia32' }), /Unsupported/);
   assert.throws(() => assetName('../linux-x64'), /Unsupported/);
 });
+
+for (const runtime of [
+  { name: 'Linux musl', platform: 'linux', arch: 'x64', header: {}, ldd: 'musl libc', key: 'linux-x64-musl' },
+  { name: 'Linux glibc', platform: 'linux', arch: 'x64', header: { glibcVersionRuntime: '2.39' }, key: 'linux-x64' },
+  { name: 'static glibc Node on glibc', platform: 'linux', arch: 'x64', header: { glibcVersionCompiler: '2.39' }, ldd: '# This file is part of the GNU C Library.', key: 'linux-x64' },
+  { name: 'static glibc Node on musl', platform: 'linux', arch: 'x64', header: { glibcVersionCompiler: '2.39' }, ldd: 'musl libc', key: 'linux-x64-musl' },
+  { name: 'macOS', platform: 'darwin', arch: 'arm64', header: {}, key: 'darwin-arm64' }
+]) {
+  test(`select the native engine on ${runtime.name}`, (t) => {
+    const descriptors = ['platform', 'arch'].map(key => [key, Object.getOwnPropertyDescriptor(process, key)]);
+    t.after(() => {
+      for (const [key, descriptor] of descriptors) Object.defineProperty(process, key, descriptor);
+    });
+    Object.defineProperty(process, 'platform', { value: runtime.platform });
+    Object.defineProperty(process, 'arch', { value: runtime.arch });
+    t.mock.method(process.report, 'getReport', () => ({ header: runtime.header }));
+    const readFile = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (file, ...args) => {
+      if (file === '/usr/bin/ldd') {
+        assert.equal(typeof runtime.ldd, 'string', 'known runtime reports must not need the ldd fallback');
+        return runtime.ldd;
+      }
+      return readFile(file, ...args);
+    });
+
+    assert.equal(selectTarget({ env: {} }), runtime.key);
+  });
+}

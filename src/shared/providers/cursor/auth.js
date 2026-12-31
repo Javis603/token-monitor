@@ -223,7 +223,7 @@ function runTokscaleSubcommand(args, {
 } = {}) {
   if (signal?.aborted) return Promise.reject(abortReason(signal, 'Cursor sync aborted'));
   return new Promise((resolve, reject) => {
-    const tokscaleCommand = resolveTokscaleCommand || require('../../collector').tokscaleCommand;
+    const tokscaleCommand = resolveTokscaleCommand || require('../../engine/cliAdapter').tokscaleCommand;
     const { bin, prefixArgs, env } = tokscaleCommand();
     // The macOS import starts `security`. Cancel both processes together so
     // a pending Keychain request cannot outlive the import.

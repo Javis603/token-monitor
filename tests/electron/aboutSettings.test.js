@@ -109,11 +109,11 @@ test('Tokscale separates installed version from declared bundled build', () => {
     tokscaleBundledBuild: { textContent: '' },
     tokscaleBundledBuildRow: { classList: { toggle: (_, hidden) => { buildHidden = hidden; } } }
   };
-  const state = { tokscaleStatus: { supported: true, current: { source: 'bundled', version: '4.17.0' }, bundledBuild: { commit: 'a'.repeat(40) } } };
+  const state = { tokscaleStatus: { supported: true, current: { source: 'bundled', version: '4.17.0' }, bundledBuild: { engineHash: 'a'.repeat(64) } } };
   const context = { els, state, t: (key) => key, versionText: (version) => `v${version}` };
   vm.runInNewContext(`${body}\nrenderTokscaleStatus()`, context);
   assert.equal(els.tokscaleInstalled.textContent, 'v4.17.0');
-  assert.equal(els.tokscaleBundledBuild.textContent, 'fork aaaaaaaa');
+  assert.equal(els.tokscaleBundledBuild.textContent, 'tm-engine aaaaaaaa');
   assert.equal(buildHidden, false);
   state.tokscaleStatus = { supported: true, current: { source: 'shim', version: null }, bundledBuild: null };
   vm.runInNewContext(`${body}\nrenderTokscaleStatus()`, context);
@@ -124,7 +124,7 @@ test('Tokscale separates installed version from declared bundled build', () => {
   assert.equal(els.tokscaleInstalled.textContent, 'settings.tokscale.versionUnknown');
   assert.equal((read('i18n.js').match(/'settings\.tokscale\.bundledBuild':/g) || []).length, 6);
   const pkg = JSON.parse(fs.readFileSync(path.join(rendererDir, '../../../package.json'), 'utf8'));
-  assert.ok(pkg.build.files.includes('scripts/vendor/tokscale.json'));
+  assert.ok(pkg.build.extraResources.some(entry => entry.to === 'engine'));
 });
 
 test('General settings places integrations after the complete App Updates group', () => {

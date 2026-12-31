@@ -16,7 +16,7 @@ read_when:
 | Source | Reader |
 | --- | --- |
 | `tokscale headless mcode exec` captures under the tokscale headless roots | upstream `sessions/mcode.rs` |
-| The runtime store the CLI writes, on the local runtime the desktop app is also built on (see Known gaps): `<data-dir>/v2/sessions/<yyyy>/<mm>/<dd>/<dir>/` | the fork's supplement, `crates/tokscale-core/src/token_monitor/mcode.rs` in Javis603/tokscale |
+| The runtime store the CLI writes, on the local runtime the desktop app is also built on (see Known gaps): `<data-dir>/v2/sessions/<yyyy>/<mm>/<dd>/<dir>/` | the engine supplement in `engine/crates/tm-core/src/token_monitor/mcode.rs` |
 
 The supplement reports under upstream's `mcode` id rather than as a fork-only client, so nothing migrates if upstream starts reading the store; it is then removed from the fork. Upstream's headless lane runs unchanged, and a turn it already counted in the same scan is skipped by the supplement, because a capture and the store carry the same Session and turn ids.
 
@@ -46,4 +46,4 @@ The store layout was read from the open-source CLI and the shared `local-runtime
 node --test tests/shared/clientHealth.test.js tests/shared/wslUsage.test.js tests/shared/usage.test.js
 ```
 
-`scripts/verify-vendored-tokscale.js` runs a compacted Session plus a headless capture of one of its turns through the pinned binary, so a store turn counted again fails the gate. The supplement's own tests live in the fork: `cargo test -p tokscale-core token_monitor::mcode` and `tests/token_monitor_mcode.rs`.
+`tests/engine/fixtures.js` runs a compacted Session plus a headless capture of one of its turns through the pinned binary, so a store turn counted again fails the gate. From `engine/`, run `cargo test -p tm-core token_monitor::mcode` and `cargo test -p tm-core --test token_monitor_mcode`.

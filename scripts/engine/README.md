@@ -1,6 +1,14 @@
 # Standalone collection engine
 
-This workspace is additive. The shipping desktop and agent still use the pinned npm executable. See [provenance and backports](../../engine/UPSTREAM.md) and [third-party notices](../../engine/THIRD_PARTY_NOTICES.md).
+The desktop and headless Agent use the same `tm-engine` executable built from this repository. See [provenance and backports](../../engine/UPSTREAM.md) and [third-party notices](../../engine/THIRD_PARTY_NOTICES.md).
+
+## Preparing an engine
+
+Run `npm run ensure:engine` to prepare the host target. A clean checkout and the installed CLI verify the cached signature, H and binary digest before use. On a cache miss they request an anonymous pull token for GHCR and download only the signed manifest, signature and target binary. Each download must match its OCI descriptor. The engine must also match the digest in the signed manifest. An install lock serializes writers, and each file is renamed into place with the executable last. Cache entries live under `<sharedDataDir>/engine/<H>/<target>/`. Use `--check-only` to inspect without writing, compiling or downloading.
+
+Staged, unstaged or untracked changes in `engine/` select a local `cargo build --locked -p tm-cli`. A clean checkout also builds locally for a confirmed unpublished H. A registry failure or verification error never triggers this fallback. Set `TM_ENGINE_BIN` to select an explicit trusted executable in development or in the installed CLI. The installed CLI has a frozen H and target list and never invokes Git or Cargo.
+
+Desktop builds use `npm run ensure:engine -- --stage --platform=darwin-x64` (or `darwin-arm64`, `win32-x64`, `linux-x64`). Staging accepts only a verified published build. Electron Builder includes the matching executable, manifest, version and notices under `resources/engine/`. macOS signs the nested executable before sealing the app, which changes its on-disk digest. The packaged resolver uses only this embedded copy, even when an override is present.
 
 ## Local checks
 
@@ -11,11 +19,10 @@ From the repository root, with Node dependencies installed, run the following co
   cargo clippy --workspace --all-targets --locked -- -D warnings &&
   cargo test --workspace --locked &&
   cargo build --release --locked -p tm-cli)
-npm run ensure:tokscale
 node --test 'tests/engine/*.test.js'
 ```
 
-The parity suite checks the installed reference digest against the vendor manifest. It selects `TM_ENGINE_BIN` when set, then a local release or debug build. Set an absolute path to test a specific build. Without any of these the differential suite skips, and ordinary Node checks never install Rust or download an engine. Tests compare session timestamps, durations, prices and token counts. They allow for elapsed scan time, graph generation time and unordered row iteration.
+The executable suite runs the accounting fixtures, client catalog and auxiliary commands against `TM_ENGINE_BIN`, a local release or debug build, or the prepared cache. Without a candidate it skips. Node checks never build or download an engine. Set `TM_ENGINE_REFERENCE_BIN` to the previous Tokscale executable for an optional differential comparison of timestamps, durations, prices and token counts. The comparison allows for elapsed scan time, graph generation time and unordered row iteration.
 
 ## Identity and build
 
@@ -31,7 +38,11 @@ Pull requests build with read-only permissions. Trusted `main` runs build again,
 
 The workflow uses the built-in `GITHUB_TOKEN`. Only the publish job gets `packages: write`. A denied read-only lookup can mean a new or inaccessible package. The workflow defers that decision to the publisher, which checks again under the per-hash lock with pull and push scope. Only a missing manifest or repository (HTTP 404) permits a new upload. A denied publisher, incomplete package or failed verification stops publication. Investigate access and package integrity before retrying. Never retag an existing hash. The publisher downloads and verifies all ten files after publication and before reusing any existing tag.
 
+For a transient failure in `engine-publish.yml`, use **Re-run failed jobs** while the build and signing artifacts are within their three-day retention period. After expiry, start a fresh run with `workflow_dispatch` on `main`. Check that the run resolves the intended H.
+
 ## Signing and rotation
+
+Optionally restrict `TM_ENGINE_MANIFEST_SIGNING_KEY` to a GitHub Environment that allows deployments only from `main`. Assign that environment to the workflow's `sign` job before moving the secret. The setup command below provisions a repository secret.
 
 The public key for this repository is already committed. Confirm the matching `TM_ENGINE_MANIFEST_SIGNING_KEY` Actions secret is configured before merging. For initial setup only, the maintainer authenticated in GitHub CLI with permission to manage repository secrets runs the following from the repository root.
 

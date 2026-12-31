@@ -2274,7 +2274,7 @@ function renderTokscaleStatus() {
     : t(status ? 'settings.tokscale.versionUnknown' : 'settings.common.checking');
   const build = status?.bundledBuild;
   els.tokscaleBundledBuildRow.classList.toggle('hidden', !build);
-  els.tokscaleBundledBuild.textContent = build ? `fork ${build.commit.slice(0, 8)}` : '';
+  els.tokscaleBundledBuild.textContent = build ? `tm-engine ${build.engineHash.slice(0, 8)}` : '';
 }
 
 async function refreshTokscaleStatus() {

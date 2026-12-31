@@ -75,7 +75,7 @@ cd token-monitor
 npm ci
 ```
 
-`npm ci` installs the upstream tokscale package. The first collection (including `preview` or `--dry-run`) replaces its binary with the pinned build for this platform and verifies the checksum; later runs skip the download. Platforms without a pinned build keep the npm binary.
+`npm ci` installs JavaScript dependencies. The first collection (including `preview` or `--dry-run`) fetches the platform's signed `tm-engine` from GHCR and caches it under the shared data directory. Run `npm run ensure:engine` in advance to prepare for offline use. See [engine selection](architecture.md#generated-and-registered-state).
 
 ## Configure
 
@@ -167,7 +167,7 @@ For a standalone Agent without a long-running process, run `tm once` (Git checko
 
 ## Update a Git checkout
 
-Stop the agent or its service first: `npm ci` replaces `node_modules`, including the tokscale binary the agent runs.
+Stop the agent or its service first. The `npm ci` step replaces `node_modules`.
 
 ```bash
 cd ~/token-monitor
@@ -175,7 +175,7 @@ git pull
 npm ci
 ```
 
-Then start it again. The next start fetches the pinned tokscale build if it changed.
+Then start it again. The next start fetches the pinned `tm-engine` build if it changed.
 
 ## Uninstall
 

@@ -85,12 +85,27 @@ function widgetExtensionPath(app) {
   return path.join(app, 'Contents', 'PlugIns', 'TokenMonitorWidget.appex');
 }
 
+function enginePath(app) {
+  return path.resolve(app, 'Contents', 'Resources', 'engine', 'tm-engine');
+}
+
+async function signEngine({ app, identity, keychain }, localDevelopmentSigning, run = execFileAsync) {
+  const file = enginePath(app);
+  const args = ['--force', '--sign', identity];
+  if (identity !== '-' && !localDevelopmentSigning) args.push('--options', 'runtime', '--timestamp');
+  if (keychain) args.push('--keychain', keychain);
+  await run('codesign', [...args, file]);
+  await run('codesign', ['--verify', '--strict', '--verbose=2', file]);
+}
+
 function widgetNativeSigningOptions(options) {
   const reloaderPath = path.join(options.app, 'Contents', 'Resources', 'TokenMonitorWidgetReloader');
   const reloadLibrary = path.join(options.app, 'Contents', 'Frameworks', WIDGET_RELOAD_LIBRARY);
   const originalOptionsForFile = options.optionsForFile;
   return {
     ...options,
+    // Keep osx-sign from replacing the verified helper signature with Electron entitlements.
+    ignore: [...[options.ignore ?? []].flat(), file => path.resolve(file) === enginePath(options.app)],
     optionsForFile(filePath) {
       const fileOptions = originalOptionsForFile
         ? originalOptionsForFile(filePath)
@@ -227,6 +242,7 @@ async function signReloaderAndContainer(options, localDevelopmentSigning) {
 
 async function signAppForMode(options, localDevelopmentSigning) {
   const signingOptions = widgetNativeSigningOptions(options);
+  await signEngine(signingOptions, localDevelopmentSigning);
   if (!localDevelopmentSigning) {
     await signApp(signingOptions);
     await signReloaderAndContainer(signingOptions, false);
@@ -305,3 +321,4 @@ module.exports.localElectronHelperEntitlements = localElectronHelperEntitlements
 module.exports.localElectronHelperPaths = localElectronHelperPaths;
 module.exports.localElectronHelperSignArgs = localElectronHelperSignArgs;
 module.exports.reloaderSignArgs = reloaderSignArgs;
+module.exports.signEngine = signEngine;

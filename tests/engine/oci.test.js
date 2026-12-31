@@ -82,6 +82,12 @@ async function mockRegistry(t) {
     if (req.method === 'GET' && url.pathname === base + '/manifests/engine-' + hash) {
       assert.equal(req.headers.accept, image);
       state.lookups++;
+      if (state.empty404) return res.writeHead(404).end(state.empty404);
+      if (state.transient?.length) {
+        const next = state.transient.shift();
+        if (next === 'disconnect') return req.socket.destroy();
+        return fail(next, 'UNKNOWN');
+      }
       if (state.lookupError) return fail(...state.lookupError);
       if (!state.manifest) return fail(404, 'MANIFEST_UNKNOWN');
       return res.writeHead(200, { 'Content-Type': image }).end(JSON.stringify(state.manifest));
@@ -275,4 +281,40 @@ test('recomputed OCI digests cannot substitute a different binary or signature',
     await assert.rejects(writer.publish(dir, hash, revision, key), error);
   }
   assert.equal(state.puts.length, 12);
+});
+
+test('anonymous single-target pull requests exactly three blobs and verifies both digests', async t => {
+  const { state, anonymous, writer, dir, key } = await mockRegistry(t);
+  const target = 'win32-arm64';
+  assert.equal(await anonymous.pullTarget(hash, target, key), null);
+  await writer.publish(dir, hash, revision, key);
+  const result = await anonymous.pullTarget(hash, target, key);
+  assert.deepEqual(state.reads, [result.bytes, result.signature, result.binary].map(digest));
+  assert.equal(result.binary.toString(), target);
+  assert.deepEqual(state.tokens[0], [undefined, 'repository:' + repo + ':pull']);
+  const layer = state.manifest.layers.find(entry => entry.annotations[title] === assetName(target));
+  const modified = Buffer.alloc(layer.size);
+  state.blobs.set(layer.digest, modified);
+  await assert.rejects(anonymous.pullTarget(hash, target, key), /OCI blob size or SHA-256/);
+  layer.digest = digest(modified);
+  state.blobs.set(layer.digest, modified);
+  await assert.rejects(anonymous.pullTarget(hash, target, key), /Signed SHA-256/);
+  state.reads.length = 0;
+  await assert.rejects(anonymous.pullTarget(hash, target, generateKeyPairSync('ed25519').publicKey), /signature/);
+  assert.equal(state.reads.length, 2);
+});
+
+test('empty manifest 404s fail closed and transient reads retry at most twice', async t => {
+  const { state, anonymous } = await mockRegistry(t);
+  for (const body of [Buffer.alloc(0), '{"errors":[]}']) {
+    state.empty404 = body;
+    await assert.rejects(anonymous.getManifest(hash), /HTTP 404/);
+  }
+  delete state.empty404;
+  state.transient = ['disconnect', 502];
+  assert.equal(await anonymous.getManifest(hash), null);
+  assert.equal(state.lookups, 5);
+  state.lookupError = [503, 'UNKNOWN'];
+  await assert.rejects(anonymous.getManifest(hash), /HTTP 503/);
+  assert.equal(state.lookups, 8);
 });

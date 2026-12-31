@@ -73,7 +73,7 @@ test('a desktop claim rejects agent runs before scanner preparation, state chang
     const result = run(env, cli, ...args);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Widget is already collecting.*Quit the Widget/);
-    assert.doesNotMatch(result.stderr + result.stdout, /vendored|agent device=/);
+    assert.doesNotMatch(result.stderr + result.stdout, /tm-engine|agent device=/);
   }
   assert.match(run(env, direct, '--once', '--dry-run').stderr, /already collecting/);
   assert.equal(run(env, cli, '--help').status, 0);

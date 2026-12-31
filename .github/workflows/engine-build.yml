@@ -32,7 +32,7 @@ jobs:
           echo "matrix=$(node scripts/engine/targets.js)" >> "$GITHUB_OUTPUT"
 
   host:
-    name: Rust checks and pinned binary parity
+    name: Rust checks and executable contracts
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -50,12 +50,11 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
           cargo build --locked -p tm-cli
-      - name: Compare against the actual shipped fork, including macOS CatPaw
+      - name: Test tm-engine contracts including macOS CatPaw
         env:
           TM_ENGINE_BIN: ${{ github.workspace }}/engine/target/debug/tm-engine
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npm run ensure:tokscale
           node --test 'tests/engine/*.test.js'
 
   build:

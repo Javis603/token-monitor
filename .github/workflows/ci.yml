@@ -206,6 +206,9 @@ jobs:
         run: |
           npm run pack:mac:widget
           npm run verify:mac:widget-app
+          engine="dist/mac-arm64/Token Monitor.app/Contents/Resources/engine/tm-engine"
+          test "$(lipo -archs "$engine")" = "arm64"
+          TM_ENGINE_BIN="$engine" node --test tests/engine/parity.test.js
           test -d build/macos-widget/TokenMonitorWidget.appex
           test -x build/macos-widget/TokenMonitorWidgetReloader
           test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "arm64"
@@ -222,6 +225,7 @@ jobs:
         run: |
           npm run pack:mac:widget:x64
           npm run verify:mac:widget-app -- "dist/mac-x64/mac/Token Monitor.app"
+          test "$(lipo -archs "dist/mac-x64/mac/Token Monitor.app/Contents/Resources/engine/tm-engine")" = "x86_64"
           test -d build/macos-widget/TokenMonitorWidget.appex
           test -x build/macos-widget/TokenMonitorWidgetReloader
           test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "x86_64"
