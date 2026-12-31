@@ -18683,7 +18683,10 @@ async function maybeUpdateBarsIcon(options = {}) {
 
 function trayComposerProviderIcon(provider) {
   const id = provider === 'auto' ? 'app' : provider;
-  const cached = trayProviderImages[id];
+  // Tinted previews need the transparent mark (DeepRelay's colour tile would
+  // otherwise paint as a solid square under the ink), while colour surfaces
+  // keep reading trayProviderImages directly.
+  const cached = trayProviderDrawImage(id, { templateIconColor: floatingBubbleGeneratedColors().text });
   if (cached) {
     try {
       return providerImageToPngDataUrl(cached, 44, false, {
@@ -19124,12 +19127,10 @@ async function deliverTrayProviderIcons(showBadge = state.settings?.showTrayProv
     const source = icon?.data || (icon?.native ? window.TokenMonitorTrayProviderIcons.trayProviderIconSources([icon.native])[icon.native] : module.identityIcon);
     if (source) sources[module.id] = source;
   }
-  // Load transparent template variants on macOS even while the badge is on:
-  // generated tray icons stay template images regardless of the badge setting,
-  // so their canvas drawing needs the mark too.
-  const templateSources = state.appInfo?.platform === 'darwin'
-    ? window.TokenMonitorTrayProviderIcons.trayProviderIconSources(demand, { template: true })
-    : null;
+  // Load transparent template variants on every platform: macOS tray icons and
+  // generated icons stay template images regardless of the badge setting, and
+  // tinted preview surfaces (the composer picker) need the alpha mark too.
+  const templateSources = window.TokenMonitorTrayProviderIcons.trayProviderIconSources(demand, { template: true });
   for (const id of Object.keys(trayProviderImages)) {
     if (id.startsWith('plugin:') && !sources[id]) {
       delete trayProviderImages[id];

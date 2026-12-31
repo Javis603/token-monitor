@@ -1175,6 +1175,9 @@ test('provider tray badges are opt-in and keep monochrome assets visible', () =>
   // on; `standalone` is what lets it fill the Windows cell instead of carrying the
   // optical inset a composed icon needs (#314).
   assert.match(app, /providerImageToPngDataUrl\(iconImg, 44, showBadge, \{ trayInk: true, standalone: true \}\)/);
+  assert.match(app, /const templateSources = window\.TokenMonitorTrayProviderIcons\.trayProviderIconSources\(demand, \{ template: true \}\);/);
+  assert.doesNotMatch(app, /const templateSources = state\.appInfo\?\.platform === 'darwin'/);
+  assert.match(app, /const cached = trayProviderDrawImage\(id, \{ templateIconColor: floatingBubbleGeneratedColors\(\)\.text \}\);/);
   // A system-theme flip invalidates BOTH tray bitmap caches. Repainting only the
   // generated one leaves the usage modes showing the provider icon main cached
   // under the old ink, which is the whole bug on a taskbar that just went dark.

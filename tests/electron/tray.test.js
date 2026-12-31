@@ -1427,6 +1427,34 @@ test('the exhaustion gate stays on the dock rail; tray picks keep their own wind
   assert.equal(additionalPool.exhaustedWindow, null);
 });
 
+test('DeepRelay exhausted monthly token allowance gates compact selection', () => {
+  const exhausted = { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', remainingPercent: 0 };
+  const selection = compactLimitSelection({
+    provider: 'deeprelay',
+    status: 'ok',
+    windows: [
+      { kind: 'billing', limitId: 'deeprelay-monthly-input', label: 'Monthly Input', remainingPercent: 85 },
+      exhausted,
+      { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', remainingPercent: 80 },
+      { kind: 'weekly', limitId: 'deeprelay-weekly-output', label: 'Weekly Output', remainingPercent: 90 }
+    ]
+  });
+  assert.equal(selection.exhaustedWindow, exhausted);
+  assert.equal(selection.primaryWindow.kind, 'weekly');
+  const healthy = compactLimitSelection({
+    provider: 'deeprelay',
+    status: 'ok',
+    windows: [
+      { kind: 'billing', limitId: 'deeprelay-monthly-input', label: 'Monthly Input', remainingPercent: 85 },
+      { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', remainingPercent: 95 },
+      { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', remainingPercent: 80 },
+      { kind: 'weekly', limitId: 'deeprelay-weekly-output', label: 'Weekly Output', remainingPercent: 90 }
+    ]
+  });
+  assert.equal(healthy.exhaustedWindow, null);
+  assert.equal(healthy.primaryWindow.kind, 'weekly');
+});
+
 test('tray session quota text keeps lowest-remaining account selection when showing used percent', () => {
   const limitStats = {
     limits: {

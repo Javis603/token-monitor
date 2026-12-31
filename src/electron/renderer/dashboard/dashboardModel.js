@@ -24,11 +24,13 @@
     isNode ? require('../accountIdentity') : win?.TokenMonitorAccountIdentity,
     isNode ? require('../sessionRows') : win?.TokenMonitorSessionRows,
     isNode ? require('../../../shared/providers/reasonix/sessionGuard') : win?.TokenMonitorReasonixSessionGuard,
-    isNode ? require('../../../shared/limits/accountScope') : win?.TokenMonitorLimitAccountScope
+    isNode ? require('../../../shared/limits/accountScope') : win?.TokenMonitorLimitAccountScope,
+    isNode ? require('../../../shared/compactTokens') : win?.TokenMonitorCompactTokens,
+    isNode ? require('../providers/deeprelay/presentation') : win?.TokenMonitorProviderPresentationPolicies?.deeprelay
   );
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorDashboardModel = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {typeof import('../../../shared/dashboardUsage')} dashboardUsage @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard @param {typeof import('../../../shared/limits/accountScope')} accountScope */ function createDashboardModelApi(
+})(typeof window !== 'undefined' ? window : null, /** @param {typeof import('../../../shared/dashboardUsage')} dashboardUsage @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard @param {typeof import('../../../shared/limits/accountScope')} accountScope @param {any} compactTokens @param {any} deeprelayPresentation */ function createDashboardModelApi(
   dashboardUsage,
   usageCharts,
   vendorPresentation,
@@ -47,7 +49,9 @@
   accountIdentityApi,
   sessionRowsApi,
   reasonixSessionGuard,
-  accountScope
+  accountScope,
+  compactTokens,
+  deeprelayPresentation
 ) {
   const { summarizeHeroActivity, computeTokenAnatomy } = dashboardUsage;
 
@@ -1031,9 +1035,21 @@
         : false
     );
 
+    const formatCompact = (/** @type {number} */ value) => compactTokens.formatCompactTokens(value, 'western', 'en');
+    const shapedProviders = providers.map((/** @type {any} */ provider) => {
+      if (String(provider?.provider || '').toLowerCase() !== 'deeprelay'
+        || !Array.isArray(provider.windows)
+        || typeof deeprelayPresentation?.homeWindow !== 'function') return provider;
+      return {
+        ...provider,
+        windows: provider.windows.map((/** @type {any} */ window) => (
+          deeprelayPresentation.homeWindow(window, { formatCompact })
+        ))
+      };
+    });
     const accounts = homeOverviewApi?.homeLimitAccountsForProviders
       ? homeOverviewApi.homeLimitAccountsForProviders({
-          providers,
+          providers: shapedProviders,
           providerOptions,
           colors,
           limit: 24,

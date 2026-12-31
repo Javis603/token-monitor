@@ -523,14 +523,21 @@ test("DeepRelay zero or negative quota is unlimited, not exhausted", async () =>
   assert.equal(row.windows[0].used, 500);
   assert.equal(row.windows[2].limit, 125_000_000);
   assert.equal(row.windows[2].showMeter, true);
-  // Unlimited windows carry no counted detail and are translated as Unlimited
-  // on screen; finite windows keep absolute token counts under the bar.
+  // Unlimited windows still show their reported usage beside the translated
+  // Unlimited/reset display; finite windows keep absolute token counts.
   const compact = (value) => `${value}`;
   assert.equal(
     limitWindowText({ provider: "deeprelay" }, row.windows[0], {
       formatCompact: compact,
     }).detail,
-    "",
+    "500 used",
+  );
+  assert.equal(
+    limitWindowText({ provider: "deeprelay" }, row.windows[0], {
+      showLimitUsed: true,
+      formatCompact: compact,
+    }).detail,
+    "500 used",
   );
   const text = limitWindowText({ provider: "deeprelay" }, row.windows[2], {
     formatCompact: compact,

@@ -198,7 +198,13 @@
     }
 
     if (id === 'deeprelay' && (billing || kind === 'weekly')) {
-      return result(null, compact ? counted(window, showUsed, compact) : '');
+      if (!compact) return result(null, '');
+      const limit = finite(window.limit);
+      if (limit === null || limit <= 0) {
+        const used = finite(window.used);
+        return result(null, used === null ? '' : `${compact(Math.max(0, used))} used`);
+      }
+      return result(null, counted(window, showUsed, compact));
     }
 
     // Kimi's single shared membership meter ships its Kimi-vs-Code composition

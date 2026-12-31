@@ -21,10 +21,18 @@
     // This is display shaping, not selection: compactWindows must keep returning
     // the original window objects so the Notch's identity-based compact pick
     // (notch/panel.js orderedWindows) still recognizes them.
-    homeWindow: (window) =>
-      normalizeId(window?.detail) === "unlimited"
-        ? { ...window, value: "Unlimited", resetDescription: "" }
-        : window,
+    homeWindow: (window, helpers) => {
+      if (normalizeId(window?.detail) !== "unlimited") return window;
+      const used = Number(window?.used);
+      const compact =
+        typeof helpers?.formatCompact === "function"
+          ? helpers.formatCompact
+          : (/** @type {number} */ value) => String(value);
+      const value = Number.isFinite(used)
+        ? `Unlimited · ${compact(Math.max(0, used))} used`
+        : "Unlimited";
+      return { ...window, value, resetDescription: "" };
+    },
     statusLabels: {
       unauthorized: "Update API key",
       notConfigured: "Add API key",

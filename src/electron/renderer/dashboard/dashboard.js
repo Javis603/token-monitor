@@ -1815,6 +1815,9 @@ function renderVelocity(overview) {
 
 function formatQuotaWindowLabel(win, providerId = '', visibleWindows = []) {
   const label = String(win?.label || '').trim();
+  // DeepRelay's allowance names already state their period and measure
+  // ("Weekly Input"); never append the period again or replace a lone name.
+  if (providerId === 'deeprelay' && label) return label;
   if (providerId === 'antigravity') {
     return label.replace(/\bweekly$/i, 'Weekly');
   }
@@ -1853,8 +1856,8 @@ function quotaMotionKey(acc, win) {
 
 function formatQuotaWindowReading(win, shownPct) {
   if (win?.planStatus === 'expired') return t('limits.mimo.planExpired');
-  if (String(win?.detail || '').toLowerCase() === 'unlimited') return t('settings.thirdparty.unlimited');
   if (win?.value) return win.value;
+  if (String(win?.detail || '').toLowerCase() === 'unlimited') return t('settings.thirdparty.unlimited');
   if (win?.isCredits) return win.creditsText || win.detail || '—';
   if (win?.remainingPercent == null) return win?.detail || '—';
   return `${shownPct}%`;

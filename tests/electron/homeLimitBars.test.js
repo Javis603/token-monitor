@@ -45,6 +45,7 @@ function resolveHomeRows(providers, settings = {}) {
     limitProviderPresentationApi: presentation,
     limitWindowsView: view,
     limitAccountTitle: view.limitAccountTitle,
+    formatCompact: (value) => require('../../src/shared/compactTokens').formatCompactTokens(value, 'western', 'en'),
     ...windowLabels,
     clientColors: {},
     modelColors: {}
@@ -547,6 +548,33 @@ test('Home keeps DeepRelay allowance names that already state their period', () 
     metrics.map((metric) => homeRowParts(metric).label.textContent),
     ['Monthly Input', 'Monthly Output', 'Weekly Input', 'Weekly Output', 'Usage backstop', 'Web searches']
   );
+});
+
+test('Home shows DeepRelay unlimited usage and keeps its reset without a meter', () => {
+  const rows = resolveHomeRows([
+    {
+      provider: 'deeprelay',
+      status: 'ok',
+      planLabel: 'Plus',
+      windows: [
+        { kind: 'billing', limitId: 'deeprelay-monthly-input', label: 'Monthly Input', detail: 'Unlimited', used: 12000, showMeter: false, remainingPercent: null, resetsAt: '2026-12-31T00:00:00.000Z' },
+        { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', detail: 'Unlimited', used: 0, showMeter: false, remainingPercent: null, resetsAt: '2026-12-31T00:00:00.000Z' }
+      ]
+    }
+  ]);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].windows.map((window) => window.value), [
+    'Unlimited · 12K used',
+    'Unlimited · 0 used'
+  ]);
+  assert.equal(rows[0].windows[0].showMeter, false);
+  assert.equal(rows[0].windows[0].remainingPercent, null);
+  assert.equal(rows[0].windows[0].resetsAt, '2026-12-31T00:00:00.000Z');
+  const metrics = renderHomeWindows(rows[0].windows, { homeLimitDisplayMode: 'rows' }, rows[0].plan, 'deeprelay');
+  assert.equal(homeRowParts(metrics[0]).track, null);
+  assert.equal(homeRowParts(metrics[0]).value.textContent, 'Unlimited · 12K used');
+  assert.equal(homeRowParts(metrics[0]).reset.textContent, '85d 16h');
+  assert.equal(homeRowParts(metrics[0]).reset.attributes['aria-label'], 'Reset 4h');
 });
 
 test('Home meters flip percentage usage but retain remaining money and fixed values', () => {

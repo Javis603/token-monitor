@@ -77,10 +77,16 @@ test("DeepRelay homeWindow mirrors unlimited allowances into a Home value withou
   assert.equal(kept, unlimited);
   assert.equal(finite, windows[1]);
   const mapped = limitProviderHomeWindow("deeprelay", unlimited, {});
-  assert.equal(mapped.value, "Unlimited");
+  assert.equal(mapped.value, "Unlimited · 12 used");
   assert.equal(mapped.resetDescription, "");
   assert.equal(mapped.detail, "Unlimited");
   assert.equal(mapped.used, 12);
+  assert.equal(mapped.showMeter, false);
+  assert.equal(mapped.remainingPercent, null);
+  assert.equal(
+    limitProviderHomeWindow("deeprelay", { ...unlimited, used: 0 }, {}).value,
+    "Unlimited · 0 used",
+  );
   assert.equal(
     limitProviderHomeWindow("deeprelay", windows[0], {}),
     windows[0],
@@ -130,6 +136,6 @@ test("DeepRelay keeps its fixed window order on Home, including unlimited rows",
     limit: 5,
   });
   assert.equal(unlimited.windows.length, 1);
-  assert.equal(unlimited.windows[0].value, "Unlimited");
+  assert.equal(unlimited.windows[0].value, "Unlimited · 5 used");
   assert.equal(unlimited.windows[0].remainingPercent, null);
 });

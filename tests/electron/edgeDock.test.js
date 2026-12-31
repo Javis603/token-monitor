@@ -2047,6 +2047,31 @@ test('the rail headline reports the pool that gates the account, not just the se
   assert.equal(cells6[0].windowKind, 'session');
 });
 
+test('DeepRelay exhausted monthly token allowance gates the compact rail', () => {
+  const deeprelay = (...remaining) => provider('deeprelay', {
+    windows: [
+      { kind: 'billing', limitId: 'deeprelay-monthly-input', label: 'Monthly Input', remainingPercent: remaining[0] },
+      { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', remainingPercent: remaining[1] },
+      { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', remainingPercent: remaining[2] },
+      { kind: 'weekly', limitId: 'deeprelay-weekly-output', label: 'Weekly Output', remainingPercent: remaining[3] }
+    ]
+  });
+  const [exhausted] = buildEdgeDockCells(
+    { limits: { providers: [deeprelay(85, 0, 80, 90)] } },
+    { limitProviders: 'deeprelay' }
+  );
+  assert.equal(exhausted.remainingPercent, 0);
+  assert.equal(exhausted.windowKind, 'billing');
+  assert.equal(exhausted.severityPercent, 0);
+
+  const [healthy] = buildEdgeDockCells(
+    { limits: { providers: [deeprelay(85, 95, 80, 90)] } },
+    { limitProviders: 'deeprelay' }
+  );
+  assert.equal(healthy.remainingPercent, 80);
+  assert.equal(healthy.windowKind, 'weekly');
+});
+
 test('a money-only account prints its balance on the rail without inventing a percentage', () => {
   // A Sub2API or custom third-party account reports a balance and no quota total,
   // so its credits window ships showMeter: false and the compact selection finds

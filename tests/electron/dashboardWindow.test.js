@@ -814,6 +814,28 @@ test('Dashboard Live Speed keeps the rate readout when a session runs without fr
   }
 });
 
+test('Dashboard keeps DeepRelay allowance names and used counts', () => {
+  const label = dashboardFunction('formatQuotaWindowLabel', '\nfunction quotaWindowFlags', {
+    t: (key) => ({
+      'home.limit.weekly': 'Weekly',
+      'home.limit.billing': 'Monthly'
+    })[key] || key
+  });
+  const weekly = { kind: 'weekly', label: 'Weekly Input' };
+  const weeklyPeer = { kind: 'weekly', label: 'Weekly Output' };
+  assert.equal(label(weekly, 'deeprelay', [weekly, weeklyPeer]), 'Weekly Input');
+  assert.equal(label(weekly, 'deeprelay', [weekly]), 'Weekly Input');
+  assert.equal(label(weekly, 'claude', [weekly, weeklyPeer]), 'Weekly Input Weekly');
+  const reading = dashboardFunction('formatQuotaWindowReading', '\nfunction renderQuotas', {
+    t: (key) => key === 'settings.thirdparty.unlimited' ? 'Unlimited' : key
+  });
+  assert.equal(
+    reading({ value: 'Unlimited · 500 used', detail: 'Unlimited', remainingPercent: null }, 0),
+    'Unlimited · 500 used'
+  );
+  assert.equal(reading({ detail: 'Unlimited', remainingPercent: null }, 0), 'Unlimited');
+});
+
 test('Dashboard Trends renders the selected calendar range and labels unrecorded days', () => {
   // History omits zero-usage days, so slicing it to the last N rows shortened
   // the range and removed those days from the chart. The Trends tab must build

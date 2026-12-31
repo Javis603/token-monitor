@@ -237,10 +237,25 @@
   // tightest — both paths would let a scoped/model pool (Claude Fable-only
   // weekly, Cursor Grok Bot, an Antigravity per-model pool at 0%) look like the
   // account gate it provably is not.
+  // DeepRelay publishes two account-wide token allowances per period (input
+  // and output), whose labels name the measure ("Monthly Input") rather than
+  // the generic cadence. Either one running out blocks the account.
+  const DEEPRELAY_TOKEN_LIMIT_IDS = new Set([
+    'deeprelay-monthly-input',
+    'deeprelay-monthly-output',
+    'deeprelay-weekly-input',
+    'deeprelay-weekly-output'
+  ]);
+
   function gatingWindow(provider, kind) {
     const windows = meteredWindows(provider, kind).filter((window) => window.additional !== true);
-    return windows.find((window) => canonicalWindowLabels(kind).has(String(window.label || '').trim().toLowerCase()))
-      || null;
+    const canonical = windows.find((window) => canonicalWindowLabels(kind).has(String(window.label || '').trim().toLowerCase()));
+    if (canonical) return canonical;
+    if (normalizedProviderId(provider?.provider) === 'deeprelay') {
+      const tokens = windows.filter((window) => DEEPRELAY_TOKEN_LIMIT_IDS.has(String(window.limitId || '').trim().toLowerCase()));
+      return tokens.find((window) => remainingPercent(window, provider) === 0) || tokens[0] || null;
+    }
+    return null;
   }
 
   function compactLimitSelection(provider) {

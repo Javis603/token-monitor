@@ -1426,6 +1426,42 @@ test('buildQuotaAccounts keeps anonymous Muse Web and Code distinguishable while
   assert.deepEqual(named.map((account) => account.name), ['Muse · Code', 'Muse · Work']);
 });
 
+test('buildQuotaAccounts keeps unlimited DeepRelay allowances and shows their used counts', () => {
+  const resetsMonthly = '2026-12-31T00:00:00.000Z';
+  const resetsWeekly = '2026-12-24T00:00:00.000Z';
+  const accounts = model.buildQuotaAccounts({
+    limits: {
+      providers: [{
+        provider: 'deeprelay',
+        status: 'ok',
+        accountKey: 'dr-1',
+        planLabel: 'Plus',
+        windows: [
+          { kind: 'billing', limitId: 'deeprelay-monthly-input', label: 'Monthly Input', detail: 'Unlimited', used: 0, showMeter: false, remainingPercent: null, resetsAt: resetsMonthly },
+          { kind: 'billing', limitId: 'deeprelay-monthly-output', label: 'Monthly Output', detail: 'Unlimited', used: 500, showMeter: false, remainingPercent: null, resetsAt: resetsMonthly },
+          { kind: 'weekly', limitId: 'deeprelay-weekly-input', label: 'Weekly Input', detail: 'Unlimited', used: 12000, showMeter: false, remainingPercent: null, resetsAt: resetsWeekly },
+          { kind: 'weekly', limitId: 'deeprelay-weekly-output', label: 'Weekly Output', detail: 'Unlimited', used: 1, showMeter: false, remainingPercent: null, resetsAt: resetsWeekly }
+        ]
+      }]
+    }
+  }, { limitProviders: 'deeprelay' }, Date.now());
+
+  assert.equal(accounts.length, 1);
+  assert.deepEqual(
+    accounts[0].windows.map((window) => window.label),
+    ['Monthly Input', 'Monthly Output', 'Weekly Input', 'Weekly Output'],
+  );
+  assert.deepEqual(
+    accounts[0].windows.map((window) => window.value),
+    ['Unlimited · 0 used', 'Unlimited · 500 used', 'Unlimited · 12K used', 'Unlimited · 1 used'],
+  );
+  for (const window of accounts[0].windows) {
+    assert.equal(window.showMeter, false);
+    assert.equal(window.remainingPercent, null);
+    assert.ok(window.resetsAt);
+  }
+});
+
 test('buildLiveVelocityModel computes exact per-device totals from real tracker samples including unattributed devices', () => {
   const { createLiveTokenRateGroupTracker } = require('../../src/electron/renderer/tokenRatePresentation');
   let now = 1_760_000_000_000;
