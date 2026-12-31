@@ -150,6 +150,36 @@ fn ping_shutdown_and_eof() {
 }
 
 #[test]
+fn default_home_pins_bucket_timezone_like_the_cli() {
+    let fixture = Fixture::new();
+    for config in ["reference", "server"] {
+        fs::create_dir(fixture.0.join(config)).unwrap();
+        fs::write(fixture.0.join(config).join("settings.json"), "{}").unwrap();
+    }
+    let pin = |config: &str| {
+        let bytes = fs::read(fixture.0.join(config).join("settings.json")).unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()["scanner"]["bucketTimezone"].clone()
+    };
+    let cli = fixture
+        .engine("reference")
+        .args(["--offline", "--json", "--client", "pi"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    // The fixture sets TZ=UTC. Windows uses the native timezone instead.
+    #[cfg(unix)]
+    assert_eq!(pin("reference"), "UTC");
+
+    let mut server = fixture.serve();
+    server.request(
+        json!({"id":1,"op":"report","params":{"clients":"pi","bucketTimezone":"Asia/Hong_Kong"}}),
+    );
+    assert_eq!(pin("server"), Value::Null);
+    server.request(json!({"id":2,"op":"report","params":{"clients":"pi"}}));
+    assert_eq!(pin("server"), pin("reference"));
+}
+
+#[test]
 fn bad_frames_do_not_desynchronize_the_stream() {
     let fixture = Fixture::new();
     let mut server = fixture.serve();

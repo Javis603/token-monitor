@@ -148,6 +148,9 @@ fn report(runtime: &Runtime, op: &str, params: Params) -> Result<String> {
         None
     };
     let home = params.home.as_deref().map(Path::new);
+    if params.bucket_timezone.is_none() {
+        tm_sources::settings::pin_bucket_timezone_if_unset(&params.home);
+    }
     let mut settings = Settings::load_for_home_override(home);
     if let Some(zone) = params.bucket_timezone {
         settings.scanner.bucket_timezone = Some(super::parse_zone(&zone)?);
