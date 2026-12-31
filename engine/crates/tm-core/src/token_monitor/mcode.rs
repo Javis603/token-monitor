@@ -1763,9 +1763,15 @@ mod tests {
         // A history row already explains the capture. An extra SQLite-only
         // call with the same counters must still survive as its own record.
         let mut history: serde_json::Value =
-            serde_json::from_str(&assistant("main", "turn-1", 1791050552000, 704)).unwrap();
+            serde_json::from_str(&assistant("msg-main", "turn-1", 1791050552000, 704)).unwrap();
         history["message"]["usage"]["cacheWrite"] = 0.into();
         fs::write(session.join("messages.jsonl"), history.to_string()).unwrap();
+        // Only accepted history can consume the capture before the extra call.
+        db.execute(
+            "DELETE FROM local_runtime_token_usage WHERE session_id = ?1 AND ts = 1791050552000",
+            [SESSION],
+        )
+        .unwrap();
         db.execute(
             "INSERT INTO local_runtime_token_usage (session_id, turn_id, model, ts, input_tokens, output_tokens, cache_read_tokens) VALUES (?1, 'turn-1', 'minimax/MiniMax-M2.5', 1791050552003, 704, 20, 300)",
             [SESSION],

@@ -2754,7 +2754,8 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Augment => 2,
         // v1->v2: reads the 1-hour cache-write bucket into `cache_write_1h`.
         ClientId::CherryStudio => 2,
-        ClientId::Mcode => 3,
+        // v3->v4: cached capture keys distinguish flat calls from envelopes.
+        ClientId::Mcode => 4,
         ClientId::LmStudio => 2,
         // v1->v2: split cache-inclusive Hindsight input before pricing. Unchanged
         // monthly ledgers must not replay the old double-counted buckets.

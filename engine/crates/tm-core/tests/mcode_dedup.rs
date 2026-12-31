@@ -395,12 +395,8 @@ fn mcode_does_not_follow_session_or_history_symlinks() {
     assert!(parse_local_clients(opts).unwrap().messages.is_empty());
 }
 
-#[test]
-#[serial_test::serial]
-fn mcode_complementary_flat_captures_match_native_calls() {
-    let home = tempfile::tempdir().unwrap();
-    let (dir, opts) = runtime(home.path(), "session");
-    let captures = home.path().join(".config/tokscale/headless/mcode");
+fn complementary_flat_captures(home: &Path) -> Vec<Value> {
+    let captures = home.join(".config/tokscale/headless/mcode");
     fs::create_dir_all(&captures).unwrap();
     let mut calls = Vec::new();
     for (name, inputs) in [("first", &[100, 200][..]), ("second", &[300][..])] {
@@ -420,6 +416,42 @@ fn mcode_complementary_flat_captures_match_native_calls() {
         );
         write_rows(&captures.join(format!("{name}.jsonl")), &rows);
     }
+    calls
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn mcode_complementary_flat_captures_survive_missing_or_partial_history() {
+    let cache = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("TOKSCALE_CONFIG_DIR", cache.path().as_os_str())]);
+    let home = tempfile::tempdir().unwrap();
+    let calls = complementary_flat_captures(home.path());
+    for partial in [false, true] {
+        let opts = if partial {
+            let (dir, opts) = runtime(home.path(), "session");
+            write_rows(&dir.join("messages.jsonl"), &calls[..2]);
+            opts
+        } else {
+            options(home.path())
+        };
+        let local = parse_local_clients(opts.clone()).unwrap();
+        assert_eq!(local.messages.iter().map(|m| m.input).sum::<i64>(), 600);
+        assert_eq!(local.messages.iter().map(|m| m.output).sum::<i64>(), 60);
+        let all = parse_local_unified_messages_with_pricing(opts, None)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.iter().map(|m| m.tokens.input).sum::<i64>(), 600);
+        assert_eq!(all.iter().map(|m| m.tokens.output).sum::<i64>(), 60);
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn mcode_complementary_flat_captures_match_native_calls() {
+    let home = tempfile::tempdir().unwrap();
+    let (dir, opts) = runtime(home.path(), "session");
+    let calls = complementary_flat_captures(home.path());
     write_rows(&dir.join("messages.jsonl"), &calls);
     let local = parse_local_clients(opts).unwrap();
     assert_eq!(local.messages.iter().map(|m| m.input).sum::<i64>(), 600);

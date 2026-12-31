@@ -382,11 +382,12 @@ fn usage(session: &str, turn: &str, id: &str, message: &Value) -> Option<Unified
     )
 }
 
-// Both variants are cached before reconciliation. The capture index and four
-// buckets preserve the existing copy-deduplication policy for legacy streams.
+// The cached key must distinguish a turn envelope from a flat call even
+// when their counters match. The flat index distinguishes repeated calls.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Identity {
-    Capture(usize, [i64; 4]),
+    Flat(usize, [i64; 4]),
+    Envelope([i64; 4]),
     Call(String),
 }
 
@@ -400,7 +401,8 @@ pub(super) fn key(session: &str, turn: &str, id: Identity) -> String {
 
 #[derive(Default)]
 struct Turn {
-    captures: Vec<UnifiedMessage>,
+    flat: Vec<UnifiedMessage>,
+    envelopes: Vec<UnifiedMessage>,
     calls: Vec<(String, UnifiedMessage)>,
 }
 
@@ -412,25 +414,21 @@ fn total<'a>(messages: impl Iterator<Item = &'a UnifiedMessage>) -> TokenBreakdo
 }
 
 impl Turn {
-    // Two starts can be a flat stream and its single aggregate envelope.
-    // Keep the dated calls only when all buckets independently agree.
-    fn reconcile_captures(&mut self) {
-        if self.captures.iter().filter(|m| m.is_turn_start).count() != 2 {
-            return;
+    fn has_captures(&self) -> bool {
+        !self.flat.is_empty() || !self.envelopes.is_empty()
+    }
+
+    fn reconcile_captures(&mut self, native: &TokenBreakdown) -> TokenBreakdown {
+        let flat = total(self.flat.iter());
+        let mut captured = total(self.envelopes.iter());
+        captured += &flat;
+        // Preserve exact native matches. Otherwise, only a single
+        // exec.completed envelope matching every flat bucket is redundant.
+        if captured != *native && self.envelopes.len() == 1 && self.envelopes[0].tokens == flat {
+            self.envelopes.clear();
+            return flat;
         }
-        let aggregate = self.captures.iter().enumerate().position(|(index, m)| {
-            m.is_turn_start
-                && m.tokens
-                    == total(
-                        self.captures
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, other)| (i != index).then_some(other)),
-                    )
-        });
-        if let Some(index) = aggregate {
-            self.captures.remove(index);
-        }
+        captured
     }
 }
 
@@ -448,13 +446,14 @@ pub(crate) fn reconcile(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
             continue;
         };
         match id {
-            Identity::Capture(..) => {
+            Identity::Flat(..) | Identity::Envelope(..) => {
                 captured_sessions.insert(session.clone());
-                turns
-                    .entry((session, turn))
-                    .or_default()
-                    .captures
-                    .push(message);
+                let group = turns.entry((session, turn)).or_default();
+                if matches!(id, Identity::Envelope(..)) {
+                    group.envelopes.push(message);
+                } else {
+                    group.flat.push(message);
+                }
             }
             Identity::Call(id) => turns
                 .entry((session, turn))
@@ -468,9 +467,8 @@ pub(crate) fn reconcile(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
     // turn first claim, then choose a stable owner independent of scan order.
     let mut groups: Vec<_> = turns.into_iter().collect();
     groups.sort_by(|(a, x), (b, y)| {
-        x.captures
-            .is_empty()
-            .cmp(&y.captures.is_empty())
+        y.has_captures()
+            .cmp(&x.has_captures())
             .then_with(|| a.cmp(b))
     });
     let mut seen = HashSet::new();
@@ -486,18 +484,14 @@ pub(crate) fn reconcile(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
             let scope = (!id.starts_with("msg-")).then(|| session.clone());
             seen.insert((scope, id.clone(), m.timestamp))
         });
-        let wrapped = !group.captures.is_empty();
+        let wrapped = group.has_captures();
         if wrapped {
             let native = total(group.calls.iter().map(|(_, m)| m));
-            // Matching native calls prove the captures are complementary,
-            // even when one happens to equal the sum of the others.
-            if total(group.captures.iter()) != native {
-                group.reconcile_captures();
-                // A partial history must not inflate a complete capture.
-                if total(group.captures.iter()) != native {
-                    result.extend(group.captures);
-                    continue;
-                }
+            // A partial history must not inflate a complete capture.
+            if group.reconcile_captures(&native) != native {
+                result.extend(group.flat);
+                result.extend(group.envelopes);
+                continue;
             }
         }
         group.calls.sort_by_key(|(_, m)| m.timestamp);
