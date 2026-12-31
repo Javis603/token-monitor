@@ -1,0 +1,127 @@
+name: Publish engine prerelease
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  resolve:
+    if: github.repository == 'Javis603/token-monitor' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      hash: ${{ steps.release.outputs.hash }}
+      exists: ${{ steps.release.outputs.exists }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # GitHub paths filters consider only the first 300 changed files.
+      - id: plan
+        run: node scripts/ci/plan.js
+      - name: Verify any existing release before skipping it
+        if: github.event_name == 'workflow_dispatch' || steps.plan.outputs.engineChanged == 'true'
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/engine/check-published.js
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.exists == 'false'
+    uses: ./.github/workflows/engine-build.yml
+    with:
+      upload: true
+
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: tm-engine-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/tm-engine-*
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: tm-engine-*
+          merge-multiple: true
+          path: dist
+      - name: Authenticate the nine SHA-256 digests with Ed25519
+        env:
+          TM_ENGINE_MANIFEST_SIGNING_KEY: ${{ secrets.TM_ENGINE_MANIFEST_SIGNING_KEY }}
+        run: node scripts/engine/sign-release.js dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: engine-manifest
+          path: dist/manifest.json*
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [resolve, attest, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: engine-${{ needs.resolve.outputs.hash }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Recheck under the per-hash lock
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/engine/check-published.js
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: steps.release.outputs.exists == 'false'
+        with:
+          pattern: tm-engine-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: steps.release.outputs.exists == 'false'
+        with:
+          name: engine-manifest
+          path: dist
+      - name: Publish a new non-latest prerelease without updating existing assets
+        if: steps.release.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HASH: ${{ needs.resolve.outputs.hash }}
+        run: |
+          test "$(node scripts/engine/identity.js)" = "$HASH"
+          node scripts/engine/verify-release.js dist
+          gh release create "engine-$HASH" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "engine-$HASH" --notes "Token Monitor collection engine $HASH" \
+            --prerelease --latest=false dist/*
+          node scripts/engine/check-published.js --require-existing
