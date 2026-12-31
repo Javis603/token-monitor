@@ -142,6 +142,30 @@ impl Budget {
         Ok(out)
     }
 
+    fn number_key(&mut self, value: f64) -> Result<String> {
+        if value == 0.0 {
+            return self.text_copy("0");
+        }
+        let mut key = String::new();
+        key.try_reserve_exact(25)?;
+        if let Some(number) = serde_json::Number::from_f64(value) {
+            // serde_json gives shortest digits with ties to even. JS omits a final
+            // .0 and uses fixed notation across a wider range than serde_json.
+            write!(key, "{number}").map_err(|_| V8Error::Allocation)?;
+            if key.ends_with(".0") {
+                key.truncate(key.len() - 2);
+            } else if key.contains('e') && (1e-6..1e21).contains(&value.abs()) {
+                key.clear();
+                write!(key, "{value}").map_err(|_| V8Error::Allocation)?;
+            }
+        } else {
+            // Preserve the earlier decoder's non-finite names (NaN, inf, -inf).
+            write!(key, "{value}").map_err(|_| V8Error::Allocation)?;
+        }
+        self.bytes(key.len())?;
+        Ok(key)
+    }
+
     // The consumer needs an owned tree. Charge every allocation in both the
     // object table and expanded references, at the destination's depth.
     fn duplicate(&mut self, value: &V8Value, depth: usize) -> Result<V8Value> {
@@ -325,6 +349,11 @@ struct Decoder<'a> {
     budget: Budget,
 }
 
+enum PropertyKey {
+    Name(String),
+    Number(f64),
+}
+
 impl Decoder<'_> {
     fn value(&mut self, depth: usize) -> Result<V8Value> {
         let tag = self.wire.tag()?;
@@ -414,9 +443,12 @@ impl Decoder<'_> {
         Ok(V8Value::Set(entries))
     }
 
-    fn key(&mut self, depth: usize) -> Result<V8Value> {
+    fn key(&mut self, depth: usize) -> Result<PropertyKey> {
         match self.value(depth)? {
-            key @ (V8Value::String(_) | V8Value::Int(_)) => Ok(key),
+            V8Value::String(s) => Ok(PropertyKey::Name(s)),
+            // Both wire integer types are 32-bit and fit exactly in f64.
+            V8Value::Int(i) => Ok(PropertyKey::Number(i as f64)),
+            V8Value::Double(n) => Ok(PropertyKey::Number(n)),
             _ => Err(V8Error::Container),
         }
     }
@@ -424,16 +456,9 @@ impl Decoder<'_> {
     fn object(&mut self, depth: usize) -> Result<V8Value> {
         let mut fields = Vec::new();
         while !self.wire.end(b'{') {
-            let key = match self.value(depth)? {
-                V8Value::String(s) => s,
-                V8Value::Int(i) => {
-                    let mut s = String::new();
-                    s.try_reserve_exact(11)?;
-                    write!(s, "{i}").map_err(|_| V8Error::Allocation)?;
-                    self.budget.bytes(s.len())?;
-                    s
-                }
-                _ => return Err(V8Error::Container),
+            let key = match self.key(depth)? {
+                PropertyKey::Name(s) => s,
+                PropertyKey::Number(n) => self.budget.number_key(n)?,
             };
             push(&mut fields, (key, self.value(depth)?))?;
         }
@@ -481,8 +506,8 @@ impl Decoder<'_> {
         while !self.wire.end(b'@') {
             let key = self.key(depth)?;
             let item = self.value(depth)?;
-            if let V8Value::Int(i) = key {
-                if (0..len as i64).contains(&i) {
+            if let PropertyKey::Number(i) = key {
+                if (0.0..len as f64).contains(&i) && i.fract() == 0.0 {
                     push(&mut present, (i as usize, item))?;
                 }
             }
@@ -670,6 +695,68 @@ mod tests {
             String("�🚀�".into())
         );
         assert!(deserialize_blink(&record(b"c\x01X")).is_err());
+    }
+
+    #[test]
+    fn node_serializes_large_object_indexes_as_doubles() {
+        // node:v8.serialize({ [index]: true }) for 2**31 and 2**32 - 2.
+        for (bytes, key) in [
+            (b"\xff\x0foN\0\0\0\0\0\0\xe0\x41T{\x01", "2147483648"),
+            (
+                b"\xff\x0foN\0\0\xc0\xff\xff\xff\xef\x41T{\x01",
+                "4294967294",
+            ),
+        ] {
+            assert_eq!(
+                deserialize_blink(bytes).unwrap(),
+                Object(vec![(key.into(), Bool(true))])
+            );
+            reject_prefixes(bytes);
+            let limits = V8Limits {
+                max_bytes: 19,
+                ..V8Limits::default()
+            };
+            assert_eq!(decode(bytes, limits), Err(V8Error::ByteCap { cap: 19 }));
+        }
+    }
+
+    #[test]
+    fn double_property_names_follow_javascript_number_formatting() {
+        for (number, expected) in [
+            (-0.0_f64, "0"),
+            (-17.0, "-17"),
+            (-0.125, "-0.125"),
+            (0.000001, "0.000001"),
+            (1e-7, "1e-7"),
+            (1e20, "100000000000000000000"),
+            (1e21, "1e+21"),
+            (1_250_040_323_039_727.0 + 0.25, "1250040323039727.2"),
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            let mut bytes = b"oN".to_vec();
+            bytes.extend(number.to_le_bytes());
+            bytes.extend(b"T{\x01");
+            assert_eq!(read(&bytes), Object(vec![(expected.into(), Bool(true))]));
+        }
+    }
+
+    #[test]
+    fn double_array_properties_only_fill_integral_in_bounds_sparse_indexes() {
+        let mut dense = b"A\x01TN".to_vec();
+        dense.extend(2147483648_f64.to_le_bytes());
+        dense.extend(b"F$\x01\x01");
+        assert_eq!(read(&dense), Array(vec![Bool(true)]));
+
+        let mut sparse = b"a\x03".to_vec();
+        for key in [-0.0_f64, 2.0, -1.0, 1.5, 4294967294.0] {
+            sparse.push(b'N');
+            sparse.extend(key.to_le_bytes());
+            sparse.push(b'T');
+        }
+        sparse.extend(b"@\x05\x03");
+        assert_eq!(read(&sparse), Array(vec![Bool(true), Hole, Bool(true)]));
     }
 
     #[test]
