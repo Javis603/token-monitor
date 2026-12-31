@@ -577,6 +577,21 @@ test('repeated Dashboard restores reuse the intended size when Windows rounds fr
   }
 });
 
+test('a native restore and resize leave no stale size for the Dashboard Restore button', () => {
+  const fixture = dashboardWindowFixture('win32');
+  const win = fixture.open();
+  fixture.ready(win);
+
+  fixture.toggleMaximized(win);
+  win.unmaximize();
+  win.setSize(980, 640);
+  win.maximize();
+
+  fixture.toggleMaximized(win);
+  assert.equal(win.isMaximized(), false);
+  assert.deepEqual(win.getSize(), [980, 640]);
+});
+
 test('preload exposes the dashboard IPC surface', () => {
   const preload = read('src', 'electron', 'preload.js');
   assert.match(preload, /openDashboard: \(\) => ipcRenderer\.invoke\('dashboard:open'\)/);

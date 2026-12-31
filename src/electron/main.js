@@ -7372,7 +7372,10 @@ function createDashboardWindow({ playRecap = false } = {}) {
   if (process.platform === 'win32') {
     const publishMaximized = () => win.webContents.send('dashboard:maximized', win.isMaximized());
     win.on('maximize', publishMaximized);
-    win.on('unmaximize', publishMaximized);
+    win.on('unmaximize', () => {
+      dashboardRestoreSizes.delete(win);
+      publishMaximized();
+    });
   }
   win.webContents.once('did-finish-load', () => applyZoomFactor(win, previewZoomFactor ?? settings.zoomFactor));
   win.webContents.on('before-input-event', (event, input) => handleZoomShortcut(event, input, win));
@@ -9034,7 +9037,6 @@ app.whenReady().then(() => {
     if (win.isMaximized()) {
       const size = dashboardRestoreSizes.get(win);
       win.unmaximize();
-      dashboardRestoreSizes.delete(win);
       // Electron can round the native restore rectangle outward on each
       // toggle at fractional DPI. Reuse the intended size and native position.
       if (size) {
