@@ -20,7 +20,8 @@
   /** @type {{
    *   systemRead(request:{prefs:true}): Promise<Prefs|null>,
    *   systemRead(request:{deviceInfo:true}): Promise<import('./charts').DeviceInfo|null>,
-   *   systemRead(request:{rank:boolean,field?:string,needIo:boolean,fleet:boolean,since?:number,revision?:number,icons?:number[]}): Promise<SystemSnapshot|null>,
+   *   systemRead(request:{storageOnly:true}): Promise<SystemReading['storage']>,
+   *   systemRead(request:{rank:boolean,field?:string,needIo:boolean,needStorage:boolean,fleet:boolean,since?:number,revision?:number,icons?:number[]}): Promise<SystemSnapshot|null>,
    *   systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>,
    *   onSystemPrefs(listener:(prefs:Prefs|null) => void): void
    * }} */
@@ -42,11 +43,12 @@
     sysRam:['memory','ram',ink('#7550b3','#b69afa'),'M232 52H24A20 20 0 0 0 4 72v128a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h24v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0V72a20 20 0 0 0-20-20M28 76h200v88H28Zm92 64v-40a12 12 0 0 0-12-12H56a12 12 0 0 0-12 12v40a12 12 0 0 0 12 12h52a12 12 0 0 0 12-12m-24-12H68v-16h28Zm52 24h52a12 12 0 0 0 12-12v-40a12 12 0 0 0-12-12h-52a12 12 0 0 0-12 12v40a12 12 0 0 0 12 12m12-40h28v16h-28Z'],
     sysGpu:['GPU','gpu',ink('#2767ab','#7fbaff'),'M232 44H16A12 12 0 0 0 4 56v152a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h84a20 20 0 0 0 20-20V64a20 20 0 0 0-20-20m-4 128H28V68h200Zm-52-12a40 40 0 1 0-40-40a40 40 0 0 0 40 40m0-56a16 16 0 1 1-16 16a16 16 0 0 1 16-16m-96 56a40 40 0 1 0-40-40a40 40 0 0 0 40 40m0-56a16 16 0 1 1-16 16a16 16 0 0 1 16-16'],
     sysNet:['network','rx',ink('#006e87','#5cd4eb'),'M120.49 167.51a12 12 0 0 1 0 17l-32 32a12 12 0 0 1-17 0l-32-32a12 12 0 1 1 17-17L68 179V48a12 12 0 0 1 24 0v131l11.51-11.52a12 12 0 0 1 16.98.03m96-96l-32-32a12 12 0 0 0-17 0l-32 32a12 12 0 0 0 17 17L164 77v131a12 12 0 0 0 24 0V77l11.51 11.52a12 12 0 0 0 17-17Z','tx','down','up'],
-    sysDisk:['disk','read',ink('#a04b0e','#ffb072'),'M224 60H32a20 20 0 0 0-20 20v96a20 20 0 0 0 20 20h192a20 20 0 0 0 20-20V80a20 20 0 0 0-20-20m-4 112H36V84h184Zm-56-44a16 16 0 1 1 16 16a16 16 0 0 1-16-16','write','read','write'],
+    sysDisk:['diskIO','read',ink('#a04b0e','#ffb072'),'M224 60H32a20 20 0 0 0-20 20v96a20 20 0 0 0 20 20h192a20 20 0 0 0 20-20V80a20 20 0 0 0-20-20m-4 112H36V84h184Zm-56-44a16 16 0 1 1 16 16a16 16 0 0 1-16-16','write','read','write'],
   };
+  const storageIcon = [ink('#95620c','#ebbf72'),'M208 36H48a20 20 0 0 0-20 20v144a20 20 0 0 0 20 20h160a20 20 0 0 0 20-20V56a20 20 0 0 0-20-20m-4 24v56H52V60ZM52 196v-56h152v56ZM160 88a16 16 0 1 1 16 16a16 16 0 0 1-16-16m32 80a16 16 0 1 1-16-16a16 16 0 0 1 16 16'];
   const fleetIcon = ['currentColor','M224 72h-12v-8a28 28 0 0 0-28-28H40a28 28 0 0 0-28 28v88a28 28 0 0 0 28 28h96v12a28 28 0 0 0 28 28h60a28 28 0 0 0 28-28v-92a28 28 0 0 0-28-28M40 156a4 4 0 0 1-4-4V64a4 4 0 0 1 4-4h144a4 4 0 0 1 4 4v8h-24a28 28 0 0 0-28 28v56Zm188 36a4 4 0 0 1-4 4h-60a4 4 0 0 1-4-4v-92a4 4 0 0 1 4-4h60a4 4 0 0 1 4 4Zm-104 16a12 12 0 0 1-12 12H88a12 12 0 0 1 0-24h24a12 12 0 0 1 12 12m88-84a12 12 0 0 1-12 12h-12a12 12 0 0 1 0-24h12a12 12 0 0 1 12 12']
   const keys = Object.keys(metrics);
-  const label = (/** @type {string} */ key) => ['sysCpu','sysGpu'].includes(key) ? metrics[key][0] : t(key==='sysFleet'?'fleet':metrics[key][0]);
+  const label = (/** @type {string} */ key) => ['sysCpu','sysGpu'].includes(key) ? metrics[key][0] : t(key==='sysFleet'?'fleet':key==='sysStorage'?'storage':metrics[key][0]);
   /** @type {Map<string,SystemReading[]>} */
   const histories = new Map();
   /** @type {Set<HTMLElement>} */
@@ -87,7 +89,7 @@
   }
   /** @param {string} key */
   function icon(key,monochrome=false) {
-    const [color,d] = key==='sysFleet'?fleetIcon:[metrics[key][2],metrics[key][3]];
+    const [color,d] = key==='sysFleet'?fleetIcon:key==='sysStorage'?storageIcon:[metrics[key][2],metrics[key][3]];
     const node = svg('svg',{viewBox:'0 0 256 256',width:18,height:18,'aria-hidden':true});
     node.append(svg('path',{d,fill:monochrome?'currentColor':color}));
     return node;
@@ -96,6 +98,7 @@
   function fmt(key,n,short=false) {
     if (n==null || !Number.isFinite(n)) return '—';
     if (key==='cpu'||key==='gpu') return Math.round(n)+'%';
+    if (key==='storage') return Number((n/1e9).toFixed(1))+' GB';
     if (key==='ram') {
       const unit = n>=2**30 ? 3 : n>=2**20 ? 2 : n>=1024 ? 1 : 0;
       const amount = n/1024**unit;
@@ -170,6 +173,13 @@
       item.append(el('b','',fmt('ram',row.total-row.ram)));
       bar.append(item);
     }
+    if (row.deviceId!==snapshot?.localDeviceId && row.storage) {
+      const item=el('div','sm-storage',t('storage'));
+      const used=el('b','',fmt('cpu',storagePercent(row.storage))+' ');
+      used.append(storageFree(row.storage.free));
+      item.append(used);
+      bar.append(item);
+    }
     return bar;
   }
   /** @param {{pid:number, name:string, icon?:string}} task */
@@ -197,7 +207,7 @@
   }
   /** @type {string[]} */
   let fleetOrder = [];
-  /** @type {SystemField|'ai'|'default'} */
+  /** @type {SystemField|'storage'|'ai'|'default'} */
   let compare = 'default';
   const panel = pane && host.createProcessPanel({
     el, button, svg, t, fmt, processName, chartTip, icon, label, metrics,
@@ -212,7 +222,7 @@
     const rail=el('div','sm-track');
     const bar=el('div','');
     bar.style.width=clampPercent(percent)+'%';
-    bar.style.background=metrics[key][2];
+    bar.style.background=key==='sysStorage'?'var(--sm-storage)':metrics[key][2];
     rail.append(bar);
     return rail;
   }
@@ -283,12 +293,23 @@
     sessions.setAttribute('aria-label',t('sessions')+' '+count);
     return sessions;
   }
+  const usageKeys = ['sysCpu','sysRam','sysGpu'];
+  const transferKeys = ['sysNet','sysDisk'];
+  const fleetUsage = [...usageKeys,'sysStorage'];
+  /** @param {number} free */
+  function storageFree(free) {
+    return el('small','sm-dim',translate('system.storageFree',{size:fmt('storage',free)}));
+  }
+  /** @param {SystemReading['storage']} storage */
+  function storagePercent(storage) {
+    return storage ? (storage.total-storage.free)*100/storage.total : null;
+  }
   function fleetSort() {
     const sort=el('div','sm-range sm-fleet-sort');
     sort.setAttribute('role','group');
     sort.setAttribute('aria-label',translate('leaderboard.sort'));
-    for (const key of ['default',...keys,'ai']) {
-      const field=key==='default' || key==='ai' ? key : metrics[key][1];
+    for (const key of ['default',...fleetUsage,...transferKeys,'ai']) {
+      const field=key==='default' || key==='ai' ? key : key==='sysStorage' ? 'storage' : metrics[key][1];
       const active=field===compare;
       const caption=key==='default'?t('defaultOrder'):key==='ai'?'tok/s':label(key);
       const tab=button('sm-option'+(active?' on':''),caption+(active && field!=='default'?' ↓':''),()=>{
@@ -304,27 +325,43 @@
   /** @param {SystemReading} row */
   function deviceReadings(row) {
     const grid=el('div','sm-peer-metrics');
-    for (const key of keys) {
-      const [,field,,,other,primary='',secondary=''] = metrics[key];
+    for (const key of fleetUsage) {
       const item=el('div','sm-peer-metric');
-      const n=row[field];
-      item.append(title(key));
-      if (other) {
-        for (const [caption,value] of /** @type {const} */ ([[primary,n],[secondary,row[other]]])) {
-          const line=el('div','sm-io');
-          line.append(el('small','sm-dim',t(caption)),el('b','',fmt(field,value)));
-          item.append(line);
-        }
-      } else {
-        const percent=percentOf(key,row);
-        const line=el('div','sm-peer-number');
-        line.append(el('strong','',fmt('cpu',percent)));
-        if (field==='ram') line.append(el('small','sm-dim',fmt(field,n)+' / '+fmt(field,row.total)));
-        item.append(line,usageBar(key,percent));
-      }
+      const storage=key==='sysStorage';
+      const percent=storage ? storagePercent(row.storage) : percentOf(key,row);
+      const line=el('div','sm-peer-number');
+      line.append(el('strong','',fmt('cpu',percent)));
+      if (key==='sysRam') line.append(el('small','sm-dim',fmt('ram',row.ram)+' / '+fmt('ram',row.total)));
+      if (storage && row.storage) line.append(storageFree(row.storage.free));
+      item.append(title(key),line,usageBar(key,percent));
       grid.append(item);
     }
-    return grid;
+    const transfers=el('div','sm-transfers');
+    const samples=recent(row);
+    for (const key of transferKeys) {
+      const [,first,color,,second]=metrics[key];
+      if (!second) continue;
+      const group=el('div','sm-transfer-group');
+      group.style.setProperty('--ink',color);
+      const plot=el('div','sm-transfer-plot');
+      const peak=samples.reduce((max,p)=>Math.max(max,p[first]??0,p[second]??0),1);
+      for (const field of [first,second]) {
+        const item=el('div','sm-transfer');
+        item.dataset.field=field;
+        const [amount,unit]=fmt(field,row[field]).split(' ');
+        const rate=el('div','sm-transfer-rate');
+        rate.append(el('b','',amount));
+        if (unit) rate.append(el('small','',unit));
+        item.append(el('div','sm-title',t('transfer.'+field)),rate);
+        group.append(item);
+        const trace=spark('sm-spark');
+        paintSpark(trace,samples,p=>p[field]==null?null:p[field]*100/peak);
+        plot.append(trace);
+      }
+      group.append(plot);
+      transfers.append(group);
+    }
+    return [grid,transfers];
   }
   /** @param {string} id @param {SystemReading|undefined} row @param {Machine|undefined} machine @param {string} status */
   function peerCard(id,row,machine,status) {
@@ -349,7 +386,7 @@
       head.append(rate);
     }
     card.append(head);
-    if (row) card.append(deviceReadings(row));
+    if (row) card.append(...deviceReadings(row));
     return card;
   }
   /** @param {boolean} compact */
@@ -369,6 +406,11 @@
           if (field==='ai') return machines.find(m=>m.deviceId===id)?.liveTokPerSec ?? -1;
           const r=readings.get(id);
           if (!r) return -2;
+          if (field==='storage') return storagePercent(r.storage) ?? -1;
+          if (field==='rx' || field==='read') {
+            const other=field==='rx'?r.tx:r.write;
+            return r[field]==null && other==null ? -1 : (r[field]??0)+(other??0);
+          }
           return field==='ram'?r.ram/r.total:r[field] ?? -1;
         };
         ids=fleetOrder.toSorted((a,b)=>score(b)-score(a));
@@ -587,22 +629,30 @@
   }
   // Home reuses its own rows and meters; only
   // the readings change each second, so the markup is built once and updated.
-  const usageKeys = ['sysCpu','sysRam','sysGpu'];
   /** @param {Node} node @param {string} text */
   function setText(node,text) {
     if (node.textContent!==text) node.textContent=text;
   }
   /** @param {ParentNode} node @param {string} selector */
   const child = (node,selector) => /** @type {HTMLElement} */ (node.querySelector(selector));
-  // A last-minute trace on a fixed 0–100% scale; a sampling pause leaves a gap.
+  // Anchor the minute to the last recorded sample, not the time of the Hub poll.
+  /** @param {SystemReading} row */
+  function recent(row) {
+    const list=history(row.deviceId);
+    const start=(list.at(-1)?.at ?? row.at)-60000;
+    return list.slice(list.findLastIndex(p=>p.at<start)+1);
+  }
   /** @param {string} cls */
   function spark(cls) {
     const node = svg('svg',{class:cls,viewBox:'0 0 60 100',preserveAspectRatio:'none','aria-hidden':true});
     node.append(svg('path',{class:'sm-spark-area'}),svg('path',{class:'sm-spark-line'}));
     return node;
   }
-  /** @param {Element} node @param {string} key @param {SystemReading} row */
-  function paintSpark(node,key,row) {
+  /** @param {Element} node @param {SystemReading[]} samples @param {(p:SystemReading)=>number|null} value */
+  function paintSpark(node,samples,value) {
+    const end=samples.at(-1);
+    if (!end) return;
+    const gap=end.deviceId===snapshot?.localDeviceId?3000:18500;
     let line = '', area = '';
     /** @type {[number,number][]} */
     let run = [];
@@ -615,12 +665,11 @@
     };
     /** @type {SystemReading|undefined} */
     let last;
-    for (const point of history(row.deviceId)) {
-      const age = (row.at-point.at)/1000;
-      const percent = percentOf(key,point);
-      if (age>61) continue;
+    for (const point of samples) {
+      const age = (end.at-point.at)/1000;
+      const percent = value(point);
       if (!Number.isFinite(percent)) { flush(); continue; }
-      if (last && point.at-last.at>3000) flush();
+      if (last && point.at-last.at>gap) flush();
       const x = +(60-Math.max(0,age)).toFixed(2), y = +(100-clampPercent(percent)).toFixed(1);
       run.push([x,y]);
       last = point;
@@ -633,8 +682,9 @@
   /** @param {ParentNode} node @param {SystemReading} row */
   function paintRates(node,row) {
     for (const value of /** @type {NodeListOf<HTMLElement>} */ (node.querySelectorAll('[data-field]'))) {
-      const field = /** @type {SystemField} */ (value.dataset.field);
-      setText(value,fmt(field,row[field]));
+      const field = /** @type {SystemField|'used'|'free'} */ (value.dataset.field);
+      setText(value,field==='used' ? fmt('cpu',storagePercent(row.storage)) :
+        field==='free' ? fmt('storage',row.storage?.free) : fmt(field,row[field]));
     }
   }
   /** @param {HTMLElement} node */
@@ -647,17 +697,22 @@
       stats.append(stat);
     }
     node.replaceChildren(stats);
-    for (const key of ['sysNet','sysDisk']) {
-      const [,field,,,other='',a='',b=''] = metrics[key];
+    /** @param {string} field @param {string} name */
+    function pair(field,name) {
+      const item = el('span','sm-rate');
+      const value = el('span','home-list-value');
+      value.dataset.field = field;
+      item.append(el('span','sm-rate-name',t(name)),value);
+      return item;
+    }
+    for (const key of [...transferKeys,'sysStorage']) {
       const line = el('div','sm-home-rate');
       line.dataset.key = key;
       line.append(el('span','home-list-sub',label(key)));
-      for (const [k,name] of [[field,a],[other,b]]) {
-        const pair = el('span','sm-rate');
-        const value = el('span','home-list-value');
-        value.dataset.field = k;
-        pair.append(el('span','sm-rate-name',t(name)),value);
-        line.append(pair);
+      if (key==='sysStorage') line.append(pair('used','used'),pair('free','free'));
+      else {
+        const [,field,,,other='',a='',b=''] = metrics[key];
+        line.append(pair(field,a),pair(other,b));
       }
       node.append(line);
     }
@@ -669,15 +724,16 @@
       homeParts(node);
       node.dataset.lang=document.documentElement.lang;
     }
+    const samples=recent(row);
     for (const stat of /** @type {NodeListOf<HTMLElement>} */ (node.querySelectorAll('.sm-home-stat'))) {
       const key = /** @type {string} */ (stat.dataset.key);
       setText(child(stat,'.sm-home-value'),usageValue(key,row));
-      paintSpark(child(stat,'.sm-spark'),key,row);
+      paintSpark(child(stat,'.sm-spark'),samples,p=>percentOf(key,p));
     }
     paintRates(node,row);
   }
-  /** @param {HTMLElement} node */
-  function paintMeter(node) {
+  /** @param {HTMLElement} node @param {SystemReading['storage']} [storage] */
+  function paintMeter(node,storage=snapshot?.local?.storage) {
     const key = /** @type {string} */ (node.dataset.key), mode = node.getAttribute('mode');
     const row = snapshot?.local;
     if (mode==='home') {
@@ -692,6 +748,16 @@
         node.replaceChildren(title(key),list);
         list.scrollTop = scroll;
       }
+      else if (key==='sysStorage') {
+        const head=title(key);
+        if (!storage) return node.replaceChildren(head,el('span','sm-dim',t('unavailable')));
+        const percent=storagePercent(storage);
+        head.append(el('b','',fmt('cpu',percent)));
+        const sizes=el('div','sm-between sm-dim');
+        sizes.append(el('span','',t('used')+' '+fmt('storage',storage.total-storage.free)+' / '+fmt('storage',storage.total)),
+          el('span','',t('free')+' '+fmt('storage',storage.free)));
+        node.replaceChildren(head,usageBar(key,percent),sizes);
+      }
       else if (row) node.replaceChildren(focus(key,row,node));
       else node.replaceChildren(title(key),el('span','sm-dim',t('unavailable')));
       return;
@@ -703,10 +769,22 @@
       node.ariaLabel = label(key)+' · '+count;
       return;
     }
+    if (key==='sysStorage') {
+      const percent=storagePercent(storage);
+      node.ariaLabel=label(key)+' · '+t('used');
+      setText(value,fmt('cpu',percent));
+      paintRing(node,percent);
+      return;
+    }
     const [,field,,,,a] = metrics[key];
     const n = row?.[field];
     const fraction = row && n!=null ? (field==='ram'?n/row.total*100:a?n/Math.max(1,...history(row.deviceId).map(p=>p[field] ?? 0))*100:n) : null;
     node.ariaLabel = label(key)+(a?' · '+t(a):'');
+    setText(value,fmt(field,n,true));
+    paintRing(node,fraction);
+  }
+  /** @param {HTMLElement} node @param {number|null} fraction */
+  function paintRing(node,fraction) {
     const arc = /** @type {SVGElement|null} */ (node.querySelector('.edge-dock-ring-fill'));
     if (arc) {
       const percent = clampPercent(fraction);
@@ -714,7 +792,6 @@
       arc.style.transition = moving() ? '' : 'none';
       arc.setAttribute('stroke-dashoffset',String(Number(arc.getAttribute('stroke-dasharray'))*(1-percent/100)));
     }
-    setText(value,fmt(field,n,true));
   }
   const shown = (/** @type {HTMLElement} */ node) => node.checkVisibility() && !node.closest('.shell.settings-open');
   function paint() {
@@ -773,6 +850,12 @@
     }
     busy = true;
     try {
+      // A storage-only Dock needs neither live counters nor a Hub snapshot.
+      if (!enabled && visible.every(n=>n.dataset.key==='sysStorage')) {
+        const storage = await api.systemRead({storageOnly:true});
+        if (started===session) for (const node of visible) paintMeter(node,storage);
+        return;
+      }
       const bubble = visible.find(n=>n.getAttribute('mode')==='bubble');
       const metric = bubble?.dataset.key;
       const localId = snapshot?.localDeviceId;
@@ -789,7 +872,8 @@
       });
       /** @type {{revision?:number, icons?:number[]}} */
       const processRequest = enabled && rank ? panel.request() : {};
-      const next = await api.systemRead({rank,field,needIo,...processRequest,
+      const needStorage = Boolean(fleetView) || visible.some(n=>n.getAttribute('mode')==='home' || n.dataset.key==='sysStorage');
+      const next = await api.systemRead({rank,field,needIo,needStorage,...processRequest,
         fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
       if (started === session && next && acceptGeneration(next.generation)) {
         if (enabled && rank && next.local) panel.update(next);
@@ -802,7 +886,7 @@
       }
     } catch {
       if (started !== session) return;
-      if (snapshot && meters.size) clearSnapshot();
+      if (meters.size) clearSnapshot();
       // A paused view keeps its toolbar, so Resume stays available.
       if (enabled && !paused) pane?.replaceChildren(el('p','sm-dim',t('unavailable')));
     } finally {
@@ -902,7 +986,8 @@
     /** @param {string} key @param {string} [id] */
     focus(key,id) {
       scope='all';
-      if (keys.includes(key)) panel.select(key);
+      if (key==='sysStorage') panel.reset();
+      else if (keys.includes(key)) panel.select(key);
       selected=key==='sysFleet'?'':id || snapshot?.localDeviceId || '';
       paused=false;
       if (enabled) { paint(); refresh(); }
@@ -920,7 +1005,7 @@
       } else if (mode==='rail') {
         const mark = el('span','edge-dock-mark sm-rail-mark');
         mark.append(icon(key,true));
-        node.append(/** @type {NonNullable<typeof ringNode>} */ (ringNode)(0,metrics[key][2],mark),el('span','edge-dock-value','—'));
+        node.append(/** @type {NonNullable<typeof ringNode>} */ (ringNode)(0,key==='sysStorage'?storageIcon[0]:metrics[key][2],mark),el('span','edge-dock-value','—'));
       }
       return node;
     },

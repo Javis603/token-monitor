@@ -195,8 +195,19 @@ function dashboardFixture(t) {
   const url = pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/dashboard/dashboard.html')).href;
   const event = { senderFrame: frame, sender: { mainFrame: frame, getURL: () => url } };
   t.after(() => app.emit('will-quit'));
-  return { close, read: (/** @type {{deviceInfo?:boolean,rank?:boolean}} */ request = { deviceInfo: true }) => handlers.get('system:read')(event, request) };
+  return { close, read: (/** @type {{deviceInfo?:boolean,rank?:boolean,storageOnly?:boolean}} */ request = { deviceInfo: true }) => handlers.get('system:read')(event, request) };
 }
+
+test('storage-only reads use the volume cache without starting a worker', async t => {
+  const storage = require('../../src/shared/system/storage');
+  const capacity = { total: 1000e9, free: 320e9 };
+  t.mock.method(storage, 'current', () => capacity);
+  const { read } = dashboardFixture(t);
+  const onWorker = () => assert.fail('storage started a sampler');
+  process.on('worker', onWorker);
+  t.after(() => process.off('worker', onWorker));
+  assert.deepEqual(await read({ storageOnly: true }), capacity);
+});
 
 test('disabling the monitor cancels a device-only read and stops its worker', async t => {
   const { read, close } = dashboardFixture(t);

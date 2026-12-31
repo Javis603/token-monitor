@@ -387,7 +387,7 @@ test('the add menu groups unpinned system monitors separately from usage', () =>
   const previous = global.document;
   global.document = { createElement: tag => new Element(tag), activeElement: null };
   try {
-    const metrics = ['sysCpu', 'sysRam', 'sysGpu', 'sysNet', 'sysDisk', 'sysFleet'];
+    const metrics = ['sysCpu', 'sysRam', 'sysGpu', 'sysNet', 'sysDisk', 'sysStorage', 'sysFleet'];
     const all = node => [node, ...node.children.flatMap(all)];
     for (const pinned of [0, 1, metrics.length]) {
       let systemMonitorEnabled = true;

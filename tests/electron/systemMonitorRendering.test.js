@@ -173,7 +173,7 @@ test('sensor and expanded chart updates preserve the process list until the next
   const panel=context.window.createProcessPanel({
     el,button:()=>el('button'),processName:()=>el('span'),t:String,fmt:String,label:String,
     metrics:{sysCpu:['','cpu','green'],sysGpu:['','gpu','blue'],sysRam:['','ram','purple'],sysDisk:['','read','orange']},
-    icon:()=>el('svg'),readDevice:async()=>({gpu:'GPU',uptime:1}),
+    icon:()=>el('svg'),readDevice:async()=>({gpu:'GPU',uptime:1,storage:{total:500e9,free:80e9}}),
     focus:()=>el('div','detail'),selectMetric(){}
   });
   const local={at:1000,cpu:20,gpu:10},processes=[{pid:1,group:1,name:'App',app:'App',cpu:1}];
@@ -181,6 +181,7 @@ test('sensor and expanded chart updates preserve the process list until the next
   const root=panel.view(local,1);
   await new Promise(resolve=>setImmediate(resolve));
   const first=()=>root.querySelector('.sm-results').firstChild;
+  assert.equal(root.querySelector('.sm-storage .sm-spec-head').textContent,'storage84%');
   assert.equal(root.querySelector('.sm-table').style.getPropertyValue('--rank'),'green');
   const original=first();
   panel.update({local,sensors:{gpuPower:2}});

@@ -7471,7 +7471,7 @@ function restoredDashboardBounds() {
 }
 
 function showSystemMetric(metric) {
-  if (!systemMonitor || screenUiSuspended || !['sysCpu','sysRam','sysGpu','sysDisk','sysNet','sysFleet'].includes(metric)) return;
+  if (!systemMonitor || screenUiSuspended || !['sysCpu','sysRam','sysGpu','sysDisk','sysNet','sysStorage','sysFleet'].includes(metric)) return;
   const win = createDashboardWindow();
   if (dashboardWindowReady) win.webContents.send('system:focus',metric);
   else win.pendingSystemMetric = metric;

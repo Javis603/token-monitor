@@ -269,11 +269,12 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     panel.append(system);
     /** @param {string} key @param {string} [model] */
     function meter(key,model='') {
-      const item=el('div','sm-spec');
-      item.style.setProperty('--ink',metrics[key][2]);
+      const storage=key==='sysStorage';
+      const item=el('div',storage?'sm-spec sm-storage':'sm-spec');
+      item.style.setProperty('--ink',storage?'var(--sm-storage)':metrics[key][2]);
       const head=el('div','sm-spec-head');
       const percent=el('b','');
-      head.append(icon(key),el('b','',label(key)),el('span','sm-dim',model),percent);
+      head.append(icon(key),el('b','',storage?t('storage'):label(key)),el('span','sm-dim',model),percent);
       const track=el('div','sm-track');
       const fill=el('div','');
       track.setAttribute('aria-hidden','true');
@@ -350,7 +351,7 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     }
     const memory=capacity('sysRam',n=>fmt('ram',n));
     if (info.storage) {
-      const disk=capacity('sysDisk',n=>Number((n/1e9).toFixed(1))+' GB');
+      const disk=capacity('sysStorage',n=>fmt('storage',n));
       disk(info.storage.total-info.storage.free,info.storage.total);
     }
     updateMeters=()=>{

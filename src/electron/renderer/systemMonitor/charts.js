@@ -5,7 +5,7 @@
 /**
  * A reading arrives over IPC or from the Hub; any measured field may be missing.
  * @typedef {ReturnType<typeof import('../../../shared/system/sampler').createSampler>} Sampler
- * @typedef {ReturnType<Sampler['sample']> & {deviceId:string, at:number}} SystemReading
+ * @typedef {ReturnType<Sampler['sample']> & {deviceId:string, at:number, storage?:DeviceInfo['storage']}} SystemReading
  * @typedef {'cpu'|'ram'|'gpu'|'rx'|'tx'|'read'|'write'} SystemField
  * @typedef {Awaited<ReturnType<ReturnType<typeof import('../../systemMonitor/device.mts').deviceReader>>>} DeviceInfo
  * @typedef {Partial<ReturnType<typeof import('../../systemMonitor/appleSensors.mts').sensorValues> & import('../../systemMonitor/hostSensors.mts').HostSensors>} Sensors
