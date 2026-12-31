@@ -57,6 +57,20 @@ function nonBlankEnvPath(name, fallback, env = process.env) {
   return typeof value === 'string' && value.trim() ? value : fallback;
 }
 
+// Match the engine's GeminiHome resolution. Older installations point the
+// override directly at .gemini. Antigravity always uses the raw override.
+function geminiSessionsDir(home, env) {
+  const root = nonBlankEnvPath('GEMINI_CLI_HOME', null, env);
+  const current = path.join(root || home, '.gemini', 'tmp');
+  if (!root) return current;
+  const isDirectory = (dir) => {
+    try { return fs.statSync(dir).isDirectory(); }
+    catch { return false; }
+  };
+  const legacy = path.join(root, 'tmp');
+  return !isDirectory(current) && isDirectory(legacy) ? legacy : current;
+}
+
 function absoluteEnvPath(name, fallback, env = process.env) {
   const value = env[name];
   return typeof value === 'string' && path.isAbsolute(value) ? value : fallback;
@@ -330,8 +344,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     byClient.antigravity.push(...dirs.map(dir => ({ id: ANTIGRAVITY_ACP_SOURCE_ID, dir, optional: true })));
   }
   // Antigravity keeps its own roots under this home; do not watch `.gemini` itself.
-  const geminiHome = nonBlankEnvPath('GEMINI_CLI_HOME', path.join(tokscaleHome, '.gemini'), env);
-  add('gemini', ['gemini-sessions', path.join(geminiHome, 'tmp')]);
+  if (enabled.has('gemini')) add('gemini', ['gemini-sessions', geminiSessionsDir(tokscaleHome, env)]);
   // A whitespace-only KIMI_CODE_HOME counts as unset, matching tokscale: it
   // joins `sessions` onto the raw value, so a blank export would resolve to the
   // root-level /sessions and hide the real one.

@@ -564,7 +564,8 @@ async function collectHistoryOnce(options) {
         todayKey,
         capDays,
         reconcileQoderHistory,
-        onQoderLiveDays: options.onQoderLiveDays,
+        onReconciledLiveDays: reconcileQoderHistory || (!failureCode && clients.split(',').includes('fx'))
+          ? options.onReconciledLiveDays : undefined,
         writeEnabled: options.dailyHistoryArchiveWriteEnabled
       });
       const parsed = parseGraphResult(scopeGraph(retainedGraph));
@@ -1418,7 +1419,7 @@ async function collectUsageOnce(options) {
       env: options.env || options.sessionMetadataDeps?.env,
       platform: options.platform,
       qoderHistoryChanged: options.qoderHistoryChanged,
-      onQoderLiveDays: options.onQoderLiveDays,
+      onReconciledLiveDays: options.onReconciledLiveDays,
       pricingRevision: options.pricingRevision,
       customPricingActive: options.customPricingActive,
       onHistoryStatus: options.onHistoryStatus,
@@ -2515,7 +2516,7 @@ function startCollector(options) {
         // liveDays overlay is passed into any graph scan that happens first.
         deferLiveHistoryCapture: true,
         dailyHistoryLiveDays: liveDailyHistoryDays,
-        onQoderLiveDays: (days) => { liveDailyHistoryDays = days; },
+        onReconciledLiveDays: (days) => { liveDailyHistoryDays = days; },
         onHistoryStatus: includeHistory ? (status) => {
           lastHistoryAttemptAt = Date.parse(status.attemptedAt) || lastHistoryAttemptAt;
           const successAt = Date.parse(status.successAt);

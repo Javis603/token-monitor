@@ -48,22 +48,26 @@ pub(crate) fn is_pi_roam_store(path: &Path) -> bool {
 
 /// Parse one Pi Roam session store.
 pub fn parse_pi_roam_store(path: &Path) -> Vec<UnifiedMessage> {
+    parse_pi_roam_store_with_status(path).0
+}
+
+pub(crate) fn parse_pi_roam_store_with_status(path: &Path) -> (Vec<UnifiedMessage>, bool) {
     let Some(store_id) = path
         .parent()
         .and_then(Path::file_name)
         .map(|name| name.to_string_lossy())
     else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let Some(conn) = open_readonly_sqlite_opt(path) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
 
     let mut messages = Vec::new();
     let mut unsupported = 0usize;
     // Pi Roam creates each table with the first write to it, so a new store may
     // lack them. That is an empty session, not a fault worth logging.
-    sqlite_for_each_row_on(
+    let scan = sqlite_for_each_row_on(
         &conn,
         path,
         r#"
@@ -115,7 +119,7 @@ pub fn parse_pi_roam_store(path: &Path) -> Vec<UnifiedMessage> {
             "Skipped Pi Roam entries of an unsupported version"
         );
     }
-    messages
+    (messages, scan.completed())
 }
 
 fn session_id(store_id: &str, conversation: i64) -> String {
@@ -179,4 +183,34 @@ fn unified_message(message: &PiMessage, session_id: String) -> Option<UnifiedMes
         .and_then(serde_json::Value::as_i64)
         .filter(|duration| *duration > 0);
     Some(unified)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_step_error_after_usage_leaves_the_store_uncacheable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PI_ROAM_STORE_FILENAME);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        // The first row is valid. abs(i64::MIN) fails only on the next step.
+        conn.execute_batch(r#"
+            CREATE TABLE "pi.harness.durable:conversations" (id INTEGER PRIMARY KEY, owner_conversation_id, "$v");
+            INSERT INTO "pi.harness.durable:conversations" VALUES (1, 0, 1);
+            CREATE TABLE replies (id INTEGER PRIMARY KEY);
+            INSERT INTO replies VALUES (1), (2);
+            CREATE VIEW "pi.harness.durable:entries" AS
+              SELECT id, 1 AS conversation_id, 1 AS "$v", 1 AS "record$v",
+                CASE WHEN id = 2 THEN abs(-9223372036854775808)
+                ELSE '{"model":[{"role":"assistant","model":"gpt-5","timestamp":1700000000000,"usage":{"input":8,"output":1}}]}' END AS record
+              FROM replies;
+        "#).unwrap();
+        let (messages, complete) = crate::parse_pi_source(&path);
+        assert_eq!(messages.len(), 1);
+        assert!(!complete);
+        conn.execute("DELETE FROM replies WHERE id = 2", [])
+            .unwrap();
+        assert!(crate::parse_pi_source(&path).1);
+    }
 }

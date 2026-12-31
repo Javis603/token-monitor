@@ -978,7 +978,8 @@ fn scan_directory_entries(root: &str, pattern: &str) -> Vec<DiscoveredFile> {
                 // backup directories out of the scan; the parser dedupes by
                 // event id across any copies that do get scanned.
                 "usage.jsonl" => {
-                    file_name == "usage.jsonl" && path.parent() == Some(Path::new(root))
+                    file_name == "usage.jsonl"
+                        && (e.depth() == 0 || path.parent() == Some(Path::new(root)))
                 }
                 "events.jsonl" => file_name == "events.jsonl",
                 // Muse Code: one `session.jsonl` per session directory at any
@@ -7146,6 +7147,32 @@ mod tests {
             outside_db.display(),
             result.opencode_dbs
         );
+    }
+
+    #[test]
+    #[serial]
+    fn sable_extra_path_accepts_an_explicit_file_but_skips_nested_copies() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("imports");
+        fs::create_dir_all(root.join("backup")).unwrap();
+        let file = root.join("usage.jsonl");
+        let other = root.join("other.jsonl");
+        File::create(&file).unwrap();
+        File::create(&other).unwrap();
+        File::create(root.join("backup/usage.jsonl")).unwrap();
+        for selected in [&root, &file] {
+            let settings: ScannerSettings = serde_json::from_value(serde_json::json!({
+                "extraScanPaths": {"sable": [selected, other]}
+            }))
+            .unwrap();
+            let scan = scan_all_clients_with_scanner_settings(
+                dir.path().to_str().unwrap(),
+                &["sable".to_string()],
+                false,
+                &settings,
+            );
+            assert_eq!(scan.get(ClientId::Sable), std::slice::from_ref(&file));
+        }
     }
 
     #[test]

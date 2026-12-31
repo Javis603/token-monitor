@@ -34,7 +34,15 @@ struct OtelSessionCoverage {
     aggregate_spans: Vec<(i64, i64)>,
     // True only when a native row claimed this ID, not merely when OTel supplied it.
     ids: HashMap<SharedStr, bool>,
-    completions: HashMap<(SharedStr, i64, i64), CompletionGroup>,
+    completions: HashMap<CompletionKey, CompletionGroup>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct CompletionKey {
+    model: SharedStr,
+    input: i64,
+    output: i64,
+    cache: Option<(i64, i64)>,
 }
 
 #[derive(Default)]
@@ -77,7 +85,13 @@ impl OtelCoverage {
                 let input = tokens.input.saturating_add(tokens.cache_read);
                 session
                     .completions
-                    .entry((message.model_id.clone(), input, tokens.output))
+                    .entry(CompletionKey {
+                        model: message.model_id.clone(),
+                        input,
+                        output: tokens.output,
+                        cache: (!message.cache_hit_rate_incomplete)
+                            .then_some((tokens.cache_read, tokens.cache_write)),
+                    })
                     .or_default()
                     .otel
                     .push((timestamp, request.id.clone()));
@@ -150,8 +164,20 @@ impl OtelCoverage {
                     .tokens
                     .output
                     .saturating_add(usage.duplicated_output);
-                let key = (message.model_id.clone(), input, output);
-                if let Some(group) = session.completions.get_mut(&key) {
+                let mut candidate = false;
+                // Incomplete OTel spans only know the inclusive total. A
+                // complete span must also agree on the cache breakdown.
+                let counters = (message.tokens.cache_read, message.tokens.cache_write);
+                for cache in [Some(counters), None] {
+                    let key = CompletionKey {
+                        model: message.model_id.clone(),
+                        input,
+                        output,
+                        cache,
+                    };
+                    let Some(group) = session.completions.get_mut(&key) else {
+                        continue;
+                    };
                     let lower = timestamp.saturating_sub(MAX_TIMESTAMP_JITTER_MS);
                     let start = group.otel.partition_point(|call| call.0 < lower);
                     if group.otel.get(start).is_some_and(|call| {
@@ -161,11 +187,14 @@ impl OtelCoverage {
                         group
                             .native
                             .push((timestamp, pending.len(), request.id.is_some()));
-                        pending.push(Some((path, usage)));
-                        return;
+                        candidate = true;
                     }
                 }
-                emit(path, usage);
+                if candidate {
+                    pending.push(Some((path, usage)));
+                } else {
+                    emit(path, usage);
+                }
             };
         for path in files {
             let (rows, read_ok) = parse_copilot_session_state_with_coverage(path);
@@ -200,10 +229,21 @@ impl OtelCoverage {
             }
         }
         for session in self.sessions.into_values() {
-            for group in session.completions.into_values() {
-                if !group.native.is_empty() {
-                    group.reconcile(&session.ids, &mut pending);
+            // Give precise evidence first choice. A native request may be a
+            // candidate in both groups but can only consume one span.
+            let mut fallback = Vec::new();
+            for (key, group) in session.completions {
+                if group.native.is_empty() {
+                    continue;
                 }
+                if key.cache.is_some() {
+                    group.reconcile(&session.ids, &mut pending);
+                } else {
+                    fallback.push(group);
+                }
+            }
+            for group in fallback {
+                group.reconcile(&session.ids, &mut pending);
             }
         }
         for (path, usage) in pending.into_iter().flatten() {
@@ -289,6 +329,9 @@ impl CompletionGroup {
             }
         }
         for (time, index, identified) in self.native {
+            if pending[index].is_none() {
+                continue;
+            }
             let call = (time, Some(index));
             if identified {
                 otel.identified.push(call);
@@ -799,6 +842,52 @@ fn read_sidecar_workspace_cwd(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn timestamp_matching_respects_known_cache_counters_and_falls_back_when_missing() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("parallel.jsonl");
+        let event = |ms, read, write| {
+            serde_json::json!({
+                "type": "session.usage_record",
+                "timestamp": format!("2026-11-01T12:00:00.{ms:03}Z"),
+                "data": {"usage": {"model": "gpt-4.1", "inputTokens": 100,
+                    "cacheReadTokens": read, "cacheWriteTokens": write}}
+            })
+        };
+        let known = parse_usage_record(&event(998, 0, 0), "parallel", None, None, 0, 0)
+            .unwrap()
+            .message;
+        let mut incomplete = known.clone();
+        incomplete.cache_hit_rate_incomplete = true;
+        for (read, write) in [(80, 0), (0, 80)] {
+            let conflict = event(997, read, write).to_string();
+            let matching = event(999, 0, 0).to_string();
+            let remaining = |spans: &[UnifiedMessage], rows: &[&str]| {
+                std::fs::write(&path, rows.join("\n")).unwrap();
+                let mut kept = Vec::new();
+                OtelCoverage::new(spans).visit_native(
+                    std::slice::from_ref(&path),
+                    None,
+                    &HashSet::new(),
+                    |_, usage| {
+                        kept.push(usage.message.tokens.input);
+                    },
+                );
+                kept
+            };
+            assert_eq!(
+                remaining(std::slice::from_ref(&known), &[&conflict, &matching]),
+                [20]
+            );
+            assert!(remaining(std::slice::from_ref(&incomplete), &[&conflict]).is_empty());
+            assert!(remaining(
+                &[known.clone(), incomplete.clone()],
+                &[&matching, &conflict]
+            )
+            .is_empty());
+        }
+    }
 
     #[test]
     fn copilot_matches_parallel_completions_once_in_either_native_order() {

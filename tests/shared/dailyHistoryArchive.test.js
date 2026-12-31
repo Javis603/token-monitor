@@ -1543,3 +1543,99 @@ test('native Vibe completions retain disjoint reasoning in sessions and daily hi
     assert.equal(historyFrom(raw, dates[1]).daily.find(day => day.date === date).tokens, 1400);
   }
 });
+
+function archivedFxDay(date, model, tokens) {
+  const saved = captureDailyHistoryArchive({}, graph(date, [
+    client('fx', model, tokens, 4, 1), client('codex', 'shared', 13, 2, 1)
+  ]));
+  return captureLiveDailyHistory(saved, {
+    totalTokens: tokens + 13,
+    clients: { fx: tokens, codex: 13 },
+    clientModels: { fx: { [model]: tokens }, codex: { shared: 13 } },
+    models: { [model]: tokens, shared: 13 },
+    outputTokens: 7,
+    clientOutputs: { fx: 4, codex: 3 },
+    modelOutputs: { [model]: 4, shared: 3 },
+    capabilities: { tokenComponents: true }
+  }, { todayKey: date });
+}
+
+test('Fx migration replaces inflated native totals across days and retains unavailable history', () => {
+  const date = '2026-07-18';
+  const old = archivedFxDay(date, 'fx-unknown', 2120);
+  const saved = captureDailyHistoryArchive(old, [
+    graph('2026-07-15', [client('fx', 'fx-unknown', 55, 1, 0)]),
+    graph(date, [client('fx', 'fx-unknown', 2120, 4, 1), client('fx', 'deleted-source', 10, 1, 1)])
+  ]);
+  const scans = [
+    graph('2026-07-17', [client('fx', 'first', 1000, 1, 1)]),
+    graph(date, [{ ...client('fx', 'shared', 540, 2, 1), tokens: { input: 200, output: 280, reasoning: 60 } }])
+  ];
+  const next = captureDailyHistoryArchive(saved, scans, { todayKey: date });
+  const days = historyFrom(graphFromDailyHistoryArchive([], next)).daily;
+  assert.deepEqual(days.map(day => [day.date, day.tokens]), [
+    ['2026-07-15', 55], ['2026-07-17', 1000], [date, 563]
+  ]);
+  assert.equal(days[2].perModel['fx-unknown'], undefined);
+  assert.equal(days[2].perModel.shared.tokens, 553);
+  assert.equal(days[2].perClient.codex.tokens, 13);
+  const live = next.liveDays[date];
+  assert.equal(live.componentSummary.outputTokens, 343);
+  assert.equal(live.componentSummary.perModel.shared.outputTokens, 343);
+  assert.equal(live.componentSummary.perModel['fx-unknown'], undefined);
+});
+
+test('an Fx model_call replaces the provisional row on disk and in the live overlay', () => {
+  const date = '2026-07-18';
+  let stored = archivedFxDay(date, 'fx-unknown', 120);
+  let liveDays = stored.liveDays;
+  const options = {
+    todayKey: date, readJson: () => stored,
+    writeJsonAtomic: (_, value) => { stored = value; },
+    onReconciledLiveDays: days => { liveDays = days; }
+  };
+  const scan = graph(date, [client('fx', 'resolved', 120, 1, 1)]);
+  for (const incoming of [scan, [], scan]) {
+    const [day] = historyFrom(retainDailyHistory(incoming, { ...options, liveDays })).daily;
+    assert.equal(day.tokens, 133);
+    assert.equal(day.perModel.resolved.tokens, 120);
+    assert.equal(day.perModel['fx-unknown'], undefined);
+    assert.equal(day.perClient.codex.tokens, 13);
+    assert.equal(liveDays[date].componentSummary.perModel['fx-unknown'], undefined);
+  }
+});
+
+test('a lower same-model Fx total supersedes both maxima while unrelated clients keep theirs', () => {
+  const date = '2026-07-18';
+  const old = archivedFxDay(date, 'model', 100);
+  const next = captureDailyHistoryArchive(old, graph(date, [
+    client('fx', 'model', 90, 1, 1), client('codex', 'shared', 5, 1, 1)
+  ]));
+  for (const day of [next.days[date], next.liveDays[date]]) {
+    const rows = Object.values(day.observations);
+    assert.equal(rows.find(row => row.client === 'fx').tokens, 90);
+    assert.equal(rows.find(row => row.client === 'codex').tokens, 13);
+  }
+  assert.equal(historyFrom(graphFromDailyHistoryArchive([], next)).daily[0].tokens, 103);
+});
+
+test('Fx keeps the unclaimed remainder on its own day and leaves a legacy snapshot intact', () => {
+  const todayKey = '2026-07-18';
+  const options = { todayKey, timeZone: 'UTC' };
+  const before = captureDailyHistoryArchive({}, graph(todayKey, [
+    client('fx', 'fx-unknown', 120, 0, 0, { providerId: 'unknown' })
+  ]), options);
+  const after = captureDailyHistoryArchive(before, [
+    graph('2026-07-17', [client('fx', 'fx-unknown', 20, 0, 0)]),
+    graph(todayKey, [client('fx', 'resolved', 90, 1, 1), client('fx', 'fx-unknown', 10, 0, 0)])
+  ], options);
+  const days = historyFrom(graphFromDailyHistoryArchive([], after, options)).daily;
+  assert.deepEqual(days.map(day => [day.date, day.tokens]), [['2026-07-17', 20], [todayKey, 100]]);
+  assert.equal(days[1].perModel['fx-unknown'].tokens, 10);
+
+  const snapshot = captureDailyHistoryArchive({}, graph(todayKey, [
+    client('fx', 'fx-unknown', 25, 1, 1, { providerId: 'zai' })
+  ]), options);
+  const both = captureDailyHistoryArchive(snapshot, graph(todayKey, [client('fx', 'resolved', 90, 1, 1)]), options);
+  assert.equal(historyFrom(graphFromDailyHistoryArchive([], both, options)).daily[0].tokens, 115);
+});

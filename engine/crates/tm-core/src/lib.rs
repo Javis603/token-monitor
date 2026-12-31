@@ -3374,7 +3374,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             scan_client,
             |_| true,
             message_cache::SourceFingerprint::check_path_samples_only,
-            parse,
+            |path| (parse(path), true),
         );
     }
 
@@ -3391,7 +3391,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         fingerprint_from_path: FingerprintFn,
         parse: F,
     ) where
-        F: Fn(&Path) -> Vec<UnifiedMessage> + Sync,
+        F: Fn(&Path) -> (Vec<UnifiedMessage>, bool) + Sync,
         AdmitFn: Fn(&Path) -> bool + Sync,
         FingerprintFn: Fn(
                 &Path,
@@ -3405,14 +3405,15 @@ fn parse_all_messages_streaming<S: MessageSink>(
             .par_iter()
             .filter(|path| admit_path(path))
             .map(|path| {
-                let mut outcome = load_or_parse_source_with_fingerprint(
+                let mut outcome = load_or_parse_source_with_fingerprint_and_policy(
                     cache_identity,
                     path,
                     source_cache,
                     pricing,
                     price_window,
+                    HistoryRetention::LiveFileOnly,
                     &fingerprint_from_path,
-                    &parse,
+                    |path, _| parse(path),
                 );
                 machine_labeler.label_messages(path, &mut outcome.messages);
                 outcome
@@ -5071,7 +5072,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         ClientId::Mcode,
         |_| true,
         message_cache::SourceFingerprint::check_mcode_path,
-        sessions::mcode::parse_mcode_file,
+        |path| (sessions::mcode::parse_mcode_file(path), true),
     );
     all_messages.extend(sessions::mcode::runtime::reconcile(mcode));
     let token_monitor_counted = token_monitor::Counted::from_messages(&all_messages);
@@ -5110,7 +5111,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         ClientId::Capy,
         sessions::capy::usage_cache_is_eligible,
         message_cache::SourceFingerprint::check_path_samples_only,
-        sessions::capy::parse_capy_file,
+        |path| (sessions::capy::parse_capy_file(path), true),
     );
 
     // Factory Cloud's daily summaries are scoped independently to an analytics
@@ -6141,7 +6142,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         ClientId::Vibe,
         |path| !path.is_dir(),
         message_cache::SourceFingerprint::check_vibe_path_samples_only,
-        sessions::vibe::parse_vibe_file,
+        |path| (sessions::vibe::parse_vibe_file(path), true),
     );
     all_messages.extend(sessions::vibe::merge_sessions(
         scan_result.get(ClientId::Vibe),
@@ -6717,7 +6718,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         ClientId::DevinCloud,
         sessions::devin_cloud::usage_cache_is_eligible,
         message_cache::SourceFingerprint::check_path_samples_only,
-        sessions::devin_cloud::parse_devin_cloud_file,
+        |path| (sessions::devin_cloud::parse_devin_cloud_file(path), true),
     );
     if !devin_local_session_ids.is_empty() && all_messages.len() > devin_cloud_start {
         let cloud_messages = all_messages.split_off(devin_cloud_start);
@@ -10468,7 +10469,7 @@ pub fn parse_local_clients_with_codex_rollouts(
     let pi_msgs_raw: Vec<UnifiedMessage> = scan_result
         .get(ClientId::Pi)
         .par_iter()
-        .flat_map(|path| parse_pi_source(path))
+        .flat_map(|path| parse_pi_source(path).0)
         .collect();
     let mut pi_seen: HashSet<String> = HashSet::new();
     let pi_msgs: Vec<ParsedMessage> = pi_msgs_raw
@@ -11601,11 +11602,11 @@ pub async fn parse_local_unified_messages_deferred(
 }
 
 /// Parse one file of the Pi scan: a Pi Roam session store or a Pi transcript.
-fn parse_pi_source(path: &Path) -> Vec<UnifiedMessage> {
+fn parse_pi_source(path: &Path) -> (Vec<UnifiedMessage>, bool) {
     if sessions::pi_roam::is_pi_roam_store(path) {
-        sessions::pi_roam::parse_pi_roam_store(path)
+        sessions::pi_roam::parse_pi_roam_store_with_status(path)
     } else {
-        sessions::pi::parse_pi_file(path)
+        (sessions::pi::parse_pi_file(path), true)
     }
 }
 

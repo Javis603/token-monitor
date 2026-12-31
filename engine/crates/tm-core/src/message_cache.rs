@@ -2270,7 +2270,8 @@ const SHARED_PARSER_FAMILIES: &[SharedParserFamily] = &[
             // +1 more: treat a zero subscription reply cost with billed tokens as missing.
             // +1 more: apply the saved title to all messages in report windows.
             // +1 more: clear saved titles when Pi records an empty name.
-            (ClientId::Pi, 9),
+            // +1 more: discard potentially partial Pi Roam store reads.
+            (ClientId::Pi, 10),
             // +1: Kimchi's Pi-compatible messages now carry stable
             // namespaced deduplication keys.
             // +1 more: billed operations, as for Pi. The shared base did not
@@ -2824,7 +2825,8 @@ fn parser_version(client: ClientId) -> u32 {
         // and leave usage a fork copied to its source session.
         // v5->v6: keep unmatched native usage on its original frame date.
         // v6->v7: keep identical reply counts separate across turns.
-        ClientId::Fx => 7,
+        // v7->v8: reconcile downward native counter corrections.
+        ClientId::Fx => 8,
         // v1->v2: `amp threads export` payloads carry a per-message
         // `usage.timestamp`. Reparse old rows so those messages move off the
         // synthesized `created + messageId * 1000` time onto their real day.
@@ -9636,7 +9638,7 @@ mod tests {
         ] {
             let current = CacheIdentity::for_client(client);
             let expected_diff = match client {
-                ClientId::Pi => 9,
+                ClientId::Pi => 10,
                 ClientId::Senpi => 6,
                 ClientId::Omp => 6,
                 _ => 3,
@@ -9687,7 +9689,7 @@ mod tests {
         ] {
             let current = CacheIdentity::for_client(client);
             let expected_diff = match client {
-                ClientId::Pi => 7,
+                ClientId::Pi => 8,
                 ClientId::Senpi => 4,
                 ClientId::Omp => 4,
                 _ => 1,
@@ -9738,7 +9740,7 @@ mod tests {
         ] {
             let current = CacheIdentity::for_client(client);
             let expected_diff = match client {
-                ClientId::Pi => 8,
+                ClientId::Pi => 9,
                 ClientId::Senpi => 5,
                 ClientId::Omp => 5,
                 _ => 2,
@@ -13031,7 +13033,7 @@ mod tests {
             (
                 "pi-format",
                 &[
-                    (ClientId::Pi, 9),
+                    (ClientId::Pi, 10),
                     (ClientId::Kimchi, 2),
                     (ClientId::Omp, 5),
                     (ClientId::Senpi, 5),
@@ -13740,7 +13742,7 @@ mod tests {
             SourceFingerprint::check_fx_path_samples_only(&usage_path, Some(&legacy)),
             Some(FingerprintStatus::Changed(_))
         ));
-        assert_eq!(parser_version(ClientId::Fx), 7);
+        assert_eq!(parser_version(ClientId::Fx), 8);
     }
 
     #[test]
@@ -13754,7 +13756,7 @@ mod tests {
         // token fields, and generation 5 attributes native logs to paired
         // `model_call` models instead of `fx-unknown`. Generation 6 timestamps
         // unmatched usage at the frame that recorded the increase.
-        assert_eq!(parser_version(ClientId::Fx), 7);
+        assert_eq!(parser_version(ClientId::Fx), 8);
     }
 
     #[test]
