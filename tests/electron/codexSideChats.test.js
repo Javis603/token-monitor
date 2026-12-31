@@ -201,6 +201,19 @@ test('a catalog-only attachment refreshes the current view without rewriting an 
   assert.strictEqual(dock[0], after);
   assert.equal(deliveries, 1, 'only a change in links republishes the view');
   assert.equal(reads, 2, 'stable databases do not need another SQL query');
+
+  db.exec('PRAGMA journal_mode = DELETE');
+  db.prepare('UPDATE threads SET attached_thread_parent_id = ? WHERE id = ?').run(fork, child);
+  db.exec('BEGIN EXCLUSIVE');
+  renderer.refreshDesktopCodexSideChats(stats);
+  assert.strictEqual(renderer.electronPresentationStats(stats), after, 'a busy catalog keeps the last complete evidence');
+  assert.equal(deliveries, 1);
+  db.exec('ROLLBACK');
+
+  renderer.refreshDesktopCodexSideChats(stats);
+  assert.equal(renderer.electronPresentationStats(stats).periods.today.sessions.child.sideChatParentId, fork);
+  assert.equal(deliveries, 2);
+  assert.equal(reads, 4, 'releasing a lock is enough to retry the catalog');
 });
 
 test('a replayed All Time pull keeps the side-chat evidence of its published ID', async () => {

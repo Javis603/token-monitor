@@ -2743,11 +2743,13 @@ function desktopCodexSideChatParents(stats, checkCatalog = false) {
   if (cached?.key === key && !checkCatalog) return cached.parents;
   const { dbPaths, stamp } = codexSideChatCatalogState({ customScanPaths });
   if (cached?.key === key && cached.stamp === stamp) return cached.parents;
-  const current = readCodexSideChatParents({ dbPaths });
+  const read = readCodexSideChatParents({ dbPaths });
+  if (!read && cached?.key === key) return cached.parents;
+  const current = read ?? new Map();
   const sameLinks = cached?.parents.size === current.size
     && [...current].every(([id, parent]) => cached.parents.get(id) === parent);
   const parents = sameLinks ? cached.parents : current;
-  codexSideChatCatalogs.set(stats, { key, stamp, parents });
+  codexSideChatCatalogs.set(stats, { key, stamp: read ? stamp : null, parents });
   if (checkCatalog && cached && !sameLinks) presentationCache.invalidate(stats);
   return parents;
 }

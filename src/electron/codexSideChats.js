@@ -29,6 +29,8 @@ function readCodexSideChatParents(options = {}) {
     let db;
     try {
       db = openDb(file, sqlite);
+      const columns = db.prepare('PRAGMA table_info(threads)').all();
+      if (!columns.some((/** @type {{name: string}} */ column) => column.name === 'attached_thread_parent_id')) continue;
       // Use Codex's attached-parent index. A fork alone does not make a side chat.
       for (const row of db.prepare(`
         SELECT id, attached_thread_parent_id AS parent
@@ -40,7 +42,8 @@ function readCodexSideChatParents(options = {}) {
         parents.set(id, parents.has(id) && parents.get(id) !== parent ? null : parent);
       }
     } catch (_) {
-      // Catalogs created before attached side chats lack this column.
+      // A partial result can hide a valid link or miss a conflicting parent.
+      return null;
     } finally {
       if (db) db.close();
     }
