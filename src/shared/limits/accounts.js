@@ -200,6 +200,7 @@ const LIMIT_PROVIDER_ACCOUNTS = Object.freeze([
   registerProvider(require('../providers/hark/account'), () => require('../providers/hark/limits')),
   registerProvider(require('../providers/opendesign/account'), () => require('../providers/opendesign/limits')),
   registerProvider(require('../providers/vercel/account'), () => require('../providers/vercel/limits')),
+  registerProvider(require('../providers/deeprelay/account'), () => require('../providers/deeprelay/limits')),
   registerProvider(require('../providers/thirdparty/account'), () => require('../providers/thirdparty/limits'))
 ].map((decl) => Object.freeze({
   ...decl,

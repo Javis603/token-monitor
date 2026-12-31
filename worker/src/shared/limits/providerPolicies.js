@@ -23,6 +23,7 @@ const providerPolicies = Object.freeze({
   codex: require('../providers/codex/corePolicy'),
   copilot: require('../providers/copilot/corePolicy'),
   cursor: require('../providers/cursor/corePolicy'),
+  deeprelay: require('../providers/deeprelay/corePolicy'),
   minimax: require('../providers/minimax/corePolicy'),
   muse: require('../providers/muse/corePolicy'),
   opencode: require('../providers/opencode/corePolicy'),

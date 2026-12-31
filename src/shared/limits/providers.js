@@ -82,6 +82,8 @@
     { id: 'opendesign', portableAccountKey: true, label: 'OpenDesign' },
     // /v1/credits exposes no team id; a configured Gateway key is its account view.
     { id: 'vercel', portableAccountKey: true, label: 'Vercel' },
+    // The subscription endpoint exposes no team id; each configured key is its own view.
+    { id: 'deeprelay', portableAccountKey: true, label: 'DeepRelay' },
     { id: 'thirdparty', portableAccountKey: true, label: 'Third-party APIs' }
   ].map((provider) => Object.freeze({ ...provider })));
 

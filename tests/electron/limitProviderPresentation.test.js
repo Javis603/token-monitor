@@ -3070,7 +3070,7 @@ test('deepseek source label and capability tags', () => {
 });
 
 test('API-key setup status copy: notConfigured -> Add API key, unauthorized -> Update API key', () => {
-  for (const provider of ['deepseek', 'vercel']) {
+  for (const provider of ['deepseek', 'vercel', 'deeprelay']) {
     assert.deepEqual(presentation.limitProviderStatusLabel({ provider, status: 'notConfigured' }), { label: 'Add API key', tone: 'setup' });
     assert.deepEqual(presentation.limitProviderStatusLabel({ provider, status: 'unauthorized' }), { label: 'Update API key', tone: 'setup' });
   }
