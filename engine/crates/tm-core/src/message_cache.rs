@@ -165,6 +165,7 @@ fn abort_source_cache_save_after_first_committed_shard() {
 
 #[cfg(test)]
 thread_local! {
+    static HASHED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static FULL_HASH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -378,17 +379,30 @@ impl SourceFingerprint {
         Self::from_path_with_related(path, std::iter::empty())
     }
 
-    /// Fingerprint a Codex source together with the exact decoded archive limit
-    /// that governs compressed rollouts. The virtual related-file marker reuses
-    /// the existing cache wire layout, so retained-history cache formats do not
-    /// need a lossy global migration for this Codex-only parser input.
+    /// Plain rollouts use bounded checkpoints. Compressed archives retain
+    /// their full digest and exact decoded-size limit.
     pub(crate) fn from_codex_path(path: &Path) -> Option<Self> {
-        let mut fingerprint = Self::from_path(path)?;
-        if crate::sessions::utils::is_zst_path(path) {
-            fingerprint
-                .related_files
-                .push(codex_archive_limit_fingerprint(path));
+        if !crate::sessions::utils::is_zst_path(path) {
+            let mut file = File::open(path).ok()?;
+            let metadata = file.metadata().ok()?;
+            let size = metadata.len();
+            return Some(Self {
+                size,
+                modified_ns: metadata
+                    .modified()
+                    .ok()?
+                    .duration_since(UNIX_EPOCH)
+                    .ok()?
+                    .as_nanos() as u64,
+                sample_hashes: sample_hashes_from_file(&mut file, size)?,
+                content_hash: codex_prefix_hash(&mut file, size)?,
+                related_files: vec![codex_file_identity(path, &file)?],
+            });
         }
+        let mut fingerprint = Self::from_path(path)?;
+        fingerprint
+            .related_files
+            .push(codex_archive_limit_fingerprint(path));
         Some(fingerprint)
     }
 
@@ -523,32 +537,24 @@ impl SourceFingerprint {
         path: &Path,
         cached: Option<&Self>,
     ) -> Option<FingerprintStatus> {
-        if !crate::sessions::utils::is_zst_path(path) {
-            // A growing rollout needs both the old prefix and the new digest.
-            // Defer hashing until we know the checkpoint boundary.
-            return Self::check_path_samples_only(path, cached);
+        if cached.is_some_and(|cached| Self::codex_path_matches(path, cached)) {
+            return Some(FingerprintStatus::Unchanged);
         }
-
-        if let Some(cached) = cached {
-            let expected = codex_archive_limit_fingerprint(path);
-            if cached.related_files.as_slice() == [expected]
-                && primary_fingerprint_matches(path, cached)?
-            {
-                return Some(FingerprintStatus::Unchanged);
-            }
-        }
-
         Self::from_codex_path(path).map(FingerprintStatus::Changed)
     }
 
     fn codex_path_matches(path: &Path, cached: &Self) -> bool {
-        let related_match = if crate::sessions::utils::is_zst_path(path) {
-            cached.related_files.as_slice() == [codex_archive_limit_fingerprint(path)]
+        if primary_fingerprint_matches(path, cached) != Some(true) {
+            return false;
+        }
+        let expected = if crate::sessions::utils::is_zst_path(path) {
+            Some(codex_archive_limit_fingerprint(path))
         } else {
-            cached.related_files.is_empty()
+            File::open(path)
+                .ok()
+                .and_then(|file| codex_file_identity(path, &file))
         };
-        related_match
-            && primary_fingerprint_matches(path, cached) == Some(true)
+        expected.is_some_and(|id| cached.related_files.as_slice() == [id])
             && metadata_signature(path).ok() == Some((cached.size, cached.modified_ns))
     }
 
@@ -2420,7 +2426,9 @@ fn parser_version(client: ClientId) -> u32 {
         // before later responses and tool waits can alter its pending
         // settlement, and preserve confirmed response IDs for Magpie. Vendor
         // builds already shipped v25 without the v22 headless hints.
-        ClientId::Codex => 26,
+        // v26->v27: plain rollouts bind checkpoints to the file identity and
+        // bounded prefix samples. Never interpret a v26 whole-file digest as one.
+        ClientId::Codex => 27,
         // v4->v5: jcode's assistant-message timestamp is now back-calculated
         // to the turn start (timestamp - tool_duration_ms) instead of using
         // the recorded (end-anchored) timestamp directly. Follow-up to #890.
@@ -6304,11 +6312,13 @@ fn compute_sample_hashes(path: &Path, size: u64) -> Option<Vec<FileSampleHash>> 
         return Some(Vec::new());
     }
 
-    let mut file = File::open(path).ok()?;
-    let offsets = sample_offsets(size);
-    offsets
+    sample_hashes_from_file(&mut File::open(path).ok()?, size)
+}
+
+fn sample_hashes_from_file(file: &mut File, size: u64) -> Option<Vec<FileSampleHash>> {
+    sample_offsets(size)
         .into_iter()
-        .map(|(offset, len)| read_sample_hash(&mut file, offset, len))
+        .map(|(offset, len)| read_sample_hash(file, offset, len))
         .collect()
 }
 
@@ -6405,6 +6415,8 @@ fn hash_prefix(path: &Path, len: u64) -> Option<[u8; 32]> {
 }
 
 fn hash_next(file: &mut File, hasher: &mut Sha256, mut remaining: u64) -> Option<()> {
+    #[cfg(test)]
+    HASHED_BYTES.with(|bytes| bytes.set(bytes.get() + remaining));
     let mut buffer = [0_u8; HASH_BUFFER_BYTES];
 
     while remaining > 0 {
@@ -6431,23 +6443,16 @@ pub(crate) fn build_codex_incremental_cache(
     consumed_offset: u64,
     state: CodexParseState,
 ) -> Option<CodexIncrementalCache> {
-    let ends_with_newline = consumed_offset == 0 || file_ends_with_newline(path, consumed_offset);
-    if !ends_with_newline {
-        return None;
-    }
-
-    Some(CodexIncrementalCache {
-        state,
+    let mut file = File::open(path).ok()?;
+    build_codex_incremental_cache_with_prefix_hash(
+        path,
         consumed_offset,
-        ends_with_newline,
-        prefix_hash: hash_prefix(path, consumed_offset)?,
-    })
+        state,
+        codex_prefix_hash(&mut file, consumed_offset)?,
+    )
 }
 
-/// Build Codex incremental state when the caller already hashed the complete
-/// consumed prefix. Full-file Codex fingerprints are also the prefix hash when
-/// `consumed_offset` equals the current file size, so accepting that digest
-/// avoids a second read of the transcript.
+/// Reuse the digest captured for exactly the bytes consumed by the parser.
 pub(crate) fn build_codex_incremental_cache_with_prefix_hash(
     path: &Path,
     consumed_offset: u64,
@@ -6484,33 +6489,124 @@ fn file_ends_with_newline(path: &Path, size: u64) -> bool {
     file.read_exact(&mut byte).is_ok() && byte[0] == b'\n'
 }
 
-/// Verify every byte before the checkpoint, including unsampled regions.
-/// Continue the same SHA-256 stream over the suffix for the next checkpoint.
+/// Like the archive limit, file identity is a virtual input to the Codex
+/// fingerprint. Both indexed history and ordinary warm hits must check it,
+/// even when a replacement preserved size, mtime and all five samples.
+fn codex_file_identity(path: &Path, file: &File) -> Option<RelatedFileFingerprint> {
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata().ok()?;
+        format!("{}:{}", metadata.dev(), metadata.ino())
+    };
+    #[cfg(windows)]
+    let identity = {
+        use std::os::windows::io::AsRawHandle;
+        // Rust's volume_serial_number/file_index are still unstable. Use
+        // FILE_ID_INFO (volume serial followed by the 128-bit file ID).
+        unsafe extern "system" {
+            fn GetFileInformationByHandleEx(
+                handle: *mut std::ffi::c_void,
+                class: i32,
+                info: *mut std::ffi::c_void,
+                size: u32,
+            ) -> i32;
+        }
+        const FILE_ID_INFO: i32 = 18;
+        let mut info = [0u64; 3];
+        // SAFETY: the handle is live for the call and info is a writable,
+        // 8-byte aligned buffer of exactly the size passed to Windows.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FILE_ID_INFO,
+                info.as_mut_ptr().cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        format!("{}:{}:{}", info[0], info[1], info[2])
+    };
+    #[cfg(not(any(unix, windows)))]
+    let identity = format!("{:?}", file.metadata().ok()?.created().ok()?);
+    Some(RelatedFileFingerprint {
+        suffix: format!("codex-file:{identity}"),
+        path: CachedPath::from_path(path),
+        exists: false,
+        size: 0,
+        modified_ns: 0,
+        sample_hashes: Vec::new(),
+        content_hash: [0; 32],
+    })
+}
+
+/// Rollouts are append-only. Cover small prefixes completely, then bound
+/// validation to the header, checkpoint boundary and three interior samples.
+/// Always position the samples relative to the OLD end when resuming. An
+/// arbitrary in-place edit outside these windows cannot be detected on append.
+fn codex_prefix_hash(file: &mut File, size: u64) -> Option<[u8; 32]> {
+    const EDGE: u64 = 128 * 1024;
+    let mut hasher = Sha256::new();
+    hasher.update(size.to_le_bytes());
+    file.rewind().ok()?;
+    if size <= 2 * EDGE {
+        hash_next(file, &mut hasher, size)?;
+    } else {
+        hash_next(file, &mut hasher, EDGE)?;
+        for (offset, len) in sample_offsets(size) {
+            if offset >= EDGE && offset + len as u64 <= size - EDGE {
+                file.seek(SeekFrom::Start(offset)).ok()?;
+                hash_next(file, &mut hasher, len as u64)?;
+            }
+        }
+        file.seek(SeekFrom::Start(size - EDGE)).ok()?;
+        hash_next(file, &mut hasher, EDGE)?;
+    }
+    Some(hasher.finalize().into())
+}
+
 pub(crate) fn codex_append_fingerprint(
     path: &Path,
-    cached: &CodexIncrementalCache,
-    mut current: SourceFingerprint,
+    cached: &CachedSourceEntry,
+    current: SourceFingerprint,
 ) -> Option<SourceFingerprint> {
-    if !cached.ends_with_newline || current.size <= cached.consumed_offset {
+    let checkpoint = cached.codex_incremental.as_ref()?;
+    if !codex_cache_entry_matches_fingerprint(cached, &cached.fingerprint)
+        || current.size <= checkpoint.consumed_offset
+        || current.related_files != cached.fingerprint.related_files
+    {
         return None;
     }
     let mut file = File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    hash_next(&mut file, &mut hasher, cached.consumed_offset)?;
-    if hasher.clone().finalize()[..] != cached.prefix_hash {
-        return None;
-    }
-    hash_next(
-        &mut file,
-        &mut hasher,
-        current.size - cached.consumed_offset,
-    )?;
-    current.content_hash = hasher.finalize().into();
-    Some(current)
+    (codex_prefix_hash(&mut file, checkpoint.consumed_offset)? == checkpoint.prefix_hash)
+        .then_some(current)
 }
 
 pub(crate) fn codex_snapshot_matches(path: &Path, fingerprint: &SourceFingerprint) -> bool {
-    metadata_signature(path).ok() == Some((fingerprint.size, fingerprint.modified_ns))
+    let Some(mut file) = File::open(path).ok() else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if metadata.len() < fingerprint.size
+        || !codex_file_identity(path, &file)
+            .is_some_and(|id| fingerprint.related_files.as_slice() == [id])
+    {
+        return false;
+    }
+    if metadata.len() == fingerprint.size {
+        return metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .is_some_and(|time| time.as_nanos() as u64 == fingerprint.modified_ns);
+    }
+    // Growth after the snapshot belongs to the next scan. Verify the old
+    // boundary again before publishing a checkpoint for the shorter prefix.
+    codex_prefix_hash(&mut file, fingerprint.size) == Some(fingerprint.content_hash)
 }
 
 pub(crate) fn codex_cache_entry_matches_fingerprint(
@@ -6961,7 +7057,7 @@ mod tests {
     #[test]
     fn historical_codex_cache_is_stale_before_decoding_old_state() {
         let identity = CacheIdentity::for_client(ClientId::Codex);
-        assert_eq!(identity.parser_version, 26);
+        assert_eq!(identity.parser_version, 27);
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("old.bin");
         for bytes in [
@@ -7361,6 +7457,19 @@ mod tests {
         shard_path(&root, &CacheKey::new(identity, path).shard())
     }
 
+    fn rollout_entry(path: &Path, state: CodexParseState) -> CachedSourceEntry {
+        let fingerprint = SourceFingerprint::from_codex_path(path).unwrap();
+        let checkpoint = build_codex_incremental_cache(path, fingerprint.size, state).unwrap();
+        CachedSourceEntry::new(
+            CacheIdentity::for_client(ClientId::Codex),
+            path,
+            fingerprint,
+            Vec::new(),
+            Vec::new(),
+            Some(checkpoint),
+        )
+    }
+
     fn changed_rollout(path: &Path, previous: &SourceFingerprint) -> SourceFingerprint {
         match SourceFingerprint::check_codex_path(path, Some(previous)).unwrap() {
             FingerprintStatus::Changed(current) => current,
@@ -7371,7 +7480,7 @@ mod tests {
     #[test]
     fn codex_warm_validation_detects_rewrite_with_restored_mtime() {
         let file = write_temp_file(b"alpha\n");
-        let previous = SourceFingerprint::from_path(file.path()).unwrap();
+        let previous = SourceFingerprint::from_codex_path(file.path()).unwrap();
         let modified = file.as_file().metadata().unwrap().modified().unwrap();
         for _ in 0..2 {
             assert_eq!(
@@ -7391,7 +7500,7 @@ mod tests {
     fn codex_warm_validation_does_not_hash_unchanged_rollouts() {
         let file = write_temp_file(&vec![b'a'; 4 * 1024 * 1024]);
         let path = file.path();
-        let cached = SourceFingerprint::from_path(path).unwrap();
+        let cached = SourceFingerprint::from_codex_path(path).unwrap();
         let before = full_hash_call_count();
         for _ in 0..3 {
             assert_eq!(
@@ -7452,58 +7561,65 @@ mod tests {
         let path = file.path();
         let first = parse_codex_file_incremental(path, 0, CodexParseState::default());
         assert_eq!(first.messages.len(), 1);
-        let checkpoint =
-            build_codex_incremental_cache(path, first.consumed_offset, first.state).unwrap();
-        let original = SourceFingerprint::from_path(path).unwrap();
+        let checkpoint = rollout_entry(path, first.state);
         let mut writer = OpenOptions::new().append(true).open(path).unwrap();
         writeln!(writer, "{}", row(20)).unwrap();
         writer
             .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000))
             .unwrap();
-        let observed = changed_rollout(path, &original);
+        let observed = changed_rollout(path, &checkpoint.fingerprint);
         writeln!(writer, "{}", row(30)).unwrap();
         writer
             .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_780_000_000))
             .unwrap();
-        let (suffix, verified) = crate::parse_codex_append(path, &checkpoint, observed).unwrap();
-        assert_eq!(verified, SourceFingerprint::from_path(path).unwrap());
+        let (suffix, verified) =
+            crate::parse_codex_append(path, &checkpoint, observed.clone()).unwrap();
+        assert_eq!(verified, observed);
         assert_eq!(suffix.consumed_offset, verified.size);
-        assert_eq!(verified.modified_ms(), 1_780_000_000_000);
+        assert_eq!(verified.modified_ms(), 1_750_000_000_000);
+        assert_eq!(suffix.messages.len(), 1);
         assert_eq!(suffix.messages[0].timestamp, verified.modified_ms());
+
+        let mut next = checkpoint;
+        next.codex_incremental = build_codex_incremental_cache(path, verified.size, suffix.state);
+        next.fingerprint = verified;
+        let current = changed_rollout(path, &next.fingerprint);
+        let (rest, verified) = crate::parse_codex_append(path, &next, current).unwrap();
+        assert_eq!(rest.consumed_offset, verified.size);
+        assert_eq!(verified.modified_ms(), 1_780_000_000_000);
         let complete = parse_codex_file_incremental(path, 0, CodexParseState::default());
         assert_eq!(complete.messages.len(), 3);
-        assert_eq!(suffix.messages, complete.messages[1..]);
+        assert_eq!(rest.messages, complete.messages[2..]);
+        assert_eq!(suffix.messages[0].tokens, complete.messages[1].tokens);
     }
 
     #[test]
     fn test_codex_prefix_matches_appended_file() {
         let file = write_temp_file(b"line-1\nline-2\n");
-        let fingerprint = SourceFingerprint::from_path(file.path()).unwrap();
-        let incremental_cache = build_codex_incremental_cache(
-            file.path(),
-            fingerprint.size,
-            CodexParseState::default(),
-        )
-        .unwrap();
+        let incremental_cache = rollout_entry(file.path(), CodexParseState::default());
 
         let mut reopened = file.reopen().unwrap();
         reopened.seek(SeekFrom::End(0)).unwrap();
         reopened.write_all(b"line-3\n").unwrap();
         reopened.flush().unwrap();
 
-        let current = changed_rollout(file.path(), &fingerprint);
-        assert_eq!(current.content_hash, [0; 32]);
+        let current = changed_rollout(file.path(), &incremental_cache.fingerprint);
         let next = codex_append_fingerprint(file.path(), &incremental_cache, current).unwrap();
-        assert_eq!(next, SourceFingerprint::from_path(file.path()).unwrap());
+        assert_eq!(
+            next,
+            SourceFingerprint::from_codex_path(file.path()).unwrap()
+        );
         assert!(codex_snapshot_matches(file.path(), &next));
         reopened.write_all(b"line-4\n").unwrap();
+        assert!(codex_snapshot_matches(file.path(), &next));
+        reopened.set_len(next.size - 1).unwrap();
         assert!(!codex_snapshot_matches(file.path(), &next));
     }
 
     #[test]
-    fn test_codex_incremental_cache_reuses_full_hash() {
+    fn test_codex_incremental_cache_reuses_snapshot_hash() {
         let file = write_temp_file(b"line-1\nline-2\n");
-        let fingerprint = SourceFingerprint::from_path(file.path()).unwrap();
+        let fingerprint = SourceFingerprint::from_codex_path(file.path()).unwrap();
         let full_hashes_before = full_hash_call_count();
 
         let incremental_cache = build_codex_incremental_cache_with_prefix_hash(
@@ -8611,8 +8727,8 @@ mod tests {
         // v21->v22 excludes explicit empty completions from performance.
         // Each bump is what stops an existing cache from replaying the old
         // rows, so it has to be asserted rather than assumed.
-        // Vendor builds shipped v25; v26 adds upstream headless attribution hints.
-        assert_eq!(parser_version(ClientId::Codex), 26);
+        // v26 added upstream headless attribution hints. v27 changes the prefix digest.
+        assert_eq!(parser_version(ClientId::Codex), 27);
         assert_eq!(parser_version(ClientId::Claude), 2);
     }
 
@@ -10575,7 +10691,7 @@ mod tests {
         cache.save_if_dirty();
         let warm = SourceMessageCache::load();
         let cached = warm.get(identity, &source).unwrap();
-        assert_eq!(cached.parser_version, 26);
+        assert_eq!(cached.parser_version, 27);
         assert_eq!(cached.messages, parsed);
     }
 
@@ -10612,7 +10728,7 @@ mod tests {
             parser_version: 17,
             ..identity
         };
-        let fingerprint = SourceFingerprint::from_path(&source).unwrap();
+        let fingerprint = SourceFingerprint::from_codex_path(&source).unwrap();
         // What v17 cached: the token_count row of turn 1 only. Its incremental
         // metadata is valid for the unchanged file, so generation v17 would
         // reuse this undercounted row instead of reparsing.
@@ -10658,7 +10774,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(SourceFingerprint::from_path(&source).unwrap(), fingerprint);
+        assert_eq!(
+            SourceFingerprint::from_codex_path(&source).unwrap(),
+            fingerprint
+        );
         let options = crate::LocalParseOptions {
             home_dir: Some(temp_home.path().to_string_lossy().into_owned()),
             use_env_roots: false,
@@ -10684,7 +10803,7 @@ mod tests {
         let fresh_entry = fresh_cache
             .get(identity, &source)
             .expect("the production scan must persist the rebuilt shard");
-        assert_eq!(fresh_entry.parser_version, 26);
+        assert_eq!(fresh_entry.parser_version, 27);
         assert!(
             codex_cache_entry_matches_fingerprint(&fresh_entry, &fingerprint),
             "the rebuilt shard must carry valid incremental metadata"
@@ -10736,7 +10855,7 @@ mod tests {
             parser_version: 18,
             ..identity
         };
-        let fingerprint = SourceFingerprint::from_path(&source).unwrap();
+        let fingerprint = SourceFingerprint::from_codex_path(&source).unwrap();
         // What v18 cached: an intentionally wrong single-token row. Its incremental
         // metadata is valid for the unchanged file, so generation v18 would
         // reuse this undercounted row instead of reparsing.
@@ -10778,7 +10897,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(SourceFingerprint::from_path(&source).unwrap(), fingerprint);
+        assert_eq!(
+            SourceFingerprint::from_codex_path(&source).unwrap(),
+            fingerprint
+        );
         let options = crate::LocalParseOptions {
             home_dir: Some(temp_home.path().to_string_lossy().into_owned()),
             use_env_roots: false,
@@ -10804,7 +10926,7 @@ mod tests {
         let fresh_entry = fresh_cache
             .get(identity, &source)
             .expect("the production scan must persist the rebuilt shard");
-        assert_eq!(fresh_entry.parser_version, 26);
+        assert_eq!(fresh_entry.parser_version, 27);
         assert!(
             codex_cache_entry_matches_fingerprint(&fresh_entry, &fingerprint),
             "the rebuilt shard must carry valid incremental metadata"
@@ -10896,7 +11018,7 @@ mod tests {
             assert_eq!(missing_usage_warnings(), 0);
         }
         let entry = SourceMessageCache::load().get(identity, &source).unwrap();
-        assert_eq!(entry.parser_version, 26);
+        assert_eq!(entry.parser_version, 27);
         let state = &entry.codex_incremental.as_ref().unwrap().state;
         assert!(state.has_entered_review_mode);
         assert!(!state.has_own_turn_context);
@@ -14877,17 +14999,11 @@ mod tests {
     #[test]
     fn test_codex_prefix_matches_rejects_middle_rewrite_with_same_tail() {
         let file = write_temp_file(b"aaaa\nbbbb\ncccc\n");
-        let fingerprint = SourceFingerprint::from_path(file.path()).unwrap();
-        let incremental_cache = build_codex_incremental_cache(
-            file.path(),
-            fingerprint.size,
-            CodexParseState::default(),
-        )
-        .unwrap();
+        let incremental_cache = rollout_entry(file.path(), CodexParseState::default());
 
         std::fs::write(file.path(), b"aaaa\nzzzz\ncccc\nmore\n").unwrap();
 
-        let current = changed_rollout(file.path(), &fingerprint);
+        let current = changed_rollout(file.path(), &incremental_cache.fingerprint);
         assert!(codex_append_fingerprint(file.path(), &incremental_cache, current).is_none());
     }
 
@@ -14896,21 +15012,123 @@ mod tests {
         let mut original = vec![b'a'; 128 * 1024];
         original.extend_from_slice(b"\n");
         let file = write_temp_file(&original);
-        let fingerprint = SourceFingerprint::from_path(file.path()).unwrap();
-        let incremental_cache = build_codex_incremental_cache(
-            file.path(),
-            fingerprint.size,
-            CodexParseState::default(),
-        )
-        .unwrap();
+        let incremental_cache = rollout_entry(file.path(), CodexParseState::default());
 
         let mut rewritten = original.clone();
         rewritten[73 * 1024] = b'z';
         rewritten.extend_from_slice(b"appended\n");
         std::fs::write(file.path(), rewritten).unwrap();
 
-        let current = changed_rollout(file.path(), &fingerprint);
+        let current = changed_rollout(file.path(), &incremental_cache.fingerprint);
         assert!(codex_append_fingerprint(file.path(), &incremental_cache, current).is_none());
+    }
+
+    #[test]
+    fn codex_append_hash_work_is_independent_of_rollout_length() {
+        for size in [1024 * 1024, 16 * 1024 * 1024] {
+            let file = write_temp_file(&vec![b'\n'; size]);
+            let path = file.path();
+            let cached = rollout_entry(path, CodexParseState::default());
+            let mut writer = OpenOptions::new().append(true).open(path).unwrap();
+            writeln!(writer, "{{}}").unwrap();
+            HASHED_BYTES.with(|bytes| bytes.set(0));
+            let observed = changed_rollout(path, &cached.fingerprint);
+            let (suffix, snapshot) = crate::parse_codex_append(path, &cached, observed).unwrap();
+            assert_eq!(suffix.consumed_offset, snapshot.size);
+            assert_eq!(suffix.consumed_offset, size as u64 + 3);
+            assert!(HASHED_BYTES.with(std::cell::Cell::get) <= 2 * 268 * 1024);
+        }
+    }
+
+    #[test]
+    fn codex_large_append_checks_head_and_old_boundary_even_with_a_new_tail() {
+        let size = 2 * 1024 * 1024;
+        for offset in [0, 32 * 1024, size / 2, size - 32 * 1024, size - 1] {
+            let file = write_temp_file(&vec![b'\n'; size]);
+            let path = file.path();
+            let cached = rollout_entry(path, CodexParseState::default());
+            let mut writer = file.reopen().unwrap();
+            writer.seek(SeekFrom::Start(offset as u64)).unwrap();
+            writer.write_all(b"z").unwrap();
+            writer.seek(SeekFrom::End(0)).unwrap();
+            writer.write_all(&vec![b'\n'; 300 * 1024]).unwrap();
+            let current = changed_rollout(path, &cached.fingerprint);
+            assert!(
+                codex_append_fingerprint(path, &cached, current).is_none(),
+                "{offset}"
+            );
+            assert!(!codex_snapshot_matches(path, &cached.fingerprint));
+        }
+    }
+
+    #[test]
+    fn codex_rotation_invalidates_even_identical_samples_and_mtime() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let mut bytes = vec![b'\n'; 2 * 1024 * 1024];
+        fs::write(&path, &bytes).unwrap();
+        let stamp = path.metadata().unwrap().modified().unwrap();
+        let cached = rollout_entry(&path, CodexParseState::default());
+        fs::rename(&path, dir.path().join("rotated")).unwrap();
+        bytes[350 * 1024] = b' ';
+        let mut replacement = File::create(&path).unwrap();
+        replacement.write_all(&bytes).unwrap();
+        replacement.set_modified(stamp).unwrap();
+        let changed = changed_rollout(&path, &cached.fingerprint);
+        assert_eq!(changed.sample_hashes, cached.fingerprint.sample_hashes);
+        assert_ne!(changed.related_files, cached.fingerprint.related_files);
+        assert!(!codex_snapshot_matches(&path, &cached.fingerprint));
+        writeln!(replacement, "more").unwrap();
+        let current = changed_rollout(&path, &cached.fingerprint);
+        assert!(codex_append_fingerprint(&path, &cached, current).is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn codex_v26_full_digest_is_rebuilt_before_resuming() {
+        let home = TempDir::new().unwrap();
+        let _env = sandbox_cache_env(home.path());
+        let path = home.path().join(".codex/sessions/upgrade.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let row = r#"{"type":"turn.completed","model":"gpt-5.4","usage":{"input_tokens":10,"output_tokens":5}}"#;
+        fs::write(&path, format!("{row}\n")).unwrap();
+        let identity = CacheIdentity::for_client(ClientId::Codex);
+        let legacy = CacheIdentity {
+            parser_version: 26,
+            ..identity
+        };
+        let mut stale = test_entry(legacy, &path, "wrong-session");
+        stale.codex_incremental = Some(CodexIncrementalCache {
+            state: CodexParseState::default(),
+            consumed_offset: stale.fingerprint.size,
+            ends_with_newline: true,
+            prefix_hash: stale.fingerprint.content_hash,
+        });
+        let shard = cache_shard_path(identity, &path);
+        ensure_cache_dir(shard.parent().unwrap()).unwrap();
+        write_shard_with_limit(&shard, legacy, &[stale], MAX_CACHE_SHARD_BYTES).unwrap();
+        assert!(matches!(
+            read_shard(&shard, identity),
+            ShardReadStatus::Stale
+        ));
+        let scan = || {
+            crate::parse_all_messages_with_pricing_with_env_strategy(
+                home.path().to_str().unwrap(),
+                &["codex".into()],
+                None,
+                false,
+                &crate::scanner::ScannerSettings::default(),
+            )
+        };
+        let rows = scan();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tokens.total(), 15);
+        let rebuilt = SourceMessageCache::load().get(identity, &path).unwrap();
+        assert_eq!(
+            rebuilt.fingerprint,
+            SourceFingerprint::from_codex_path(&path).unwrap()
+        );
+        assert_eq!(scan(), rows);
     }
 
     fn micode_test_metadata() -> crate::sessions::micode::MiMoRowMetadata {
@@ -16547,6 +16765,7 @@ mod tests {
         let source = temp_home.path().join("rollout.jsonl");
         fs::write(&source, b"codex\n").unwrap();
         let mut entry = test_entry(identity, &source, "codex-session");
+        entry.fingerprint = SourceFingerprint::from_codex_path(&source).unwrap();
         entry.codex_incremental = Some(CodexIncrementalCache {
             state: CodexParseState::default(),
             consumed_offset: entry.fingerprint.size,

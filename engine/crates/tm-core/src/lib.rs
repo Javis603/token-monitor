@@ -2450,39 +2450,25 @@ fn emit_codex_scan_warnings(
     diagnostics::update_codex_scan_warnings(warnings);
 }
 
-/// A live rollout can grow while its prefix is being hashed. Retry once from
-/// the original checkpoint so the first attempt never contributes duplicate
-/// messages. A rewrite or a second race still takes the full parser path.
+/// Parse exactly one observed suffix. Writes beyond this end will resume
+/// from the new checkpoint, even if the writer never becomes idle.
 fn parse_codex_append(
     path: &Path,
-    checkpoint: &message_cache::CodexIncrementalCache,
+    cached: &message_cache::CachedSourceEntry,
     observed: message_cache::SourceFingerprint,
 ) -> Option<(
     sessions::codex::ParsedCodexFile,
     message_cache::SourceFingerprint,
 )> {
-    let parse = |fingerprint| {
-        let verified = message_cache::codex_append_fingerprint(path, checkpoint, fingerprint)?;
-        let parsed = sessions::codex::parse_codex_file_incremental(
-            path,
-            checkpoint.consumed_offset,
-            checkpoint.state.clone(),
-        );
-        Some((parsed, verified))
-    };
-    let (parsed, verified) = parse(observed)?;
-    if message_cache::codex_snapshot_matches(path, &verified) {
-        return Some((parsed, verified));
-    }
-    let message_cache::FingerprintStatus::Changed(latest) =
-        message_cache::SourceFingerprint::check_path_samples_only(path, None)?
-    else {
-        return None;
-    };
-    if latest.size <= verified.size {
-        return None;
-    }
-    parse(latest)
+    let checkpoint = cached.codex_incremental.as_ref()?;
+    let verified = message_cache::codex_append_fingerprint(path, cached, observed)?;
+    let parsed = sessions::codex::parse_codex_file_snapshot(
+        path,
+        checkpoint.consumed_offset,
+        checkpoint.state.clone(),
+        Some((verified.size, verified.modified_ms())),
+    );
+    message_cache::codex_snapshot_matches(path, &verified).then_some((parsed, verified))
 }
 
 fn parse_dsh_source(
@@ -2635,11 +2621,20 @@ fn parse_all_messages_streaming<S: MessageSink>(
         pricing: Option<&pricing::PricingService>,
         is_headless: bool,
     ) -> CodexSourceOutcome {
-        let fallback_timestamp = sessions::utils::file_modified_timestamp_ms(path);
-        let parsed = sessions::codex::parse_codex_file_incremental(
+        let snapshot = if sessions::utils::is_zst_path(path) {
+            None
+        } else {
+            message_cache::SourceFingerprint::from_codex_path(path)
+        };
+        let fallback_timestamp = snapshot.as_ref().map_or_else(
+            || sessions::utils::file_modified_timestamp_ms(path),
+            |fp| fp.modified_ms(),
+        );
+        let parsed = sessions::codex::parse_codex_file_snapshot(
             path,
             0,
             sessions::codex::CodexParseState::default(),
+            snapshot.as_ref().map(|fp| (fp.size, fallback_timestamp)),
         );
         let turn_coverage = parsed.state.turn_coverage.clone();
         let missing_usage = (
@@ -2675,7 +2670,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             parsed.consumed_offset,
             parsed.state,
             parsed.fallback_timestamp_indices,
-            None,
+            snapshot.filter(|fp| message_cache::codex_snapshot_matches(path, fp)),
         );
 
         (
@@ -2720,9 +2715,11 @@ fn parse_all_messages_streaming<S: MessageSink>(
         verified: Option<message_cache::SourceFingerprint>,
     ) -> Option<message_cache::CachedSourceEntry> {
         let fingerprint = match verified {
-            Some(fp) if message_cache::codex_snapshot_matches(path, &fp) => fp,
-            Some(_) => return None,
-            None => message_cache::SourceFingerprint::from_codex_path(path)?,
+            Some(fp) if consumed_offset == fp.size => fp,
+            None if sessions::utils::is_zst_path(path) => {
+                message_cache::SourceFingerprint::from_codex_path(path)?
+            }
+            _ => return None,
         };
         let codex_incremental = if sessions::utils::is_zst_path(path) {
             message_cache::CodexIncrementalCache {
@@ -2732,10 +2729,6 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 prefix_hash: fingerprint.content_hash,
             }
         } else {
-            if fingerprint.size != consumed_offset {
-                return None;
-            }
-
             message_cache::build_codex_incremental_cache_with_prefix_hash(
                 path,
                 consumed_offset,
@@ -3997,9 +3990,6 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
         let is_headless = is_headless_path(path, headless_roots);
         if cached.is_none() {
-            // The post-parse cache build computes the authoritative fingerprint
-            // after reading the file. Avoid hashing an uncached source here
-            // only to discard that digest before parsing it.
             return parse_full_log_source(path, pricing, is_headless);
         }
         let Some(fingerprint_status) = message_cache::SourceFingerprint::check_codex_path(
@@ -4086,58 +4076,57 @@ fn parse_all_messages_streaming<S: MessageSink>(
             }
 
             if !sessions::utils::is_zst_path(path) {
-                if let Some(codex_incremental) = cached.codex_incremental.as_ref() {
-                    if let Some((parsed, verified)) =
-                        parse_codex_append(path, codex_incremental, fingerprint)
-                    {
-                        if parsed.parse_succeeded && !parsed.unresolved_model_events {
-                            let mut raw_messages = cached.messages.clone();
-                            let mut fallback_timestamp_indices =
-                                cached.fallback_timestamp_indices.clone();
-                            let existing_len = raw_messages.len();
-                            fallback_timestamp_indices.extend(
-                                parsed
-                                    .fallback_timestamp_indices
-                                    .iter()
-                                    .map(|index| existing_len + index),
-                            );
-                            let missing_usage = (
-                                parsed.is_missing_usage(),
-                                parsed.state.has_own_synthetic_activity,
-                            );
-                            raw_messages.extend(parsed.messages);
-                            let turn_coverage = parsed.state.turn_coverage.clone();
-                            let cache_entry = build_codex_cache_entry(
+                if let Some((parsed, verified)) = parse_codex_append(path, &cached, fingerprint) {
+                    if !parsed.unresolved_model_events {
+                        let missing_usage = (
+                            parsed.is_missing_usage(),
+                            parsed.state.has_own_synthetic_activity,
+                        );
+                        let turn_coverage = parsed.state.turn_coverage.clone();
+                        let mut raw_messages = cached.messages;
+                        let mut fallback_timestamp_indices = cached.fallback_timestamp_indices;
+                        let existing_len = raw_messages.len();
+                        fallback_timestamp_indices.extend(
+                            parsed
+                                .fallback_timestamp_indices
+                                .iter()
+                                .map(|index| existing_len + index),
+                        );
+                        raw_messages.extend(parsed.messages);
+                        let modified_ms = verified.modified_ms();
+                        // An in-flight final record must not evict the last
+                        // complete checkpoint or force a full replay.
+                        let cache_entry = if parsed.parse_succeeded {
+                            build_codex_cache_entry(
                                 path,
                                 raw_messages.clone(),
                                 parsed.consumed_offset,
                                 parsed.state,
                                 fallback_timestamp_indices.clone(),
                                 Some(verified),
-                            );
-                            if let Some(cache_entry) = cache_entry {
-                                let messages = finalize_codex_messages(
-                                    raw_messages,
-                                    pricing,
-                                    is_headless,
-                                    &fallback_timestamp_indices,
-                                    cache_entry.fingerprint.modified_ms(),
-                                    None,
-                                );
-
-                                return (
-                                    CachedParseOutcome {
-                                        messages,
-                                        retained_message_keys: HashSet::new(),
-                                        cache_entry: Some(cache_entry),
-                                        invalidate_cache: false,
-                                    },
-                                    turn_coverage,
-                                    missing_usage,
-                                    None,
-                                );
-                            }
-                        }
+                            )
+                        } else {
+                            None
+                        };
+                        let messages = finalize_codex_messages(
+                            raw_messages,
+                            pricing,
+                            is_headless,
+                            &fallback_timestamp_indices,
+                            modified_ms,
+                            None,
+                        );
+                        return (
+                            CachedParseOutcome {
+                                messages,
+                                retained_message_keys: HashSet::new(),
+                                cache_entry,
+                                invalidate_cache: false,
+                            },
+                            turn_coverage,
+                            missing_usage,
+                            None,
+                        );
                     }
                 }
             }
@@ -27004,7 +26993,7 @@ mod tests {
             let expected = crate::sessions::codex::parse_codex_file(&path);
             assert_eq!(expected.len(), 1);
 
-            let fingerprint = message_cache::SourceFingerprint::from_path(&path).unwrap();
+            let fingerprint = message_cache::SourceFingerprint::from_codex_path(&path).unwrap();
             let mut stale_message = expected[0].clone();
             stale_message.timestamp = 0;
             stale_message.date = "1900-01-01".to_string().into();
