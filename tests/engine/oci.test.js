@@ -150,10 +150,10 @@ test('publish and recheck all signed files through GHCR and anonymous redirected
   assert.deepEqual(manifest.annotations, {
     'org.opencontainers.image.source': 'https://github.com/' + repository,
     'org.opencontainers.image.revision': revision,
-    'org.opencontainers.image.licenses': 'MIT AND Apache-2.0',
+    'org.opencontainers.image.licenses': 'MIT',
     [title]: 'Token Monitor Engine',
     'org.opencontainers.image.description': 'Token Monitor Rust collection engine (' + hash +
-      ') — includes tokscale (MIT) and blob-decoder 0.2.2 adaptation (Apache-2.0)'
+      ') — includes tokscale (MIT)'
   });
   assert.equal(manifest.layers.length, 10);
   assert.deepEqual(manifest.layers.map(layer => layer.annotations[title]).sort(), fs.readdirSync(dir).sort());

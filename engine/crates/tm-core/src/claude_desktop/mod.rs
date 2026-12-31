@@ -6,7 +6,6 @@
 //! old cumulative balance to the cache write time or submit it as daily usage.
 mod indexeddb;
 mod manifest;
-#[allow(dead_code)]
 mod v8;
 
 use crate::{canonical_model_id, sessions::UnifiedMessage, TokenBreakdown};

@@ -51,10 +51,10 @@ function imageManifest(repository, revision, hash, layers) {
     annotations: {
       'org.opencontainers.image.source': 'https://github.com/' + repository,
       'org.opencontainers.image.revision': revision,
-      'org.opencontainers.image.licenses': 'MIT AND Apache-2.0',
+      'org.opencontainers.image.licenses': 'MIT',
       [TITLE]: 'Token Monitor Engine',
       'org.opencontainers.image.description': 'Token Monitor Rust collection engine (' + hash +
-        ') — includes tokscale (MIT) and blob-decoder 0.2.2 adaptation (Apache-2.0)'
+        ') — includes tokscale (MIT)'
     }
   }));
 }
