@@ -23,6 +23,7 @@ pub mod recovery;
 pub mod scanner;
 pub mod sessionize;
 pub mod sessions;
+pub mod source_evidence;
 pub mod token_monitor;
 
 pub use aggregator::*;
