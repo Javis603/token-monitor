@@ -8,6 +8,7 @@ const { antigravityDataRoots } = require('./selfSync');
 const { discoverAntigravityAcpPaths } = require('./acpPaths');
 const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
+const { tokscaleScanClientIds } = require('../../tokscaleClientMapping');
 const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const { normalizeSessionContext } = require('../../sessionContext');
@@ -454,6 +455,19 @@ function readConversationTurnEnded(dbPath, sqlite, cache) {
   }
 }
 
+const ANTIGRAVITY_EXTRA_DIR_CLIENT_IDS = new Set(tokscaleScanClientIds('antigravity'));
+
+function hasInheritedAntigravityExtraDir(env) {
+  const raw = env?.TOKSCALE_EXTRA_DIRS;
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  return raw.split(',').some((entry) => {
+    const separator = entry.indexOf(':');
+    if (separator === -1) return false;
+    return ANTIGRAVITY_EXTRA_DIR_CLIENT_IDS.has(entry.slice(0, separator).trim())
+      && Boolean(entry.slice(separator + 1).trim());
+  });
+}
+
 function readUncataloguedTurns(sessionIds, context, sqlite, home, env) {
   const readings = new Map();
   if (typeof sqlite?.DatabaseSync !== 'function') return readings;
@@ -612,8 +626,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     homeDir: home,
     useEnvRoot: !context.deps?.scopedHome
   });
-  const hasCustomAntigravityRoots = !context.deps?.scopedHome
-    && (normalizeCustomScanPaths(context.deps?.customScanPaths, { platform: context.deps?.platform }).antigravity?.length || 0) > 0;
+  const hasCustomAntigravityRoots = !context.deps?.scopedHome && (
+    (normalizeCustomScanPaths(context.deps?.customScanPaths, { platform: context.deps?.platform }).antigravity?.length || 0) > 0
+    || hasInheritedAntigravityExtraDir(env)
+  );
   const cliReadings = readCliContext(sqlite, cliContextPath({ homeDir: home, env }), sessionIds, context.now ?? Date.now());
   for (const sessionId of sessionIds) {
     const key = `antigravity:${sessionId}`;

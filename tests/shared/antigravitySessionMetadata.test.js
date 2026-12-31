@@ -2481,6 +2481,42 @@ test('Antigravity preserves activity fallback when custom scan paths or path-loo
   });
   assert.equal(withCustom.get(id)?.turnEnded, undefined, 'configured custom Antigravity scan roots must preserve activity fallback');
 
+  // Inherited TOKSCALE_EXTRA_DIRS Antigravity entry: preserve activity fallback.
+  for (const extraDirs of [
+    `antigravity:${customDir}`,
+    `claude:${customDir}, antigravity-cli:${customDir}`,
+    `antigravity-extension:${customDir}`
+  ]) {
+    const withInherited = resolveSessionMetadata(new Set([id]), {
+      home: store.home,
+      deps: {
+        ...store.deps,
+        env: { TOKSCALE_EXTRA_DIRS: extraDirs },
+        antigravityTitleCache: new Map(),
+        antigravityConversationTurnCache: new Map()
+      },
+      metadata: new Map([[key, { catalogTitle: 'Previous title', catalogTitleSource: store.dbPath }]]),
+      now,
+      periods: sideQuestionPeriods(key, id, recent)
+    });
+    assert.equal(withInherited.get(id)?.turnEnded, undefined, `inherited ${extraDirs} must preserve activity fallback`);
+  }
+
+  // Unrelated or malformed TOKSCALE_EXTRA_DIRS entries do not block deletion inference.
+  const withUnrelatedExtraDirs = resolveSessionMetadata(new Set([id]), {
+    home: store.home,
+    deps: {
+      ...store.deps,
+      env: { TOKSCALE_EXTRA_DIRS: `claude:${customDir},antigravity-cli: ,antigravity` },
+      antigravityTitleCache: new Map(),
+      antigravityConversationTurnCache: new Map()
+    },
+    metadata: new Map([[key, { catalogTitle: 'Previous title', catalogTitleSource: store.dbPath }]]),
+    now,
+    periods: sideQuestionPeriods(key, id, recent)
+  });
+  assert.equal(withUnrelatedExtraDirs.get(id)?.turnEnded, true, 'unrelated or blank TOKSCALE_EXTRA_DIRS entries must not block deletion');
+
   // Permission / transient path lookup error (EACCES): do not mistake lookup failure for absence.
   const convDir = path.join(store.home, '.gemini', 'antigravity', 'conversations');
   fs.mkdirSync(convDir, { recursive: true });
