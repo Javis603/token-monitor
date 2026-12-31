@@ -106,7 +106,7 @@ function requestsFor(surfaces) {
     onSystemPrefs() {}
   });
   for (const { mode, key, visible = true } of surfaces) {
-    const meter = monitor.meter(mode, key);
+    const meter = monitor.meter(mode, key, () => new FixtureElement('svg', null));
     meter.visible = visible;
     meter.connectedCallback();
   }
@@ -236,6 +236,16 @@ test('storage-only Dock follows the shared deadline and wakes for live meters', 
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(live, 2);
+});
+
+test('network meters use basic counters unless another visible meter needs GPU or disk', () => {
+  for (const mode of ['rail', 'bubble']) {
+    const network = { mode, key: 'sysNet' };
+    assert.equal(requestsFor([network])[0].needIo, false);
+    for (const key of ['sysGpu', 'sysDisk']) {
+      assert.equal(requestsFor([network, { mode: 'rail', key }])[0].needIo, true);
+    }
+  }
 });
 
 test('the Fleet bubble requests full readings while the count-only rail skips local I/O', () => {

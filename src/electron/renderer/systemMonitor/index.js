@@ -872,11 +872,12 @@
       const fleetView = enabled && scope==='all' && !selected &&
         (machines.some(m=>m.deviceId!==localId) || snapshot?.remote.length);
       const rank = !fleetView && local && rankingFields.includes(String(field));
+      // Network rates come from the basic counters on every platform.
       const needIo = enabled || visible.some(n=>{
         const mode = n.getAttribute('mode');
         const key = n.dataset.key;
         return mode==='home' || (mode==='bubble' && key==='sysFleet')
-          || ['sysGpu','sysNet','sysDisk'].includes(key || '');
+          || key==='sysGpu' || key==='sysDisk';
       });
       /** @type {{revision?:number, icons?:number[]}} */
       const processRequest = enabled && rank ? panel.request() : {};
