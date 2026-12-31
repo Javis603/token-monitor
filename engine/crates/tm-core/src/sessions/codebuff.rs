@@ -376,7 +376,7 @@ fn parse_usage_object(value: &Value) -> AssistantUsage {
             "completion_tokens",
         ],
     );
-    let cache_read = pick_number(
+    let direct_cache_read = pick_number(
         value,
         &[
             "cacheReadInputTokens",
@@ -384,17 +384,16 @@ fn parse_usage_object(value: &Value) -> AssistantUsage {
             "cachedTokensCreated",
             "cached_tokens_created",
         ],
-    )
-    .or_else(|| {
-        value
-            .get("promptTokensDetails")
-            .or_else(|| value.get("prompt_tokens_details"))
-            .and_then(|d| {
-                d.get("cachedTokens")
-                    .or_else(|| d.get("cached_tokens"))
-                    .and_then(|v| v.as_i64())
-            })
-    });
+    );
+    let cache_read = direct_cache_read
+        .filter(|&n| n > 0)
+        .or_else(|| {
+            value
+                .get("promptTokensDetails")
+                .or_else(|| value.get("prompt_tokens_details"))
+                .and_then(|details| pick_number(details, &["cachedTokens", "cached_tokens"]))
+        })
+        .or(direct_cache_read);
     let cache_write = pick_number(
         value,
         &[
@@ -512,6 +511,21 @@ mod tests {
         assert_eq!(usage.input_tokens, 750);
         assert_eq!(usage.output_tokens, 120);
         assert_eq!(usage.cache_read_input_tokens, 100);
+    }
+
+    #[test]
+    fn zero_direct_cache_read_preserves_nested_usage() {
+        assert!(parse_usage_object(&serde_json::json!({"cacheReadInputTokens":0})).has_counters);
+        for details in [
+            serde_json::json!({"prompt_tokens_details":{"cached_tokens":100}}),
+            serde_json::json!({"promptTokensDetails":{"cachedTokens":100}}),
+        ] {
+            let mut usage = details;
+            usage["cacheReadInputTokens"] = 0.into();
+            assert_eq!(parse_usage_object(&usage).cache_read_input_tokens, 100);
+            usage["cacheReadInputTokens"] = 50.into();
+            assert_eq!(parse_usage_object(&usage).cache_read_input_tokens, 50);
+        }
     }
 
     #[test]

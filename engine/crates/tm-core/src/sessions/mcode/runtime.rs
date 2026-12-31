@@ -169,8 +169,9 @@ fn row(reader: &mut impl BufRead, bytes: &mut Vec<u8>, limit: u64) -> Option<His
 }
 
 pub(crate) trait HistorySink {
-    // A cached file is reusable only for the revision requested by its child.
-    fn needs_rows(&mut self, _path: &Path, _revision: Option<&str>) -> Option<bool> {
+    // Reuse requires the same parent revision or, for snapshot.json, the
+    // same manifest session against which ownership was validated.
+    fn needs_rows(&mut self, _path: &Path, _identity: Option<&str>) -> Option<bool> {
         Some(true)
     }
 
@@ -210,7 +211,7 @@ pub(crate) fn history(
         let legacy = root.join("snapshot.json");
         let before = stamp(&legacy)?;
         if let Some(out) = output {
-            if out.needs_rows(&legacy, None)? {
+            if out.needs_rows(&legacy, Some(session))? {
                 parse_legacy(&legacy, session, out)?;
             }
             if stamp(&legacy)? != before
@@ -486,12 +487,18 @@ pub(crate) fn reconcile(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
             seen.insert((scope, id.clone(), m.timestamp))
         });
         let wrapped = !group.captures.is_empty();
-        group.reconcile_captures();
-        if wrapped && total(group.captures.iter()) != total(group.calls.iter().map(|(_, m)| m)) {
-            // A partial history or mismatched counters must not inflate a
-            // complete capture. Never compare just the combined token count.
-            result.extend(group.captures);
-            continue;
+        if wrapped {
+            let native = total(group.calls.iter().map(|(_, m)| m));
+            // Matching native calls prove the captures are complementary,
+            // even when one happens to equal the sum of the others.
+            if total(group.captures.iter()) != native {
+                group.reconcile_captures();
+                // A partial history must not inflate a complete capture.
+                if total(group.captures.iter()) != native {
+                    result.extend(group.captures);
+                    continue;
+                }
+            }
         }
         group.calls.sort_by_key(|(_, m)| m.timestamp);
         for (index, (_, mut message)) in group.calls.into_iter().enumerate() {

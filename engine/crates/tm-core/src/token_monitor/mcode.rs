@@ -458,16 +458,16 @@ fn parse_with(scope: &Scope, cache_path: &Path) -> Vec<UnifiedMessage> {
                     loaded: &loaded,
                     files: Vec::new(),
                 };
-                // Publish neither rows nor cache entries from a broken chain.
-                if runtime::history(&manifest_path, Some(&mut history)).is_none() {
-                    continue;
+                // A broken chain invalidates only history. SQLite can still
+                // supply usage not covered by captures or other stores.
+                if runtime::history(&manifest_path, Some(&mut history)).is_some() {
+                    let rows = history.files.into_iter().rev().flat_map(|(key, file)| {
+                        let rows = file.rows.clone();
+                        next.files.insert(key, file);
+                        rows
+                    });
+                    append_history(&session_id, &session, rows, &captured, &mut messages);
                 }
-                let rows = history.files.into_iter().rev().flat_map(|(key, file)| {
-                    let rows = file.rows.clone();
-                    next.files.insert(key, file);
-                    rows
-                });
-                append_history(&session_id, &session, rows, &captured, &mut messages);
             } else {
                 let rows = history_files(&session_dir)
                     .into_iter()
@@ -710,8 +710,9 @@ struct LinkedHistory<'a> {
 }
 
 impl runtime::HistorySink for LinkedHistory<'_> {
-    fn needs_rows(&mut self, path: &Path, revision: Option<&str>) -> Option<bool> {
-        let key = format!("linked:{}:{}", revision.unwrap_or_default(), path.display());
+    fn needs_rows(&mut self, path: &Path, identity: Option<&str>) -> Option<bool> {
+        let identity = identity.unwrap_or_default();
+        let key = format!("linked:{}:{identity}:{}", identity.len(), path.display());
         let fingerprint = fingerprint(path)?;
         if let Some(file) = self
             .loaded
@@ -1682,6 +1683,41 @@ mod tests {
             .is_some_and(|k| k.starts_with(&format!("mcode:usage:{SESSION}:")))));
     }
 
+    fn write_modern_manifest(dir: &Path, session: &str) {
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::json!({
+                "schemaVersion": 1, "source": "local-runtime",
+                "layout": "v2-final-dated-session", "sessionId": session
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn cached_legacy_snapshot_must_belong_to_current_manifest() {
+        let _env = clear_env();
+        let home = tempfile::tempdir().unwrap();
+        let dir = session_dir(&home.path().join(".minimax"));
+        write_modern_manifest(&dir, SESSION);
+        let row: serde_json::Value =
+            serde_json::from_str(&assistant("main", "turn-1", 1791050552000, 704)).unwrap();
+        fs::write(
+            dir.join("snapshot.json"),
+            serde_json::json!({
+                "schemaVersion": 1, "sessionId": SESSION, "deleted": false,
+                "watermark": {"sessionId": SESSION}, "piHistory": [row["message"]]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(scan(home.path(), false).len(), 1);
+        write_modern_manifest(&dir, "another-session");
+        assert!(scan(home.path(), false).is_empty());
+    }
+
     #[test]
     #[serial]
     fn headless_mcode_capture_covers_main_sqlite_usage_without_history() {
@@ -1716,6 +1752,12 @@ mod tests {
             ("gpt-6.1-sol".into(), 704, 0),
             ("MiniMax-M2.5".into(), 50, 0),
         ];
+        assert_eq!(summaries(), expected);
+
+        // A rejected modern chain must still keep SQLite supplements and
+        // exclude the main row already covered by the headless capture.
+        write_modern_manifest(&session, SESSION);
+        fs::write(session.join("messages.jsonl"), "{").unwrap();
         assert_eq!(summaries(), expected);
 
         // A history row already explains the capture. An extra SQLite-only
