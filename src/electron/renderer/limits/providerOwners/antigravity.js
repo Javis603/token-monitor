@@ -135,7 +135,7 @@ function renderAntigravityStatus() {
 
 function refreshReadings() {
   if (!accountList) return;
-  const accounts = [...(state.settings?.antigravityManagedAccounts || [])];
+  const accounts = (state.settings?.antigravityManagedAccounts || []).map(account => ({ ...account, defaultSourceIconKind: 'oauth' }));
   const readings = state.settings?.antigravityQuotaSource === 'oauth' ? []
     : host.strictLocalProviderStatuses('antigravity').filter(row => row.source === 'cli' && row.accountKey);
   const reading = readings.find(row => !row.accountEmail || (cli.activeEmail

@@ -30,19 +30,9 @@
       || (slot.source === 'environment' ? t('settings.limits.sources.env') : '')
       || t('settings.slots.account', { fingerprint: slot.fingerprint });
   }
-  function renderAccountName(document, node, name) {
+  function renderAccountName(_document, node, name) {
     if (node.textContent === name) return;
-    const email = /^([^\s@]+)(@[^\s@]+)(.*)$/.exec(name);
-    if (!email) {
-      node.textContent = name;
-      return;
-    }
-    // Prefer email boundaries when there is room. Keep the text intact for
-    // assistive technology and the rename placeholder.
-    const parts = [...email[1].split(/(?<=[._+-])/), email[2] + email[3]];
-    node.replaceChildren(...parts.flatMap((part, index) => [
-      ...(index ? [document.createElement('wbr')] : []), document.createTextNode(part)
-    ]));
+    node.textContent = name;
   }
   // Plans describe the subscription, never the account's identity or rename.
   function accountPlan(provider, slot, reading) {
@@ -600,19 +590,21 @@
       sourceIcon.setAttribute('aria-hidden', 'true');
       const copy = make('div', 'slot-copy');
       const name = make('div', 'slot-name');
+      const meta = make('div', 'slot-meta');
       const status = make('span', 'slot-status');
       const actions = make('div', 'slot-actions');
       const nameLine = make('div', 'slot-name-line');
       nameLine.append(name);
-      copy.append(nameLine);
-      el.append(grip, sourceIcon, copy, status, actions);
+      meta.append(status);
+      copy.append(nameLine, meta);
+      el.append(grip, sourceIcon, copy, actions);
       el.addEventListener('pointerdown', event => {
         if ((presentationPending > 0 || operationsPending > 0) || editorOwner !== undefined
           || isBusy() || permissions(item.slot).move === false || [...rows.values()].some(row => row.editing || row.actions.querySelector('.plugin-menu').matches(':popover-open'))) return;
         rowDrag.startRowDrag(event, id);
       });
       // Each row owns its inline editor, so one row cannot invalidate another's.
-      const item = { el, name, status, sourceIcon, actions, editing: null, slot: null, renderedKey: null };
+      const item = { el, name, meta, status, sourceIcon, actions, editing: null, slot: null, renderedKey: null };
       const editLabel = (plan) => {
         const allowed = plan ? supportsManualPlanLabel(accountReading(item.slot)) : permissions(item.slot).rename !== false;
         if (item.editing || isBusy() || !allowed) return;
@@ -745,12 +737,12 @@
               return item.inlineCommand?.();
             }
           });
-          // Icon-only, beside the name, so the status column keeps one width across rows.
+          // Grouped with the menu button on the header's trailing edge so the name keeps full width.
           item.inlineButton.className = 'slot-inline-action';
-          item.currentLabel = make('div', 'slot-current-label');
+          item.currentLabel = make('span', 'slot-current-label');
           item.inlineButton.hidden = item.currentLabel.hidden = true;
-          nameLine.insertBefore(item.inlineButton, renameButton);
-          copy.insertBefore(item.currentLabel, nameLine);
+          actions.append(item.inlineButton);
+          meta.append(item.currentLabel);
         }
         actions.append(shared.element);
         Object.assign(item, { up, down, pause, fix, replace, remove });
@@ -853,6 +845,12 @@
       const owners = slot.source === 'remote' ? [slot] : slots;
       return readingOwner(owners, row) === slot;
     }
+    function syncMetaVisibility(item) {
+      const hasCurrent = Boolean(item.currentLabel && !item.currentLabel.hidden);
+      const hasStatus = !item.devicesExpanded && !item.status.hidden && Boolean(item.status.textContent);
+      const hasDetail = Boolean(item.detail && !item.detail.classList.contains('hidden') && item.detail.textContent);
+      item.meta.classList.toggle('hidden', !hasCurrent && !hasStatus && !hasDetail);
+    }
     function renderDevices(item, slot, reading, status, source, permission) {
       const remote = slot.source === 'remote';
       const observed = new Map();
@@ -878,6 +876,7 @@
         if (item.deviceList) item.deviceList.inert = true;
         item.el.classList.remove('slot-devices-expanded');
         item.status.setAttribute('aria-hidden', 'false');
+        syncMetaVisibility(item);
         return;
       }
       if (!item.deviceNote || item.deviceMultiple !== multiple) {
@@ -893,6 +892,7 @@
       const expanded = Boolean(item.devicesExpanded);
       item.el.classList.toggle('slot-devices-expanded', expanded);
       item.status.setAttribute('aria-hidden', String(expanded));
+      syncMetaVisibility(item);
       const deviceName = member => member.local ? t('settings.sync.panel.thisDevice')
         : deviceLabels.deviceLabel(devices.find(device => device.deviceId === member.deviceId) || { deviceId: member.deviceId });
       const deviceToken = member => {
@@ -1016,7 +1016,7 @@
           .filter((value, index, all) => value && all.indexOf(value) === index).join(' · ');
         if (detail && !item.detail) {
           item.detail = make('div', 'settings-note slot-detail');
-          item.el.querySelector('.slot-copy').insertBefore(item.detail, item.fix);
+          item.meta.append(item.detail);
         }
         if (item.detail) {
           item.detail.textContent = detail;
@@ -1046,8 +1046,10 @@
         }
         const permission = permissions(slot);
         item.planLabelAction?.classList.toggle('hidden', !canEditPlan);
-        item.menuTrigger.classList.toggle('hidden', !item.hasExtraActions && !canEditPlan
-          && ['rename', 'move', 'replace', 'setEnabled', 'remove'].every(operation => permission[operation] === false));
+        const menuHidden = !item.hasExtraActions && !canEditPlan
+          && ['rename', 'move', 'replace', 'setEnabled', 'remove'].every(operation => permission[operation] === false);
+        item.menuTrigger.classList.toggle('hidden', menuHidden);
+        item.actions.classList.toggle('hidden', menuHidden && (!item.inlineButton || item.inlineButton.hidden));
         item.renameButton.disabled = isBusy();
         item.renameAction?.classList.toggle('hidden', permission.rename === false);
         item.renameButton.classList.toggle('hidden', Boolean(item.editing) || permission.rename === false);
@@ -1056,7 +1058,7 @@
         item.status.className = sharesStatus ? 'slot-status' : `slot-status slot-${status}`;
         item.status.hidden = slot.hideStatus === true;
         const lane = rowSource(slot, healthReading);
-        const iconKind = slot.sourceIconKind || lane?.kind;
+        const iconKind = slot.sourceIconKind || lane?.kind || slot.defaultSourceIconKind;
         if (iconKind) item.sourceIcon.dataset.kind = iconKind;
         else delete item.sourceIcon.dataset.kind;
         const quota = healthReading ?? slot.observation;

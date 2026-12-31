@@ -91,7 +91,7 @@ function renderCodexAccounts() {
     status: { element: () => document.getElementById('codexAccountStatus'), empty: () => t('settings.codex.notConfigured') }
   });
   // Codex accountLabel is a plan type, not a user-chosen account name.
-  accountList.update(accounts.map(({ accountLabel, ...account }) => ({ ...account, planLabel: accountLabel })), host.localProviderStatuses('codex'));
+  accountList.update(accounts.map(({ accountLabel, ...account }) => ({ ...account, defaultSourceIconKind: 'oauth', planLabel: accountLabel })), host.localProviderStatuses('codex'));
   accountShellApi.render({ error: errorEl, errorText: state.codexAccountError });
   accountShellApi.render({
     error: document.getElementById('codexAccountSwitchError'),

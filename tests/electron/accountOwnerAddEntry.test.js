@@ -896,7 +896,10 @@ test('Codex settings switch the chosen workspace and preserve the active account
   assert.equal(row('personal').classList.contains('is-current'), true);
   assert.equal(badge('personal').textContent, 'settings.codex.currentAccount');
   assert.equal(badge('team').hidden, true);
-  assert.equal(action('team').parentElement.classList.contains('slot-name-line'), true);
+  assert.equal(badge('personal').parentElement.classList.contains('slot-meta'), true);
+  assert.equal(action('team').parentElement.classList.contains('slot-actions'), true);
+  assert.equal(row('paused').querySelector('.slot-source-icon').dataset.kind, 'oauth');
+  assert.equal(row('paused').querySelector('.slot-source-icon').classList.contains('is-live'), false);
   assert.equal(action('paused').hidden, true);
   assert.equal(action('remote:other:remote').hidden, true);
   assert.equal(action('team').hidden, false);
