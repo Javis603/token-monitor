@@ -2820,6 +2820,8 @@ test('main limits cache reuses unchanged data and repaints when token units chan
     els: { limitsPanel: { children: [], replaceChildren(...nodes) { this.children = nodes; paints++; } } },
     currentLocale: () => 'zh-TW',
     limitDetailTooltipShouldHoldRender: () => false,
+    antigravityAccountControl: { deferRender: () => false, stateSignature: () => [] },
+    legacyAccountOwners: { antigravity: { cli: { accounts: [] } } },
     codexAccountControl: { deferRender: () => false, stateSignature: () => [] },
     enabledLimitProviderSet: () => new Set(['muse']),
     providersByLimitProviderId: records => new Map([['muse', records]]),
@@ -3067,15 +3069,11 @@ test('deepseek source label and capability tags', () => {
   assert.deepEqual(presentation.limitProviderCapabilityTags('deepseek'), ["API key/Web"]);
 });
 
-test('deepseek status copy: notConfigured -> Add API key, unauthorized -> Update API key', () => {
-  assert.deepEqual(
-    presentation.limitProviderStatusLabel({ provider: 'deepseek', status: 'notConfigured' }),
-    { label: 'Add API key', tone: 'setup' }
-  );
-  assert.deepEqual(
-    presentation.limitProviderStatusLabel({ provider: 'deepseek', status: 'unauthorized' }),
-    { label: 'Update API key', tone: 'setup' }
-  );
+test('API-key setup status copy: notConfigured -> Add API key, unauthorized -> Update API key', () => {
+  for (const provider of ['deepseek', 'vercel']) {
+    assert.deepEqual(presentation.limitProviderStatusLabel({ provider, status: 'notConfigured' }), { label: 'Add API key', tone: 'setup' });
+    assert.deepEqual(presentation.limitProviderStatusLabel({ provider, status: 'unauthorized' }), { label: 'Update API key', tone: 'setup' });
+  }
 });
 
 test('OpenRouter uses API-key setup copy and pay-as-you-go capability tags', () => {

@@ -1443,7 +1443,7 @@ function renderDeviceSelector(fleet) {
     state.selectedDeviceId = 'all';
   }
   const triggerLabel = active?.name || t('dashboard.fleet.all');
-  const triggerKind = active?.deviceKind || 'desktop';
+  const triggerKind = active ? (active.deviceKind || 'desktop') : 'fleet';
 
   els.deviceTrigger.innerHTML = `<span class="device-kind-icon device-kind-${escapeHtml(triggerKind)}" aria-hidden="true"></span>`
     + `<span class="dash-device-trigger-label">${escapeHtml(triggerLabel)}</span>`
@@ -1470,6 +1470,7 @@ function renderDeviceMenu(fleet) {
   const aggregate = fleet.aggregateAccounting;
   const hasFleetShares = aggregate?.hasShares === true;
   const allItem = `<button type="button" class="dash-device-menu-item is-all${allSelected ? ' is-selected' : ''}" data-device="all" data-key="all" role="menuitemradio" aria-checked="${allSelected}">`
+    + '<span class="device-kind-icon device-kind-fleet" aria-hidden="true"></span>'
     + `<span class="dash-device-menu-meta"><span class="dash-device-menu-name">${escapeHtml(t('dashboard.fleet.all'))}</span><span class="dash-device-menu-sub">${escapeHtml(t('settings.sync.panel.onlineCount', { online: fleet.fleetTotals.onlineCount, total: machines.length }))}</span></span>`
     + `<span class="dash-device-menu-val">${escapeHtml(formatAccountingValue(aggregate?.accountingStatus, formatCompact(aggregate?.tokens ?? fleet.fleetTotals.tokens)))}</span>`
     + `<span class="dash-device-menu-share">${hasFleetShares ? '100%' : '—'}</span>`

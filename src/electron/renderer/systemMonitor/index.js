@@ -487,16 +487,18 @@
     // Hub age estimates can jitter slightly between polls of the same reading.
     const remote = current && id!==localId;
     const row = remote ? history(id).at(-1) : current;
-    if (all && selected) name.append(button('sm-option','‹ '+t('fleet'),()=>{
-      selected=''; panel.reset(); paint(); refresh();
-    },'fleet'));
-    name.append(icon('sysFleet'),el('b','',id?deviceName(id):t('fleet')));
-    if (!id) {
+    const machine=machines.find(m=>m.deviceId===id) || (id===localId ? machines.find(m=>m.isLocal) : undefined);
+    if (all && selected) {
+      const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
+      mark.setAttribute('aria-hidden','true');
+      name.append(button('sm-option','‹ '+t('fleet'),()=>{
+        selected=''; panel.reset(); paint(); refresh();
+      },'fleet'),mark,el('b','',deviceName(id)));
+    } else if (!id) {
       const count=fleetIds(devices().map(m=>m.deviceId),true).size;
-      name.append(el('small','sm-dim',translate('system.deviceCount',{count})));
+      name.append(el('small','sm-dim',translate('dashboard.fleet.machineCount',{count})));
     }
     if (row) name.append(el('small','sm-dim',id===localId?t('local'):new Date(row.at).toLocaleTimeString()));
-    const machine=machines.find(m=>m.deviceId===id) || (id===localId && machines.find(m=>m.isLocal));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
       const count=machine.activeSessionCount || 0;
@@ -544,6 +546,9 @@
       pane.replaceChildren(header,body);
     } else {
       const oldName = pane.querySelector('.sm-heading');
+      const oldIcon = oldName?.querySelector('.device-kind-icon');
+      const nextIcon = name.querySelector('.device-kind-icon');
+      if (oldIcon && nextIcon && oldIcon.className !== nextIcon.className) oldIcon.className = nextIcon.className;
       if (oldName?.textContent!==name.textContent) {
         const openSessions = oldName?.querySelector('.sm-session-list:popover-open');
         const nextSessions = name.querySelector('.sm-session-list');
@@ -919,7 +924,7 @@
       }
       return node;
     },
-    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample|null>} [samples] */
+    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample|null>} [samples] @param {string} [units] */
     dashboard(on,id,list,samples={},units='western') {
       if (!active || !pane) return;
       pane.classList.toggle('hidden',!on);

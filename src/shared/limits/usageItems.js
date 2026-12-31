@@ -36,6 +36,12 @@
   // the list reads like the rows it controls.
   const USAGE_ITEM_LABELS = Object.freeze({ credits: 'Balance', spend: 'Spend', resets: 'Resets' });
   const MAX_HIDDEN_ITEMS = 64;
+  // Vercel has two independent USD balances. Older settings hid both as
+  // "credits", so expand that selection before either toggle can be edited.
+  const vercelWallets = new Map([
+    ['vercel-token-pass', 'Token Pass'],
+    ['vercel-gateway-balance', 'Gateway Credits']
+  ].map(([limitId, label]) => [limitWindowKey({ kind: 'billing', metric: 'credits', limitId }), label]));
 
   function normalizedId(value) {
     return String(value || '').trim().toLowerCase();
@@ -127,6 +133,7 @@
       return 'spend';
     }
     if (provider === 'openrouter' && !metric && window?.label === 'Credits') return 'credits';
+    if (provider === 'vercel' && metric === 'credits') return limitWindowKey(window);
     if (metric === 'credits' || metric === 'spend') return metric;
     return limitWindowKey(window);
   }
@@ -140,6 +147,7 @@
   // the payload draws it, so it can still be listed and shown again. Window
   // keys name themselves from their kind.
   function usageItemFallbackLabel(providerId, itemId) {
+    if (normalizedId(providerId) === 'vercel' && vercelWallets.has(itemId)) return vercelWallets.get(itemId);
     if (USAGE_ITEM_ID_SET.has(itemId)) return USAGE_ITEM_LABELS[itemId];
     const window = parseWindowKey(itemId);
     if (!window) return '';
@@ -149,9 +157,11 @@
     return window.additional && window.limitId ? `${window.limitId} · ${label}` : label;
   }
 
-  function hiddenItemList(raw) {
+  function hiddenItemList(raw, provider) {
     if (!Array.isArray(raw)) return [];
-    return [...new Set(raw.map(normalizeUsageItemId).filter(Boolean))].slice(0, MAX_HIDDEN_ITEMS);
+    const ids = raw.map(normalizeUsageItemId).filter(Boolean);
+    const items = provider === 'vercel' ? ids.flatMap(id => id === 'credits' ? [...vercelWallets.keys()] : id) : ids;
+    return [...new Set(items)].slice(0, MAX_HIDDEN_ITEMS);
   }
 
   // The whole setting. Unknown providers, malformed ids and empty selections
@@ -163,17 +173,18 @@
     for (const [key, raw] of Object.entries(value)) {
       const provider = normalizedId(key);
       if (!providerIds.has(provider) && !limitProviders.isPluginLimitModuleId(provider)) continue;
-      const items = hiddenItemList(raw);
+      const items = hiddenItemList(raw, provider);
       if (items.length) result[provider] = items;
     }
     return result;
   }
 
   function hiddenUsageItemSet(value, providerId) {
+    const provider = normalizedId(providerId);
     const raw = value && typeof value === 'object' && !Array.isArray(value)
-      ? value[normalizedId(providerId)]
+      ? value[provider]
       : null;
-    return new Set(hiddenItemList(raw));
+    return new Set(hiddenItemList(raw, provider));
   }
 
   // The next setting value with one item shown or hidden.

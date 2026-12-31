@@ -23,7 +23,7 @@ const { createRetainedWindow, restoreRetainedWindowHost, captureRetainedWindowSt
 const { createIdleHeapCollector } = require('./idleHeap');
 const { autoUpdater } = require('electron-updater');
 const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, readJson, sharedDataDir } = require('../shared/config');
-const { CredentialStore, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writePrivateJsonAtomic } = require('../shared/credentialStore');
+const { CredentialStore, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writeSettingsJsonAtomic } = require('../shared/credentialStore');
 const { installSafeStdout } = require('../shared/safeStdio');
 const { appVersion } = require('../shared/appVersion');
 const { macWidgetRuntimeSupport } = require('../shared/macSystemRequirements');
@@ -304,7 +304,7 @@ const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWit
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
 const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
-const { connectLeaderboard, leaderboardUrl } = require('./leaderboard/index.mts');
+const { connectLeaderboard, leaderboardSessionsEnabled, leaderboardUrl } = require('./leaderboard/index.mts');
 const {
   commitMacWidgetSnapshot,
   discardMacWidgetSnapshot,
@@ -433,6 +433,7 @@ const {
   applyWindowSizeLimits,
   applyFloatingBubbleBounds,
   floatingBubbleLayoutBounds,
+  floatingBubbleContentSize,
   restoreFloatingBubbleWindow
 } = require('./floatingBubble.mts');
 const { applyWindowsChrome } = require('./windowsChrome');
@@ -452,7 +453,7 @@ const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
 const {
   normalizeEdgeDockDisplayId,
   normalizeEdgeDockFloatingX,
-  normalizeEdgeDockOffset,
+  normalizeSavedEdgeDockOffset,
   normalizeEdgeDockSide,
   edgeDockSideForMode
 } = require('./edgeDock/geometry');
@@ -658,7 +659,38 @@ function defaultLimitProviders() {
 }
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
+const { createAntigravityCliAccountService } = require('./providers/antigravity/cliAccountService');
+const { createCliAccounts } = require('./providers/antigravity/cliAccounts');
+const { createCliHomes } = require('./providers/antigravity/cliHomes');
+const { isAllowedAntigravityLoginUrl, loginWithAgy } = require('./providers/antigravity/cliLogin');
+const antigravityCliHomes = createCliHomes(path.join(app.getPath('userData'), 'managed-antigravity-homes'));
+if (gotLock) antigravityCliHomes.removeAbandoned();
 let antigravityAccountsOwner;
+let antigravityCliAccountsOwner;
+function antigravityCliAccountService() {
+  return antigravityCliAccountsOwner ||= createAntigravityCliAccountService({
+    homes: antigravityCliHomes,
+    login: async (signal, onUrl) => loginWithAgy(signal, {
+      homes: antigravityCliHomes, onUrl,
+      env: await resolveLimitsCliEnv(process.env, signal)
+    }),
+    readEmail: signal => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv, signal })
+  });
+}
+let antigravityCliAccountsLane;
+function antigravityCliAccounts() {
+  return antigravityCliAccountsLane ||= createCliAccounts({
+    getService: antigravityCliAccountService,
+    getQuotaSource: () => settings?.antigravityQuotaSource,
+    getLinkedAccounts: antigravityAccountsForRenderer,
+    queueLimitInvalidation,
+    onChange: (state) => {
+      sendMainWindowEvent('antigravity:cliAccountsChanged', state, () => antigravityCliAccounts().current() === state);
+      refreshTrayContextMenu();
+      repaintDockSurfaces();
+    }
+  });
+}
 function antigravityAccountService() {
   return antigravityAccountsOwner ||= createAntigravityAccountService({
     slotPersistence: ordinarySlotPersistence('antigravity'),
@@ -875,6 +907,10 @@ function electronLimitsDeps() {
   return {
     fetch: electronLimitsFetch(),
     resolveLimitsCliEnv,
+    antigravityCliBatchCount: () => antigravityCliAccountService().quotaBatchCount(),
+    // `agy login` in a terminal is noticed here, for the tray, Edge Dock and Notch.
+    antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved)
+      .finally(() => { void antigravityCliAccounts().state(true); }),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
     museWebFetch: ensureMimoExchangeFetch(),
     claudeWebFetch: electronClaudeWebFetch,
@@ -1057,16 +1093,26 @@ async function switchCodexSystemAccount(id) {
   });
 }
 
-// The Edge Dock uses the same shared switch lane as the App and tray. That lane
-// broadcasts the optimistic account and refreshes its quota in the background;
-// this wrapper only keeps the dock-specific error log.
-async function switchCodexAccountFromEdgeDock(accountId) {
-  const result = await switchCodexSystemAccount(accountId);
+// Edge Dock and Notch use the same switch lanes as the App and tray. Those lanes
+// publish the new account and refresh its quota in the background;
+// this wrapper only picks the lane and keeps the dock-specific error log.
+async function switchAccountFromEdgeDock(provider, accountId) {
+  let result = { ok: false, error: 'Unknown provider' };
+  if (provider === 'codex') result = await switchCodexSystemAccount(accountId);
+  if (provider === 'antigravity') result = await antigravityCliAccounts().switchTo(accountId);
   if (!result?.ok) {
-    console.log(`[edge-dock] codex account switch failed: ${result?.error || 'unknown error'}`);
-    return result;
+    console.log(`[edge-dock] ${provider} account switch failed: ${result?.error || result?.errorCode || 'unknown error'}`);
   }
   return result;
+}
+
+// What a dock or Notch card needs to mark the account in use and offer the others.
+function accountSwitchCellOptions() {
+  return {
+    codexManagedAccounts: codexAccountsForRenderer(),
+    activeCodexAccountId: codexPresentationPendingAccountId || codexPresentationActiveAccountId,
+    antigravityCli: antigravityCliAccounts().current()
+  };
 }
 
 function refreshCodexManagedAccountLimits(...args) { return codexAccountService().refreshCodexManagedAccountLimits(...args); }
@@ -1166,9 +1212,42 @@ let screenUiSuspended = false;
 const pendingDockTrims = new Set();
 
 function supportsMainWindowHibernate() {
-  // Windows keeps a WebContentsView across BaseWindow replacements. Its
-  // ownership and teardown differ from BrowserWindow.
+  // Windows releases its retained WebContentsView only for a static tray icon.
   return process.platform === 'darwin' || process.platform === 'linux';
+}
+
+function windowsTrayHibernateEnabled() {
+  return process.platform === 'win32' && settings?.trayMode && Boolean(tray) && settings.trayContent === 'icon'
+    && !floatingBubbleState.collapsed && !rendererHiddenStatsNeeded();
+}
+
+function mainWindowHibernateBlocked(win) {
+  const contents = win.webContents;
+  if (mainWindowPopoverReveal?.requested || pluginRuntime?.hasPendingRendererLifecycle(contents)) return true;
+  if (process.platform !== 'win32') {
+    return hasDependentAppWindow() || (rendererHiddenStatsNeeded() && !cachedTrayLayoutIcon());
+  }
+  if (BaseWindow.getAllWindows().some(window => window !== win)) return true;
+  const pid = contents.getOSProcessId();
+  // Closing this owner should actually release the renderer.
+  return pid <= 0 || webContents.getAllWebContents().some(other => other !== contents && other.getOSProcessId() === pid);
+}
+
+// Only the page knows about open editors and drafts. No answer keeps it alive.
+async function widgetCanHibernate(contents) {
+  let deadline;
+  try {
+    const timeout = new Promise(resolve => {
+      deadline = setTimeout(() => resolve(false), 1000);
+      deadline.unref();
+    });
+    const ready = contents.executeJavaScript('window.TokenMonitorCanHibernateWidget?.()');
+    return await Promise.race([ready, timeout]) === true;
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(deadline);
+  }
 }
 
 function canOutliveMainWindow(win) {
@@ -1304,22 +1383,38 @@ function startMainWindow() {
   else createWindow();
 }
 
+function scheduleHiddenWindowsTrayHibernate() {
+  if (windowsTrayHibernateEnabled() && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+    scheduleMainWindowHibernate(mainWindow);
+  }
+}
+
 function scheduleMainWindowHibernate(win) {
-  if (win !== mainWindow || mainWindowHibernateTimer || !settings?.trayMode || quitRequested
-    || screenUiSuspended || !supportsMainWindowHibernate()) return;
-  const attempt = () => {
+  const eligible = () => win === mainWindow && settings?.trayMode && !quitRequested
+    && (supportsMainWindowHibernate() || windowsTrayHibernateEnabled());
+  if (mainWindowHibernateTimer || screenUiSuspended || !eligible()) return;
+  const canAttempt = () => eligible() && !win.isDestroyed() && !win.isVisible();
+  const retry = () => {
+    mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
+    mainWindowHibernateTimer.unref();
+  };
+  const attempt = async () => {
+    const timer = mainWindowHibernateTimer;
     mainWindowHibernateTimer = null;
-    if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) return;
-    const needsRenderer = rendererHiddenStatsNeeded();
-    const cached = needsRenderer && cachedTrayLayoutIcon();
-    if ((needsRenderer && !cached) || hasDependentAppWindow()) {
-      // A generated tray icon or dependent window can clear later; keep retrying
-      // instead of dropping the only hibernation attempt.
-      mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
-      mainWindowHibernateTimer.unref();
-      return;
-    }
+    if (!canAttempt()) return;
+    // Blockers such as a generated tray icon or dependent window can clear
+    // later; keep retrying instead of dropping the only hibernation attempt.
+    if (mainWindowHibernateBlocked(win)) return retry();
+    // Keep the timer identity until the renderer replies. A reveal or host
+    // replacement cancels this attempt even if the window hides again.
+    mainWindowHibernateTimer = timer;
+    const ready = await widgetCanHibernate(win.webContents);
+    if (mainWindowHibernateTimer !== timer) return;
+    mainWindowHibernateTimer = null;
+    if (!canAttempt()) return;
+    if (!ready || mainWindowHibernateBlocked(win)) return retry();
     // The renderer may still be composing the last stats update.
+    const cached = rendererHiddenStatsNeeded() && cachedTrayLayoutIcon();
     if (cached) {
       providerTrayIcons.custom = cached;
       updateTrayDisplay();
@@ -1575,6 +1670,14 @@ function collapseFloatingBubble(plan) {
   return true;
 }
 
+function bubbleSizeForDisplay(display, measured = floatingBubbleState.measuredSize) {
+  if (!measured) return floatingBubbleState.contentSize;
+  const area = display.workArea;
+  const size = floatingBubbleContentSize(measured, mainWindow.webContents.getZoomFactor(), area);
+  if (size) size.height = Math.min(size.height, area.height - collapsedMargin().y * 2);
+  return size;
+}
+
 function maybeCollapseFloatingBubble(bounds) {
   // The display comes from where the window actually sits, but the bounds the
   // plan remembers as "expanded" must be the normal ones: collapsing a
@@ -1582,17 +1685,19 @@ function maybeCollapseFloatingBubble(bounds) {
   const display = displayForBounds(bounds);
   if (!display) return false;
   const collapsedArea = collapsedAreaForDisplay(display);
+  const size = bubbleSizeForDisplay(display);
   const plan = floatingBubbleCollapsePlan(intendedWindowBounds(expandedBoundsForCollapse(mainWindow, bounds)), display.workArea, settings, {
     collapsed: floatingBubbleState.collapsed,
     suppressNextCollapse: floatingBubbleState.suppressNextCollapse,
     collapsedArea,
     collapsedMargin: collapsedMargin(),
     collapsedBounds: settings?.floatingBubbleBounds || floatingBubbleState.collapsedBounds,
-    handleWidth: floatingBubbleState.contentSize?.width,
-    handleHeight: floatingBubbleState.contentSize?.height
+    handleWidth: size?.width,
+    handleHeight: size?.height
   });
   floatingBubbleState.suppressNextCollapse = false;
   if (!plan) return false;
+  floatingBubbleState.contentSize = size;
   return collapseFloatingBubble(plan);
 }
 
@@ -1705,7 +1810,8 @@ function finishWindowsBubbleDrag(win, initialSize) {
   const display = displayForBounds(dropped);
   if (!display) return;
   const area = collapsedAreaForDisplay(display);
-  const size = floatingBubbleState.contentSize;
+  const size = bubbleSizeForDisplay(display);
+  floatingBubbleState.contentSize = size;
   const resized = size && (size.width !== initialSize?.width || size.height !== initialSize?.height);
   const target = moveFloatingBubbleBounds({ ...dropped, ...size }, area, {}, collapsedMargin());
   if (resized) applyCollapsedFloatingBubbleLimits(target);
@@ -1855,7 +1961,7 @@ function loadCredentialSettings(saved) {
     // every startup until no credential keys remain in settings.json.
     if (hasCredentialSettings(saved)) {
       try {
-        writePrivateJsonAtomic(settingsPath, stripCredentialSettings(saved));
+        writeSettingsJsonAtomic(settingsPath, stripCredentialSettings(saved));
       } catch (error) {
         reportCredentialStorageError('could not remove migrated credentials from settings.json', error);
       }
@@ -2729,6 +2835,7 @@ function rendererAllTimeSessions(stats, snapshotId, sideChats) {
 
 let codexPresentationPendingSince = 0;
 let trayCodexSwitchInFlight = false;
+let trayAntigravitySwitchInFlight = false;
 const DEFAULT_EXPORT_INTERVAL_MS = 60 * 1000;
 let lastExportAt = 0;
 let lastAutoExport = { dir: null, signature: null };
@@ -3270,7 +3377,7 @@ function getSyncContentRuntime() {
       try {
         // Sync policy changes never alter credentials. Persist OFF independently
         // so a failed private journal write cannot block the preference journal.
-        writePrivateJsonAtomic(settingsPath, stripCredentialSettings(settings));
+        writeSettingsJsonAtomic(settingsPath, stripCredentialSettings(settings));
         persistedSettingsSnapshot = cloneSettingsSnapshot(settings);
       } catch (error) { settings = previous; throw error; }
     },
@@ -4868,12 +4975,12 @@ function notchDataFor(visibleStats, cells, buildCells) {
       repaintDockSurfaces();
     }, Math.max(1000, nextExpiry - Date.now() + 20));
   }
-  const codexManagedAccounts = codexAccountsForRenderer();
-  const activeCodexAccountId = codexPresentationPendingAccountId || codexPresentationActiveAccountId;
+  const accountSwitch = accountSwitchCellOptions();
   return buildNotchData(visibleStats, cells, settings, {
     ...compactTokenDisplayOptions(), currency: normalizeCurrency(settings.currency), liveTokenRates, buildCells,
-    activeAccountKeys: { codex: codexManagedAccounts.find((account) => account.id === activeCodexAccountId)?.accountKey },
-    cellOptions: { codexManagedAccounts, activeCodexAccountId, localDeviceId: settings.deviceId, syncActive: syncProvenanceActive() }
+    activeAccountKeys: { codex: accountSwitch.codexManagedAccounts.find((account) => account.id === accountSwitch.activeCodexAccountId)?.accountKey,
+      antigravity: trayLayoutApi.activeKeyWithQuota(visibleStats, 'antigravity', accountSwitch.antigravityCli?.activeAccountKey) },
+    cellOptions: { ...accountSwitch, localDeviceId: settings.deviceId, syncActive: syncProvenanceActive() }
   });
 }
 
@@ -4934,7 +5041,7 @@ function ensureNotchController() {
     naturalScrolling: () => systemPreferences.getUserDefault?.('com.apple.swipescrolldirection', 'string') !== '0',
     performHaptic: (pattern, performanceTime) => performMacHaptic({ pattern, performanceTime }),
     isFullScreen: createFullScreenProbe({ platform: process.platform, screen, logger: (message) => console.log(message) }),
-    onSwitchCodexAccount: (accountId) => switchCodexAccountFromEdgeDock(accountId),
+    onSwitchAccount: (provider, accountId) => switchAccountFromEdgeDock(provider, accountId),
     logger: (message) => console.log(message)
   });
   return notchController;
@@ -5341,8 +5448,7 @@ function createDockProjection(visibleStats) {
     systemMonitorEnabled: settings?.systemMonitorEnabled === true,
     showCodexAdditionalLimits: settings?.showCodexAdditionalLimits,
     limitProviderHiddenItems: settings?.limitProviderHiddenItems,
-    codexManagedAccounts: codexAccountsForRenderer(),
-    activeCodexAccountId: codexPresentationPendingAccountId || codexPresentationActiveAccountId,
+    ...accountSwitchCellOptions(),
     limitsEnabled: settings?.limitsEnabled !== false,
     limitProviders: settings?.limitProviders,
     limitProviderOrder: settings?.limitProviderOrder,
@@ -5444,7 +5550,7 @@ function ensureEdgeDockController() {
     isFullScreen: createFullScreenProbe({ platform: process.platform, screen, logger: (message) => console.log(message) }),
     // The dock card's Switch button runs the same swap the Limits view does,
     // then repaints from the refreshed records.
-    onSwitchCodexAccount: (accountId) => switchCodexAccountFromEdgeDock(accountId),
+    onSwitchAccount: (provider, accountId) => switchAccountFromEdgeDock(provider, accountId),
     canRefreshLimits: () => canRefreshEdgeDockStats(),
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
     onRefreshLimitAccount: (providerId, account) => refreshLimitProvider(providerId, account),
@@ -5465,7 +5571,7 @@ function ensureEdgeDockController() {
       }
       settings.edgeDockSide = normalizeEdgeDockSide(side);
       settings.edgeDockFloatingX = normalizeEdgeDockFloatingX(floatingX);
-      settings.edgeDockOffset = normalizeEdgeDockOffset(offset);
+      settings.edgeDockOffset = normalizeSavedEdgeDockOffset(offset);
       settings.edgeDockDisplayId = normalizeEdgeDockDisplayId(displayId);
       saveSettings();
       pushSettingsToRenderer();
@@ -5647,7 +5753,8 @@ function setTrayContentFromMenu(value) {
   saveSettings();
   // Switching to a usage title also needs fresh provider marks, even though
   // main can format the text itself.
-  if (process.platform === 'darwin' && mainWindowHibernated && !screenUiSuspended && trayUsagePeriod(next)) {
+  if ((process.platform === 'darwin' || process.platform === 'win32')
+    && mainWindowHibernated && !screenUiSuspended && trayUsagePeriod(next)) {
     createWindow(undefined, { popoverReveal: { requested: false } });
   }
   updateTrayDisplay();
@@ -5656,6 +5763,7 @@ function setTrayContentFromMenu(value) {
   // window is hidden, deliver the current snapshot before the settings push so
   // the first icon is not rendered from a stale reading.
   if (hidden && rendererHiddenStatsNeeded()) sendStatsPresentationToRenderer({ force: true });
+  scheduleHiddenWindowsTrayHibernate();
   pushSettingsToRenderer();
 }
 
@@ -5812,10 +5920,19 @@ function trayCodexMenuState() {
   };
 }
 
-function showTrayCodexSwitchError(error) {
+function trayAntigravityMenuState() {
+  const cli = antigravityCliAccounts();
+  return {
+    accounts: sortCodexAccountsForDisplay(cli.choices()),
+    activeAccountId: cli.current().activeId || '',
+    switching: trayAntigravitySwitchInFlight
+  };
+}
+
+function showTraySwitchError(provider, error) {
   const locale = trayMenuLocale();
-  const title = translate(locale, 'trayMenu.codexSwitchFailedTitle');
-  const body = translate(locale, 'trayMenu.codexSwitchFailedBody', { error: String(error || '') });
+  const title = translate(locale, 'trayMenu.switchFailedTitle', { provider });
+  const body = String(error || '');
   if (Notification.isSupported()) {
     new Notification({ title, body }).show();
   } else {
@@ -5845,12 +5962,28 @@ async function switchCodexAccountFromTray(accountId) {
       try {
         const result = await switchCodexSystemAccount(accountId);
         if (!result?.ok) {
-          showTrayCodexSwitchError(result?.error);
+          showTraySwitchError('Codex', result?.error);
           return;
         }
       } catch (error) {
-        showTrayCodexSwitchError(error?.message || error);
+        showTraySwitchError('Codex', error?.message || error);
       }
+    }
+  });
+}
+
+async function switchAntigravityAccountFromTray(accountId) {
+  if (trayAntigravitySwitchInFlight || !accountId) return;
+  return runTrayMenuAction({
+    setInFlight: (value) => { trayAntigravitySwitchInFlight = value; },
+    refreshContextMenu: refreshTrayContextMenu,
+    action: async () => {
+      const result = await antigravityCliAccounts().switchTo(accountId);
+      if (result.ok) return;
+      const key = result.errorCode === 'cliSignedOut' ? 'settings.limits.status.signInAgain' : `settings.antigravity.${result.errorCode}`;
+      const text = translate(trayMenuLocale(), key);
+      showTraySwitchError('Antigravity CLI', text === key
+        ? translate(trayMenuLocale(), 'limits.account.switchFailed', { provider: 'Antigravity CLI' }) : text);
     }
   });
 }
@@ -5871,6 +6004,7 @@ function ensureTray() {
     },
     getMenuState: () => {
       const codex = trayCodexMenuState();
+      const antigravity = trayAntigravityMenuState();
       return {
         appVersion: appVersion(),
         pluginMenu: pluginRuntime?.trayMenu() || [],
@@ -5883,6 +6017,9 @@ function ensureTray() {
         codexAccounts: codex.accounts,
         activeCodexAccountId: codex.activeAccountId,
         codexSwitching: codex.switching,
+        antigravityAccounts: antigravity.accounts,
+        activeAntigravityAccountId: antigravity.activeAccountId,
+        antigravitySwitching: antigravity.switching,
         maskAccountEmails: Boolean(settings?.maskLimitAccountEmails),
         edgeDockSupported: edgeDockSupported(process.platform),
         notchSupported: process.platform === 'darwin',
@@ -5920,6 +6057,7 @@ function ensureTray() {
     onSetEdgeDock: setEdgeDockFromMenu,
     onSetNotch: setNotchFromMenu,
     onSwitchCodexAccount: (accountId) => { void switchCodexAccountFromTray(accountId); },
+    onSwitchAntigravityAccount: (accountId) => { void switchAntigravityAccountFromTray(accountId); },
     onOpenSettings: openSettingsFromTray,
     onQuit: requestAppQuit,
     translateMenu: (key, params) => translate(trayMenuLocale(), key, params)
@@ -6131,6 +6269,7 @@ function stopAll() {
   disposePluginRuntime();
   sourceLifecycle.close();
   hubModeGeneration += 1;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelMainWindowHibernate();
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
@@ -6943,7 +7082,7 @@ function isAllowedExternalUrl(value) {
   if (parsed.protocol !== 'https:') return false;
   const enterpriseHost = settings?.copilotEnterpriseHost || process.env.COPILOT_ENTERPRISE_HOST || process.env.GITHUB_ENTERPRISE_HOST || '';
   if (isAllowedVerificationUrl(value, enterpriseHost)) return true;
-  if (isAllowedCodexLoginUrl(value)) return true;
+  if (isAllowedCodexLoginUrl(value) || isAllowedAntigravityLoginUrl(value)) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/junhoyeo/tokscale')) return true;
   if (parsed.hostname === 'www.npmjs.com' && parsed.pathname.startsWith('/package/@tokscale/')) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/Javis603/token-monitor')) return true;
@@ -7806,7 +7945,7 @@ app.whenReady().then(() => {
   leaderboard = connectLeaderboard({
     url: rankingUrl,
     // Undici cannot inherit Chromium's proxy or PAC routing.
-    socketDirect: process.env.TOKEN_MONITOR_LEADERBOARD_SESSIONS === '1' ? async () => {
+    socketDirect: leaderboardSessionsEnabled(rankingUrl, process.env.TOKEN_MONITOR_LEADERBOARD_SESSIONS) ? async () => {
       if (networkProxySource(settings || {}, process.env) !== 'system') return false;
       await sessionProxy.ensureReady();
       const route = await session.defaultSession.resolveProxy(rankingUrl.replace(/^http/, 'ws') + '/v1/session');
@@ -8271,6 +8410,7 @@ app.whenReady().then(() => {
       void startStatsStream();
     }
     applySavedTraySettings(windowChange);
+    scheduleHiddenWindowsTrayHibernate();
     publishSettingsChange(publication);
   }
   ipcMain.handle('appearance:preview', (event, patch) => {
@@ -8318,33 +8458,30 @@ app.whenReady().then(() => {
     floatingBubbleState.suppressNextCollapse = false;
     return maybeCollapseFloatingBubble(bounds);
   });
-  ipcMain.handle('floatingBubble:setCollapsedSize', (_event, size) => {
-    if (!size || !canUseFloatingBubble(settings)) return false;
-    const width = Math.round(Number(size.width));
-    const height = Math.round(Number(size.height));
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
-    floatingBubbleState.contentSize = { width, height }; // used by the next collapse
-    if (draggingBubbleWindow) return true;
-    if (!floatingBubbleState.collapsed || !mainWindow || mainWindow.isDestroyed()) return true;
+  ipcMain.handle('floatingBubble:setCollapsedSize', (event, size) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        !floatingBubbleState.collapsed || !canUseFloatingBubble(settings)) return false;
     const current = mainWindow.getBounds();
-    if (current.width === width && current.height === height) return true;
     const display = displayForBounds(current);
-    if (!display) return true;
-    const collapsedArea = collapsedAreaForDisplay(display);
-    // Keep the docked edge fixed while resizing: collapsedFloatingBubbleBounds re-clamps the
-    // current x/y against the new size (right-docked snaps flush to the edge).
-    const target = collapsedFloatingBubbleBounds(current, collapsedArea, {
-      margin: collapsedMargin(),
-      collapsedBounds: current,
-      handleWidth: width,
-      handleHeight: height
+    if (!display) return false;
+    const measured = size && bubbleSizeForDisplay(display, size);
+    if (!measured) return false;
+    floatingBubbleState.measuredSize = size;
+    floatingBubbleState.contentSize = measured;
+    const { width, height } = measured;
+    if (draggingBubbleWindow) return true;
+    // Compare intended dimensions, not enclosing DIP bounds on fractional displays.
+    const previous = floatingBubbleState.collapsedBounds;
+    if (previous?.width === width && previous.height === height) return true;
+    const area = collapsedAreaForDisplay(display);
+    const target = collapsedFloatingBubbleBounds(current, area, {
+      margin: collapsedMargin(), collapsedBounds: current, handleWidth: width, handleHeight: height
     });
-    if (!target) return true;
+    if (!target) return false;
     applyCollapsedFloatingBubbleLimits(target);
-    mainWindow.setBounds(target);
-    floatingBubbleState.collapsedBounds = target;
-    settings.floatingBubbleBounds = target;
-    saveSettings();
+    applyFloatingBubbleBounds(mainWindow, target);
+    updateBubblePosition(target, area);
+    persistWindowBounds(target, 'floatingBubbleBounds');
     return true;
   });
   ipcMain.handle('floatingBubble:dragWindows', async (event, offset) => {
@@ -8378,7 +8515,6 @@ app.whenReady().then(() => {
   ipcMain.handle('floatingBubble:move', (_event, delta) => {
     if (!mainWindow || mainWindow.isDestroyed() || !floatingBubbleState.collapsed) return false;
     const current = mainWindow.getBounds();
-    const layoutBounds = floatingBubbleLayoutBounds(current, floatingBubbleState.contentSize, floatingBubbleState.collapsedBounds);
     const hasDragOffset = delta && (
       Object.hasOwn(delta, 'offsetX') ||
       Object.hasOwn(delta, 'offsetY') ||
@@ -8393,10 +8529,16 @@ app.whenReady().then(() => {
     if (!display) return false;
     const collapsedArea = collapsedAreaForDisplay(display);
     const margin = collapsedMargin();
+    const size = bubbleSizeForDisplay(display);
+    const layoutBounds = floatingBubbleLayoutBounds(current, size, floatingBubbleState.collapsedBounds);
     const target = cursor
       ? dragFloatingBubbleBounds(layoutBounds, collapsedArea, cursor, delta, margin)
       : moveFloatingBubbleBounds(layoutBounds, collapsedArea, delta, margin);
     if (!target) return false;
+    if (size && (size.width !== floatingBubbleState.contentSize?.width || size.height !== floatingBubbleState.contentSize?.height)) {
+      floatingBubbleState.contentSize = size;
+      applyCollapsedFloatingBubbleLimits(target);
+    }
     updateBubblePosition(target, collapsedArea);
     applyFloatingBubbleBounds(mainWindow, target);
     persistBoundsSoon();
@@ -8684,6 +8826,9 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
+  require('./providers/antigravity/cliIpc').registerCliAccounts({ ipcMain, getWindow: () => mainWindow, accounts: antigravityCliAccounts() });
+  // Linked-account modes never read the CLI, so the other surfaces need a first state.
+  void antigravityCliAccounts().state(true);
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
   ipcMain.handle('workbuddy:cancelLogin', () => workbuddyManagedAccountService?.cancelLogin() || false);
@@ -9233,6 +9378,7 @@ app.on('before-quit', () => {
   limitsHistoryStore?.closeSync();
   // An updater can abort this quit; subsequent reads need an open store.
   limitsHistoryStore = null;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelAntigravityManagedAccountLogin();
   workbuddyManagedAccountService?.cancelLogin();
   void cursorAccountsOwner?.cancelBrowserLogin();

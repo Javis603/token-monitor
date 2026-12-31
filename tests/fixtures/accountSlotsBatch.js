@@ -64,6 +64,11 @@ const fixtures = {
     values: n => ({ opendesignCookie: `session=${n}` }),
     key: n => hashKey('opendesign', `workspace-${n}`),
     body: (n, url) => url.endsWith('/current') ? { workspaceId: `workspace-${n}` } : { workspaceId: `workspace-${n}`, eligible: true, windows: [{ durationSeconds: 18000, usedCredits: 1, limitCredits: 20 }] }
+  },
+  vercel: {
+    values: n => ({ vercelApiKey: `vck-${n}` }),
+    key: n => hashKey('vercel', `vck-${n}`),
+    body: n => ({ balance: n === 'a' ? '5' : '8', token_pass: null, total_used: '0' })
   }
 };
 // Identify each request from its actual credential headers, never its call order.
@@ -84,6 +89,9 @@ function assertHeaders(id, values, headers) {
   const assert = require('node:assert/strict');
   if (id === 'ollama') {
     assert.equal(headers.Authorization, `Bearer ${values.ollamaApiKey}`);
+    assert.equal(headers.Cookie, undefined);
+  } else if (id === 'vercel') {
+    assert.equal(headers.Authorization, `Bearer ${values.vercelApiKey}`);
     assert.equal(headers.Cookie, undefined);
   } else if (id === 'devin') {
     assert.equal(headers.Authorization, `Bearer ${values.devinBearerToken}`);

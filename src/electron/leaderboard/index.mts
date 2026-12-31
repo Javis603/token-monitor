@@ -39,6 +39,11 @@ export function leaderboardUrl(value: string = SERVICE_URL): string {
   }
 }
 
+// Custom servers may only implement the HTTP API.
+export function leaderboardSessionsEnabled(url: string, flag?: string): boolean {
+  return flag === undefined ? url === SERVICE_URL : flag === '1';
+}
+
 function isAccountId(id: unknown): id is number {
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
 }

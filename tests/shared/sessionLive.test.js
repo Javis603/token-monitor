@@ -160,6 +160,26 @@ test('a finished turn stops reading as running before the window expires', () =>
   }
 });
 
+test('a finished turn stays finished while its client is open and idle', () => {
+  const now = Date.parse('2026-12-30T12:00:00.000Z');
+  const finished = {
+    client: 'claude', turnEnded: true, lastUsedAt: new Date(now - 5000).toISOString(),
+    liveActivity: { state: 'idle', observedAt: new Date(now).toISOString() }
+  };
+  // Idle readings can be renewed less often than their lease runs out, so any
+  // other answer would alternate between the two states.
+  for (const clock of [now, now + sessionLive.LIVE_ACTIVITY_TTL_MS]) {
+    assert.equal(sessionLive.sessionActivityState(finished, clock), 'ended');
+  }
+  const old = new Date(now - sessionLive.RUNNING_WINDOW_MS - 1).toISOString();
+  assert.equal(sessionLive.sessionActivityState({ ...finished, lastUsedAt: old }, now), 'idle');
+  assert.equal(sessionLive.sessionActivityState({ ...finished, turnEnded: false }, now), 'idle');
+  for (const state of ['running', 'waiting']) {
+    const liveActivity = { ...finished.liveActivity, state };
+    assert.equal(sessionLive.sessionActivityState({ ...finished, liveActivity }, now), state);
+  }
+});
+
 
 test('a turn-end outlives ticks that carry no evidence, and a new turn clears it', () => {
   const usage = require('../../src/shared/usage');

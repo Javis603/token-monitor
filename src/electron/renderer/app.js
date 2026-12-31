@@ -140,7 +140,7 @@ const TRAY_ICON_PROVIDERS = [
 const DEFAULT_LIMIT_PROVIDER_ORDER = LIMIT_PROVIDERS.map((provider) => provider.id).join(',');
 const limitProviderOrderApi = window.TokenMonitorLimitProviderOrder;
 const limitProviderPresentationApi = window.TokenMonitorLimitProviderPresentation;
-const codexAccountControlApi = window.TokenMonitorCodexAccountControl;
+const accountControlApi = window.TokenMonitorAccountControl;
 
 function limitProviderColor(providerId) {
   const module = state.pluginCatalog?.limits?.modules?.find(module => module.id === providerId);
@@ -854,7 +854,14 @@ function t(key, params) {
   return i18n.translate(currentLocale(), key, params, state.appInfo?.platform);
 }
 
-const codexAccountControl = codexAccountControlApi.createCodexAccountControl({
+const antigravityAccountControl = accountControlApi.createAccountControl({
+  document, requestAnimationFrame, translate: t, providerLabel: 'Antigravity CLI',
+  switchAccount: id => legacyAccountOwners.antigravity.switchCli(id),
+  requestRender: () => renderLimits()
+});
+
+const codexAccountControl = accountControlApi.createAccountControl({
+  providerLabel: 'Codex',
   document,
   requestAnimationFrame,
   translate: t,
@@ -1140,11 +1147,12 @@ function renderSettingsSummaries() {
 }
 
 function formatNumber(value) { return Math.round(Number(value || 0)).toLocaleString('en-US'); }
-function formatCompact(value, unitSystem, locale) {
+function formatCompact(value, unitSystem, locale, options) {
   return compactTokenApi.formatCompactTokens(
     value,
     unitSystem === undefined ? effectiveCompactTokenUnits() : unitSystem,
-    locale === undefined ? currentLocale() : locale
+    locale === undefined ? currentLocale() : locale,
+    options
   );
 }
 function updateTotalCompact(value) {
@@ -4888,6 +4896,12 @@ const limitWindowsView = window.TokenMonitorLimitWindowsView.createLimitWindowsV
   mimoProductLabel,
   accountIdentity: accountIdentityApi,
   accountControl: codexAccountControl,
+  antigravityAccounts: {
+    control: antigravityAccountControl,
+    matchesActive: (provider) => provider.accountKey === legacyAccountOwners.antigravity.cli.activeAccountKey,
+    switchTarget: (provider) => legacyAccountOwners.antigravity.cli.accounts
+      .find((account) => account.enabled && account.accountKey === provider.accountKey)
+  },
   codexAccounts: {
     matchesActive: (provider) => codexActiveAccountMatchesProvider(provider),
     switchTarget: (provider) => codexSwitchAccountForProvider(provider),
@@ -5237,6 +5251,7 @@ function animateLimitResets(snapshot) {
 function renderLimits() {
   if (!els.limitsPanel) return;
   if (codexAccountControl.deferRender(els.limitsPanel)) return;
+  if (antigravityAccountControl.deferRender(els.limitsPanel)) return;
   const limitsEnabled = state.settings?.limitsEnabled !== false;
   const enabled = enabledLimitProviderSet();
   syncPluginLimitsDemand();
@@ -5278,6 +5293,9 @@ function renderLimits() {
       state.settings?.codexManagedAccounts || [],
       state.codexActiveAccount || null,
       ...codexAccountControl.stateSignature(),
+      ...antigravityAccountControl.stateSignature(),
+      legacyAccountOwners.antigravity.cli?.activeId,
+      legacyAccountOwners.antigravity.cli?.accounts.filter(account => account.enabled).map(account => account.id),
       state.codexResetForecastBusy,
       state.codexResetForecast || null
     ],
@@ -6381,6 +6399,18 @@ function viewLabelById(id) {
 
 function isSettingsPanelOpen() {
   return Boolean(els.settingsPanel && !els.settingsPanel.classList.contains('hidden'));
+}
+
+function canHibernateWidget() {
+  const hubDraftOpen = hubProfileAdding || hubProfileNameDraft !== null || hubSaveBusy
+    || Object.values(hubDraftDirty).some(Boolean);
+  const proxyDraftOpen = Object.values(networkProxyDrafts).some(draft => draft.dirty);
+  const accountDraftOpen = document.querySelector(
+    '.slot-editor-reveal .slot-editor > *, .has-account-draft, .slot-list .is-editing'
+  );
+  return !isSettingsPanelOpen() && !subscriptionEditorOpen() && !hubDraftOpen && !proxyDraftOpen && !accountDraftOpen
+    && pluginViewHost?.hasPendingWork() !== true && pluginViewHost?.hasUnsavedChanges() !== true
+    && pluginSettingsPanel?.blocksUpdate((state.pluginCatalog?.plugins || []).map(plugin => plugin.id)) !== true;
 }
 
 function isNativeWindowTransfer() {
@@ -7930,7 +7960,7 @@ function homeSplitRow(className, row, iconKind) {
   name.textContent = row.name;
   const value = document.createElement('span');
   value.className = 'home-list-value';
-  value.textContent = formatCompact(row.value);
+  value.textContent = formatCompact(row.value, undefined, undefined, { keepTrailingZeros: true });
   const share = document.createElement('span');
   share.className = 'home-list-aux';
   share.textContent = formatPercent(row.share * 100);
@@ -8928,6 +8958,9 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.serviceStatusPanel?.classList.add('hidden');
     els.trendsPanel.classList.add('hidden');
     els.subscriptionsPanel?.classList.add('hidden');
+    if (els.limitsPanel.classList.contains('hidden') && enabledLimitProviderSet().has('antigravity')) {
+      void legacyAccountOwners.antigravity.refreshCliAccounts(true);
+    }
     els.limitsPanel.classList.remove('hidden');
     maybeFetchCodexResetForecast();
     renderLimits();
@@ -10107,24 +10140,33 @@ function reportFloatingBubbleSize() {
   if (!state.floatingBubble.collapsed) return;
   const el = els.floatingBubbleContent;
   const mode = state.settings?.floatingBubbleContent || 'icon';
-  // Height is constant; only the width tracks the content.
+  // Measure intrinsically even when the previous window is narrower. The
+  // generated image may already be scaled down to fit the display.
   let width = BUBBLE_CONTENT_MIN_W;
-  if (mode !== 'icon' && el) {
-    const pad = window.TokenMonitorTrayText.isGeneratedTrayIconMode(mode) ? 8 : BUBBLE_CONTENT_PAD_X * 2;
-    width = Math.max(BUBBLE_CONTENT_MIN_W, Math.ceil(el.scrollWidth) + pad);
+  if (el) {
+    el.style.zoom = '';
+    const image = el.querySelector('img');
+    if (image) {
+      if (!image.naturalHeight) return;
+      width = Math.max(width, image.naturalWidth * BUBBLE_GENERATED_IMAGE_CSS_HEIGHT / image.naturalHeight + 8);
+    } else if (mode !== 'icon') {
+      width = Math.max(width, el.getBoundingClientRect().width + BUBBLE_CONTENT_PAD_X * 2);
+      if (width > window.innerWidth) el.style.zoom = String(window.innerWidth / width);
+    }
   }
   window.tokenMonitor.setFloatingBubbleCollapsedSize?.({ width, height: BUBBLE_CONTENT_HEIGHT });
 }
 
 function refreshFloatingBubbleBitmapForDeviceScale() {
-  if (!state.floatingBubble.collapsed || !state.stats) return;
+  if (!state.floatingBubble.collapsed) return;
   const mode = state.settings?.floatingBubbleContent || 'icon';
-  if (!window.TokenMonitorTrayText.isGeneratedTrayIconMode(mode)) return;
+  if (!state.stats || !window.TokenMonitorTrayText.isGeneratedTrayIconMode(mode)) return reportFloatingBubbleSize();
   // Moving the collapsed window between displays can change devicePixelRatio
   // without changing its CSS dimensions. Repaint only when the backing height
   // actually changes, which also avoids a size-report/resize loop.
   const bitmapHeight = currentFloatingBubbleBitmapHeight();
   if (bitmapHeight !== floatingBubbleRenderedBitmapHeight) renderFloatingBubbleContent();
+  else reportFloatingBubbleSize();
 }
 
 const stopFloatingBubbleDeviceScaleWatcher = window.TokenMonitorTrayComposer.watchDeviceScaleChanges({
@@ -16977,7 +17019,8 @@ function syncDockControls() {
   const enabled = available && state.settings?.edgeDockEnabled === true;
   els.edgeDockInput.checked = enabled;
   els.edgeDockOptions?.classList.toggle('hidden', !enabled);
-  const side = state.settings?.edgeDockSide === 'left' ? 'left' : 'right';
+  const sides = (els.edgeDockSideInputs || []).map((input) => input.value);
+  const side = sides.includes(state.settings?.edgeDockSide) ? state.settings.edgeDockSide : 'right';
   const allDisplays = state.settings?.edgeDockAllDisplays === true;
   if (els.edgeDockAllDisplaysInput) els.edgeDockAllDisplaysInput.checked = allDisplays;
   const floating = !allDisplays && Number.isFinite(state.settings?.edgeDockFloatingX);
@@ -18467,11 +18510,16 @@ function renderCustomTrayLayout(stats, layout, height = 44, colors = {}, options
   const activeCodexKey = [selectedCodexKey, detectedCodexKey].find((accountKey) => (
     accountKey && codexProviders.some((provider) => provider.accountKey === accountKey)
   )) || '';
+  const cli = legacyAccountOwners?.antigravity.cli;
   const resolved = trayLayoutApi.resolveTrayLayout(layout, stats, {
     currency: currentCurrency(),
     ...compactTokenDisplayOptions(),
     nowMs: Date.now(),
-    activeAccountKeys: activeCodexKey ? { codex: activeCodexKey } : {},
+    activeAccountKeys: {
+      codex: activeCodexKey,
+      // Main names no current account to the docks once nothing is saved.
+      antigravity: trayLayoutApi.activeKeyWithQuota(stats, 'antigravity', cli?.accounts.length ? cli.activeAccountKey : null)
+    },
     availableProviderIds: Object.keys(trayProviderImages),
     liveTokenRates: options.liveTokenRates || displayLiveTokenRateSamples(),
     liveTokenRateFormatter: options.liveTokenRateFormatter || ((value) => formatLiveTokenRate(value)),
@@ -19951,7 +19999,7 @@ displaySettings = window.TokenMonitorDisplaySettings.create({
 let legacyAccountOwners;
 function createLegacyAccountOwners() {
  const owners = {};
- owners.codex = window.TokenMonitorCodexAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'codex').label, initial: {codexSignInBusy: state.codexSignInBusy, codexLoginStatus: state.codexLoginStatus, codexWorkspaceChoices: state.codexWorkspaceChoices, codexWorkspaceId: state.codexWorkspaceId, codexLoginUrl: state.codexLoginUrl, codexLoginOutput: state.codexLoginOutput, codexAccountError: state.codexAccountError, codexSignInFlowId: state.codexSignInFlowId, codexAccountExpanded: state.codexAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('codex'), accountControl: codexAccountControl, getActiveAccount: () => state.codexActiveAccount, setDetailTooltip: (...args) => limitWindowsView.setDetailTooltip(...args), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), accountShellApi, t: (...args) => t(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, accountIdentityApi, refreshStats: (...args) => refreshStats(...args), copyToClipboard: (...args) => copyToClipboard(...args) });
+ owners.codex = window.TokenMonitorCodexAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'codex').label, initial: {codexSignInBusy: state.codexSignInBusy, codexLoginStatus: state.codexLoginStatus, codexWorkspaceChoices: state.codexWorkspaceChoices, codexWorkspaceId: state.codexWorkspaceId, codexLoginUrl: state.codexLoginUrl, codexLoginOutput: state.codexLoginOutput, codexAccountError: state.codexAccountError, codexSignInFlowId: state.codexSignInFlowId, codexAccountExpanded: state.codexAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('codex'), accountControl: codexAccountControl, getActiveAccount: () => state.codexActiveAccount, setDetailTooltip: (...args) => limitWindowsView.setDetailTooltip(...args), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, strictLocalProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), accountShellApi, t: (...args) => t(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, accountIdentityApi, refreshStats: (...args) => refreshStats(...args), copyToClipboard: (...args) => copyToClipboard(...args) });
  Object.defineProperty(state, 'codexSignInBusy', { configurable: true, get: () => owners.codex.state.codexSignInBusy, set: value => { owners.codex.state.codexSignInBusy = value; } });
  Object.defineProperty(state, 'codexLoginStatus', { configurable: true, get: () => owners.codex.state.codexLoginStatus, set: value => { owners.codex.state.codexLoginStatus = value; } });
  Object.defineProperty(state, 'codexWorkspaceChoices', { configurable: true, get: () => owners.codex.state.codexWorkspaceChoices, set: value => { owners.codex.state.codexWorkspaceChoices = value; } });
@@ -19964,14 +20012,14 @@ function createLegacyAccountOwners() {
  owners.cursor = window.TokenMonitorCursorAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'cursor').label, initial: {cursorAccount: state.cursorAccount, cursorAccountExpanded: state.cursorAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('cursor'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, t: (...args) => t(...args), accountShellErrors, setCursorStatusText: (...args) => setCursorStatusText(...args), setSettingsSectionExpanded: (...args) => setSettingsSectionExpanded(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, refreshStats: (...args) => refreshStats(...args), setAccountShellError: (...args) => setAccountShellError(...args), accountProfileSaves });
  Object.defineProperty(state, 'cursorAccount', { configurable: true, get: () => owners.cursor.state.cursorAccount, set: value => { owners.cursor.state.cursorAccount = value; } });
  Object.defineProperty(state, 'cursorAccountExpanded', { configurable: true, get: () => owners.cursor.state.cursorAccountExpanded, set: value => { owners.cursor.state.cursorAccountExpanded = value; } });
- owners.antigravity = window.TokenMonitorAntigravityAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'antigravity').label, initial: {antigravityAccountError: state.antigravityAccountError, antigravitySignInBusy: state.antigravitySignInBusy, antigravityAccountExpanded: state.antigravityAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('antigravity'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, strictLocalProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, t: (...args) => t(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), refreshStats: (...args) => refreshStats(...args) });
+ owners.antigravity = window.TokenMonitorAntigravityAccountOwner.create({ document, window, renderLimits: () => { renderLimits(); maybeUpdateBarsIcon(); }, copyToClipboard: (...args) => copyToClipboard(...args), limitsVisible: () => state.breakdown === 'limits' && enabledLimitProviderSet().has('antigravity'), providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'antigravity').label, initial: {antigravityAccountError: state.antigravityAccountError, antigravitySignInBusy: state.antigravitySignInBusy, antigravityAccountExpanded: state.antigravityAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('antigravity'), setDetailTooltip: (...args) => limitWindowsView.setDetailTooltip(...args), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, strictLocalProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, t: (...args) => t(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), refreshStats: (...args) => refreshStats(...args) });
  Object.defineProperty(state, 'antigravityAccountError', { configurable: true, get: () => owners.antigravity.state.antigravityAccountError, set: value => { owners.antigravity.state.antigravityAccountError = value; } });
  Object.defineProperty(state, 'antigravitySignInBusy', { configurable: true, get: () => owners.antigravity.state.antigravitySignInBusy, set: value => { owners.antigravity.state.antigravitySignInBusy = value; } });
  Object.defineProperty(state, 'antigravityAccountExpanded', { configurable: true, get: () => owners.antigravity.state.antigravityAccountExpanded, set: value => { owners.antigravity.state.antigravityAccountExpanded = value; } });
  owners.mimo = window.TokenMonitorMimoAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'mimo').label, initial: {mimoAccountError: state.mimoAccountError, mimoAccountExpanded: state.mimoAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('mimo'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), t: (...args) => t(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), limitProviderPresentationApi, refreshStats: (...args) => refreshStats(...args) });
  Object.defineProperty(state, 'mimoAccountError', { configurable: true, get: () => owners.mimo.state.mimoAccountError, set: value => { owners.mimo.state.mimoAccountError = value; } });
  Object.defineProperty(state, 'mimoAccountExpanded', { configurable: true, get: () => owners.mimo.state.mimoAccountExpanded, set: value => { owners.mimo.state.mimoAccountExpanded = value; } });
- owners.workbuddy = window.TokenMonitorWorkbuddyAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'workbuddy').label, initial: {workbuddyAccountsRevision: state.workbuddyAccountsRevision, workbuddyMutationBusy: state.workbuddyMutationBusy, workbuddySignInBusy: state.workbuddySignInBusy, workbuddyCancelBusy: state.workbuddyCancelBusy, workbuddyAccountError: state.workbuddyAccountError, workbuddyLoginAttempt: state.workbuddyLoginAttempt, workbuddyPendingLoginResult: state.workbuddyPendingLoginResult, workbuddyLoginStatusKey: state.workbuddyLoginStatusKey, workbuddyAccountExpanded: state.workbuddyAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('workbuddy'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), t: (...args) => t(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), renderSubscriptionSettings: (...args) => renderSubscriptionSettings(...args), refreshStats: (...args) => refreshStats(...args), accountShellApi, accountIdentityApi, translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), limitProviderPresentationApi, setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args) });
+ owners.workbuddy = window.TokenMonitorWorkbuddyAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'workbuddy').label, initial: {workbuddyAccountsRevision: state.workbuddyAccountsRevision, workbuddyMutationBusy: state.workbuddyMutationBusy, workbuddySignInBusy: state.workbuddySignInBusy, workbuddyCancelBusy: state.workbuddyCancelBusy, workbuddyAccountError: state.workbuddyAccountError, workbuddyLoginAttempt: state.workbuddyLoginAttempt, workbuddyPendingLoginResult: state.workbuddyPendingLoginResult, workbuddyLoginStatusKey: state.workbuddyLoginStatusKey, workbuddyAccountExpanded: state.workbuddyAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('workbuddy'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, strictLocalProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), t: (...args) => t(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), renderSubscriptionSettings: (...args) => renderSubscriptionSettings(...args), refreshStats: (...args) => refreshStats(...args), accountShellApi, accountIdentityApi, translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), limitProviderPresentationApi, setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args) });
  Object.defineProperty(state, 'workbuddyAccountsRevision', { configurable: true, get: () => owners.workbuddy.state.workbuddyAccountsRevision, set: value => { owners.workbuddy.state.workbuddyAccountsRevision = value; } });
  Object.defineProperty(state, 'workbuddyMutationBusy', { configurable: true, get: () => owners.workbuddy.state.workbuddyMutationBusy, set: value => { owners.workbuddy.state.workbuddyMutationBusy = value; } });
  Object.defineProperty(state, 'workbuddySignInBusy', { configurable: true, get: () => owners.workbuddy.state.workbuddySignInBusy, set: value => { owners.workbuddy.state.workbuddySignInBusy = value; } });
@@ -20009,4 +20057,5 @@ const appSelects = window.TokenMonitorAppSelects.mount({
   }
 });
 window.addEventListener('unload', () => appSelects.destroy(), { once: true });
+window.TokenMonitorCanHibernateWidget = canHibernateWidget;
 init();

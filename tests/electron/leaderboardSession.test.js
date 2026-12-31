@@ -280,6 +280,27 @@ test('two windows reuse the public page and pin only for their remaining lifetim
   assert.equal(reads.length, 5);
 });
 
+test('reopening a replay reuses only the same selection and metric while fresh', async t => {
+  let now = 1_000_000, reads = 0;
+  const { app } = fixture(t, {
+    now: () => now,
+    fetch: async () => {
+      reads++;
+      return Response.json({ version: 5, builtAt: now, rows: [] },
+        { headers: { 'cache-control': 'public, max-age=30, stale-if-error=0', age: '25' } });
+    }
+  });
+  const replay = { ...query, scope: 'replay', following: Array.from({ length: 50 }, (_, i) => i + 1) };
+  for (let i = 0; i < 30; i++) await app.board(replay);
+  assert.equal(reads, 1);
+  now += 5000;
+  await app.board(replay);
+  assert.equal(reads, 2);
+  await app.board({ ...replay, sort: 'cost' });
+  await app.board({ ...replay, sort: 'cost', following: [2, 3] });
+  assert.equal(reads, 4);
+});
+
 test('a new publication or the original build deadline supersedes a locally reusable page', async t => {
   let now = 1_000_000, version = 5, reads = 0;
   const { app } = fixture(t, {
@@ -456,6 +477,7 @@ test('a visible board can reuse its upload connection for automatic updates', as
     [{ offset: 200 }, '/v1/board?period=month&sort=tokens&offset=200'],
     [{ limit: 100 }, firstPage + '&limit=100'],
     [{ scope: 'near' }, '/v1/board?period=month&sort=tokens&near=2'],
+    [{ scope: 'replay', following: [9, 2] }, '/v1/people?period=month&sort=tokens&ids=9%2C2&replay=1'],
     [{ scope: 'following', following: [9, 2] }, '/v1/people?period=month&sort=tokens&ids=9%2C2']
   ]) {
     const read = app.board({ ...query, ...options, background: true });

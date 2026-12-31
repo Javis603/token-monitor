@@ -173,6 +173,8 @@ test('the full-history migration drops date limits and unfinished sign-ins witho
     (3, 'active', 'e', 1, ''), (3, 'full', 'f', 1, '{"since":""}');
     INSERT INTO usage VALUES (1, 'a', '2026-12', '{}')`);
   migrate('0005_full_history.sql');
+  migrate('0006_replay_snapshots.sql');
+  assert.equal(db.prepare('SELECT replay_snapshots FROM accounts WHERE id = 1').get().replay_snapshots, '[]');
   assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'starts'").get(), undefined);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'keys'").get(), undefined);
   assert.deepEqual(db.prepare('SELECT hash FROM keys ORDER BY hash').all().map(row => row.hash), ['active']);
@@ -741,6 +743,13 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
     Array.from({ length: 50 }, (_, i) => size - 1 + i));
   const wide = await page(`offset=${size - 50}&limit=100&around=${size}`);
   assert.equal(wide.limit, 100);
+  const selected = wide.rows.slice(25, 75);
+  const replayPath = 'people?replay=1&period=month&ids=' + selected.map(row => row.id).join(',');
+  const beforeReplay = service.db.roundTrips;
+  const replay = await get(replayPath);
+  assert.equal(service.db.roundTrips - beforeReplay, 1);
+  assert.deepEqual(replay.rows.map(row => [row.id, row.history.at(-1)[1]]), selected.map(row => [row.id, row.rank]));
+  assert.equal((await service.call('GET', '/v1/' + replayPath + ',1')).status, 400);
   assert.deepEqual(wide.rows, [...(await page('offset=' + (size - 50))).rows, ...(await page('offset=' + size)).rows]);
   assert.equal((await page('offset=0&limit=100')).rows.length, 100);
   assert.equal((await page('offset=0&limit=101')).rows.length, 50);
@@ -1276,7 +1285,7 @@ test('tokens and cost each have their own ranks, moves and history', async (t) =
   const bob = await service.join(2, 'bob', B);
   await service.upload(ann, [source(A, priced(TODAY, 2e6, 'claude-haiku-4-5'))]);
   await service.upload(bob, [source(B, priced(TODAY, 1e6, 'claude-opus-4-5'))]);
-  await service.rebuild();
+  const initial = (await board(service)).rows.find(row => row.id === 2);
   service.advance(86_400);
   await service.rebuild();
   await service.upload(bob, [source(B, priced('2026-12-24', 2e6, 'claude-haiku-4-5'))]);
@@ -1287,7 +1296,54 @@ test('tokens and cost each have their own ranks, moves and history', async (t) =
   const { body } = await service.call('GET', '/v1/profiles/2');
   assert.deepEqual([body.trend.tokens.month, body.trend.cost.month], [[['2026-12-22', 2], ['2026-12-23', 2], ['2026-12-24', 1]], [['2026-12-22', 1], ['2026-12-23', 1], ['2026-12-24', 1]]]);
   assert.deepEqual([body.periods.tokens.month.rank, body.periods.cost.month.rank, body.periods.cost.month.people], [1, 1, 2]);
+  const replay = query => service.call('GET', '/v1/people?replay=1&' + query);
+  for (const sort of ['tokens', 'cost']) {
+    const { body: batch } = await replay('period=month&ids=1,2&sort=' + sort);
+    const history = batch.rows.find(row => row.id === 2).history;
+    assert.deepEqual(history.map(([date, rank]) => [date, rank]), body.trend[sort].month);
+    assert.deepEqual(history.map(entry => entry.slice(2)), [
+      [1e6, initial.cost], [1e6, initial.cost], [3e6, body.periods.tokens.month.cost]
+    ]);
+  }
+  assert.equal((await replay('period=week&ids=2')).status, 400);
   assert.equal((await service.call('GET', '/v1/board?sort=output')).status, 400);
+});
+
+test('replay keeps only the last fortnight and starts monthly ranks at the UTC month boundary', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  service.advance(10 * 86400);
+  await service.upload(key, [source(A, usage(100, '2027-01-02'))]);
+  await service.rebuild();
+  const replay = async period => (await service.call('GET', '/v1/people?ids=1&replay=1&period=' + period)).body.rows[0].history;
+  assert.deepEqual(await replay('month'), [['2027-01-01', 1, 100, 0], ['2027-01-02', 1, 100, 0]]);
+  assert.deepEqual((await replay('all')).slice(-2), [['2027-01-01', 1, 200, 0], ['2027-01-02', 1, 200, 0]]);
+  service.db.sqlite.prepare("UPDATE accounts SET trend = ?, replay_snapshots = '[]'").run(
+    '2026-12-19,8,9,1,1;2026-12-20,7,8,1,1;2026-12-31,6,7,1,1;2027-01-01,4,5,1,1;');
+  assert.deepEqual(await replay('month'), [['2027-01-01', 4, null, null], ['2027-01-02', 1, 100, 0]]);
+  assert.deepEqual(await replay('all'), [
+    ['2026-12-20', 8, null, null], ['2026-12-31', 7, null, null], ['2027-01-01', 5, null, null], ['2027-01-02', 1, 200, 0]
+  ]);
+});
+
+test('daily rank publication retains 13 closes plus the current ranking for replay', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  for (let i = 0; i < 16; i++) {
+    await service.rebuild();
+    service.advance(60);
+    await service.rebuild();
+    service.advance(86400 - 60);
+  }
+  const { body } = await service.call('GET', '/v1/people?ids=1&replay=1&period=all');
+  const history = body.rows[0].history;
+  assert.equal(service.db.sqlite.prepare('SELECT json_array_length(replay_snapshots) AS n FROM accounts').get().n, 13);
+  assert.equal(history.length, 14);
+  assert.deepEqual(history[0], ['2026-12-25', 1, 100, 0]);
+  assert.deepEqual(history.at(-1), ['2027-01-07', 1, 100, 0]);
 });
 
 test('nearby rankings require the target to stay visible between rebuilds', async (t) => {
@@ -1304,6 +1360,8 @@ test('nearby rankings require the target to stay visible between rebuilds', asyn
   assert.equal((await service.upload(ann, [source(A, usage(600e9))])).body.status, 'review');
   const held = await nearby(1);
   assert.equal(held.status, 404);
+  const replay = await service.call('GET', '/v1/people?ids=1,2&replay=1');
+  assert.deepEqual(replay.body.rows.map(row => row.id), [2]);
   assert.deepEqual(held.body, { error: 'not_ranked' }, 'the published ranking still contains the hidden target');
   assert.equal(held.headers.get('cache-control'), 'no-store');
   assert.deepEqual((await nearby(2)).body.rows.map(row => row.id), [2]);

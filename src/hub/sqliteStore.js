@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { createHash, randomUUID } = require('node:crypto');
+const { createHash, hash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const { stripSessionTextFromDeviceRecord } = require('../shared/usage');
@@ -11,6 +11,16 @@ const { retireFixedRangeSnapshot } = require('../shared/fixedRangeUploads');
 const { suspendTitlePolicy } = require('../shared/syncContent');
 
 const sections = ['devices', 'fixedRanges', 'projectPages', 'syncSettings', 'syncTitlePolicies'];
+
+const sha256Base64 = typeof hash === 'function'
+  ? value => hash('sha256', value, 'base64')
+  : value => createHash('sha256').update(value).digest('base64');
+
+// Keep short serialized parts inline and hash longer payloads so the in-memory
+// write-diff map does not retain a duplicate full JSON copy of the database.
+function partFingerprint(value) {
+  return value.length <= 64 ? '=' + value : sha256Base64(value);
+}
 
 function validateStore(store) {
   const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -135,21 +145,30 @@ function decode(parts) {
 }
 
 function readDatabase(database) {
-  const rows = new Map();
+  const raw = new Map();
   for (const { name, part, value } of database.prepare('SELECT name, part, value FROM hub_records ORDER BY rowid').iterate()) {
-    if (!rows.has(name)) rows.set(name, new Map());
-    rows.get(name).set(part, value);
+    if (!raw.has(name)) raw.set(name, new Map());
+    raw.get(name).set(part, value);
   }
-  const store = decode(rows.get('[]'));
-  store.subscriptions = decode(rows.get('["subscriptions"]'));
+  const rows = new Map();
+  const decodeAndFingerprint = (name) => {
+    const parts = raw.get(name);
+    const record = decode(parts);
+    const fingerprints = new Map();
+    for (const [part, value] of parts) fingerprints.set(part, partFingerprint(value));
+    rows.set(name, fingerprints);
+    raw.delete(name);
+    return record;
+  };
+  const store = decodeAndFingerprint('[]');
+  store.subscriptions = decodeAndFingerprint('["subscriptions"]');
   for (const section of sections) {
     if (store[section]) store[section] = Object.create(null);
   }
-  for (const [name, parts] of rows) {
-    if (name === '[]' || name === '["subscriptions"]') continue;
+  for (const name of [...raw.keys()]) {
     const [section, id] = JSON.parse(name);
     if (!sections.includes(section)) throw new Error('Unknown Hub record type');
-    store[section][id] = decode(parts);
+    store[section][id] = decodeAndFingerprint(name);
   }
   return { store: validateStore(store), rows };
 }
@@ -212,6 +231,7 @@ function openHubDatabase(file, legacyFile, prepareStore) {
       for (const [name, value] of current) {
         if (previous.get(name) !== value) updated.set(name, encode(name, value));
       }
+      const nextFingerprints = new Map();
       if (!initializing) database.exec('BEGIN IMMEDIATE');
       try {
         if (!advance.run(revision).changes) throw new Error('Hub database modified by another connection');
@@ -220,12 +240,16 @@ function openHubDatabase(file, legacyFile, prepareStore) {
         }
         for (const [name, parts] of updated) {
           const old = rows.get(name);
+          const fingerprints = new Map();
           for (const key of old?.keys() || []) {
             if (!parts.has(key)) remove.run(name, key);
           }
           for (const [key, value] of parts) {
-            if (old?.get(key) !== value) save.run(name, key, value);
+            const fingerprint = partFingerprint(value);
+            fingerprints.set(key, fingerprint);
+            if (old?.get(key) !== fingerprint) save.run(name, key, value);
           }
+          nextFingerprints.set(name, fingerprints);
         }
         if (initializing && legacy && !isDeepStrictEqual(
           JSON.parse(JSON.stringify(readDatabase(database).store)), JSON.parse(JSON.stringify(snapshot))
@@ -239,7 +263,7 @@ function openHubDatabase(file, legacyFile, prepareStore) {
       for (const name of previous.keys()) {
         if (!current.has(name)) rows.delete(name);
       }
-      for (const [name, parts] of updated) rows.set(name, parts);
+      for (const [name, fingerprints] of nextFingerprints) rows.set(name, fingerprints);
       previous = current;
     }
     const cleaned = prepareStore(store);

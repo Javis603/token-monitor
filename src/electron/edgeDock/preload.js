@@ -30,6 +30,13 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
     ipcRenderer.on('edgeDock:shapeFrame', listener);
     return () => ipcRenderer.removeListener('edgeDock:shapeFrame', listener);
   },
+  stageFrame: (onScreen, painting) => ipcRenderer.send('edgeDock:stageFrame', { onScreen, painting }),
+  onPaintRequest: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('edgeDock:paintRequest', listener);
+    return () => ipcRenderer.removeListener('edgeDock:paintRequest', listener);
+  },
+  windowPainted: (token) => ipcRenderer.send('edgeDock:windowPainted', { token }),
   cardFrame: (motionId) => ipcRenderer.send('edgeDock:cardFrame', { motionId }),
   onCardMotion: (callback) => {
     const listener = (_event, payload) => callback(payload);
@@ -53,10 +60,10 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   refreshLimits: () => ipcRenderer.invoke('edgeDock:refreshLimits'),
   peekPainted: (mode, shapeKey) => ipcRenderer.send('edgeDock:peekPainted', { mode, shapeKey }),
   railPainted: (reveal) => ipcRenderer.send('edgeDock:railPainted', { reveal }),
-  // Switching the local Codex account runs through the same action as the widget; it
+  // Switching a local account runs through the same action as the widget; it
   // is the same call the Limits view's Switch button makes, and the main
   // process re-projects the cards once it lands.
-  switchCodexAccount: (accountId) => ipcRenderer.invoke('edgeDock:switchCodexAccount', { accountId }),
+  switchAccount: (provider, accountId) => ipcRenderer.invoke('edgeDock:switchAccount', { provider, accountId }),
   // A quota row's own refresh button, and the probes that spin it.
   refreshLimitAccount: (provider, account) => ipcRenderer.invoke('edgeDock:refreshLimitAccount', { provider, account }),
   onLimitProbes: (callback) => {
