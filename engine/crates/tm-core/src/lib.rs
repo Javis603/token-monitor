@@ -1,6 +1,7 @@
 #![deny(clippy::all)]
 
 mod aggregator;
+pub mod archive;
 pub mod bucket_tz;
 mod cc_mirror;
 pub mod claude_desktop;
