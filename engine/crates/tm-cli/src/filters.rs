@@ -220,7 +220,7 @@ pub(super) fn build_client_filter(
 /// Pure variant of [`build_client_filter`] for unit-testable resolution.
 /// `defaults` is the (already-validated) list of canonical filter ids that
 /// should apply when no CLI flag is present.
-fn build_client_filter_with_defaults(
+pub(super) fn build_client_filter_with_defaults(
     flags: ClientFlags,
     defaults: &[String],
 ) -> Option<Vec<String>> {

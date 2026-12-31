@@ -3,6 +3,7 @@ mod filters;
 mod graph;
 mod models;
 mod pricing;
+mod serve;
 mod token_monitor;
 
 use anyhow::{bail, Result};
@@ -86,6 +87,8 @@ struct Models {
 #[derive(Subcommand)]
 enum Commands {
     Models(Models),
+    #[command(about = "Serve offline NDJSON reports on stdin and stdout (ndjson-serve-v1)")]
+    Serve,
     #[command(about = "Show pricing for a model")]
     Pricing {
         #[arg(
@@ -269,9 +272,13 @@ fn validate_bucket_timezone(cli: &Cli) -> Result<Option<String>> {
     if !allowed {
         anyhow::bail!("--bucket-timezone is supported only for JSON model reports and graph");
     }
+    parse_zone(raw).map(Some)
+}
+
+fn parse_zone(raw: &str) -> Result<String> {
     let zone = tm_core::BucketTimezone::from_pinned_name(Some(raw));
     match zone.pinned_name() {
-        Some(name) => Ok(Some(name.to_owned())),
+        Some(name) => Ok(name.to_owned()),
         None => anyhow::bail!("--bucket-timezone requires a valid IANA timezone name"),
     }
 }
@@ -280,6 +287,12 @@ fn main() -> Result<()> {
     let cli = token_monitor::parse_cli(std::env::args_os());
     let zone = validate_bucket_timezone(&cli)?;
     let windows = parse_report_windows(&cli)?;
+    if matches!(cli.command, Some(Commands::Serve)) {
+        if cli.home.is_some() {
+            bail!("serve expects home in each request's params");
+        }
+        return serve::run();
+    }
     if cli.debug {
         tm_core::enable_codex_usage_debug();
     }
@@ -299,6 +312,7 @@ fn main() -> Result<()> {
         cli.home.as_deref().map(std::path::Path::new),
     ));
     match cli.command {
+        Some(Commands::Serve) => unreachable!(),
         None => scan(cli.report, cli.home, zone, Output::Models(windows)),
         Some(Commands::Models(args)) => scan(args, cli.home, zone, Output::Models(windows)),
         Some(Commands::Graph {
@@ -356,72 +370,118 @@ enum Output {
 }
 
 fn scan(args: Models, home: Option<String>, zone: Option<String>, output: Output) -> Result<()> {
-    let group_by = args
-        .group_by
-        .parse::<tm_core::GroupBy>()
-        .map_err(anyhow::Error::msg)?;
+    let group_by = args.group_by.parse().map_err(anyhow::Error::msg)?;
     let clients = build_client_filter(args.clients, &home);
     let mut scanner_settings = settings::load_scanner_settings_for_home(&home);
     if let Some(zone) = zone {
         scanner_settings.bucket_timezone = Some(zone);
     }
-    let today = BucketTimezone::from_scanner_settings(&scanner_settings).today();
-    let (since, until) = build_date_filter_for_date(&args.date, today);
-    let preflight = Preflight::prepare(&home, &clients);
-    let report = ScopedLocalReport::new(
-        ReportOptions {
-            home_dir: home.clone(),
-            use_env_roots: home.is_none(),
-            clients: clients.clone(),
-            since,
-            until,
-            year: normalize_year_filter(&args.date),
-            group_by: group_by.clone(),
-            worktree_rollup: worktree_rollup_from_flag(args.merge_worktrees),
-            scanner_settings,
-        },
-        preflight.factory_subscription_identity.as_deref(),
+    let options = report_options(
+        home,
+        clients,
+        scanner_settings,
+        &args.date,
+        group_by,
+        args.merge_worktrees,
     );
+    let preflight = Preflight::prepare(&options.home_dir, &options.clients);
     let runtime = tokio::runtime::Runtime::new()?;
-    match output {
-        Output::Graph(output) => {
-            let result = runtime
-                .block_on(report.graph())
-                .map_err(anyhow::Error::msg)?;
-            preflight.emit_warnings(true);
-            let json = serde_json::to_string_pretty(&graph::format(&result))?;
-            if let Some(path) = output {
-                std::fs::write(path, json)?;
-            } else {
-                println!("{json}");
-            }
-        }
-        Output::Models(windows) => {
-            let formatter = models::Formatter {
-                group_by,
-                clients,
-                home,
-                warnings: preflight.warnings.clone(),
-                hide_zero: args.hide_zero,
-            };
-            let json = if windows.is_empty() {
-                formatter.single(
-                    runtime
-                        .block_on(report.models())
-                        .map_err(anyhow::Error::msg)?,
-                )?
-            } else {
-                let reports = runtime
-                    .block_on(report.model_windows(&windows))
-                    .map_err(anyhow::Error::msg)?;
-                formatter.windows(windows, reports)?
-            };
-            preflight.emit_warnings(false);
-            println!("{json}");
-        }
+    let json = runtime.block_on(render(
+        options,
+        preflight,
+        &output,
+        Json::Pretty {
+            hide_zero: args.hide_zero,
+        },
+    ))?;
+    if let Output::Graph(Some(path)) = output {
+        std::fs::write(path, json)?;
+    } else {
+        println!("{json}");
     }
     Ok(())
 }
+
+fn report_options(
+    home: Option<String>,
+    clients: Option<Vec<String>>,
+    scanner_settings: tm_core::ScannerSettings,
+    date: &DateRangeFlags,
+    group_by: tm_core::GroupBy,
+    merge_worktrees: bool,
+) -> ReportOptions {
+    let today = BucketTimezone::from_scanner_settings(&scanner_settings).today();
+    let (since, until) = build_date_filter_for_date(date, today);
+    ReportOptions {
+        use_env_roots: home.is_none(),
+        home_dir: home,
+        clients,
+        since,
+        until,
+        year: normalize_year_filter(date),
+        group_by,
+        worktree_rollup: worktree_rollup_from_flag(merge_worktrees),
+        scanner_settings,
+    }
+}
+
+enum Json {
+    Pretty { hide_zero: bool },
+    Line { session_titles: bool },
+}
+
+impl Json {
+    fn encode(&self, value: &impl serde::Serialize) -> Result<String> {
+        Ok(match self {
+            Self::Pretty { .. } => serde_json::to_string_pretty(value)?,
+            Self::Line { .. } => serde_json::to_string(value)?,
+        })
+    }
+}
+
+async fn render(
+    options: ReportOptions,
+    preflight: Preflight,
+    output: &Output,
+    json: Json,
+) -> Result<String> {
+    let identity = preflight.factory_subscription_identity.as_deref();
+    match output {
+        Output::Graph(_) => {
+            let report = ScopedLocalReport::new(options, identity);
+            let result = report.graph().await.map_err(anyhow::Error::msg)?;
+            preflight.emit_warnings(true);
+            json.encode(&graph::format(&result))
+        }
+        Output::Models(windows) => {
+            let (hide_zero, session_titles) = match json {
+                Json::Pretty { hide_zero } => (hide_zero, true),
+                Json::Line { session_titles } => (false, session_titles),
+            };
+            let formatter = models::Formatter {
+                group_by: options.group_by.clone(),
+                clients: options.clients.clone(),
+                home: options.home_dir.clone(),
+                warnings: preflight.warnings.clone(),
+                hide_zero,
+                session_titles,
+            };
+            let report = ScopedLocalReport::new(options, identity);
+            let result = if windows.is_empty() {
+                json.encode(&formatter.single(report.models().await.map_err(anyhow::Error::msg)?))?
+            } else {
+                let reports = report
+                    .model_windows(windows)
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                json.encode(&formatter.windows(windows, reports))?
+            };
+            preflight.emit_warnings(false);
+            Ok(result)
+        }
+    }
+}
+
 fn reject_unsupported_home_override(home_dir: &Option<String>, command: &str) -> Result<()> {
     if home_dir.is_some() {
         return Err(anyhow::anyhow!(
@@ -491,8 +551,12 @@ fn parse_report_windows(cli: &Cli) -> Result<Vec<tm_core::ReportWindow>> {
     if cli.command.is_some() {
         anyhow::bail!("--window is supported only for the default JSON model report");
     }
+    parse_windows(&cli.windows)
+}
+
+fn parse_windows(windows: &[String]) -> Result<Vec<ReportWindow>> {
     let mut seen = std::collections::HashSet::new();
-    cli.windows
+    windows
         .iter()
         .map(|value| {
             let window = parse_report_window(value)?;

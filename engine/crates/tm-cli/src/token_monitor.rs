@@ -105,7 +105,7 @@ pub(crate) fn merge_client_filter(
 /// When the command line asked for owned clients only, the filter is exactly
 /// those ids: the canonical filter would otherwise fall back to the configured
 /// default clients, or to `None`, which scans every client.
-fn merge_owned(
+pub(super) fn merge_owned(
     filter: Option<Vec<String>>,
     canonical_was_empty: bool,
     taken: &[String],

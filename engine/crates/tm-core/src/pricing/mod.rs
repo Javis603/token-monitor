@@ -594,6 +594,17 @@ impl PricingService {
         )
     }
 
+    // A persistent offline caller must see edits to local catalogs and
+    // overrides on its next scan, without populating the process OnceCell.
+    pub(crate) fn offline_for_request(custom: Option<CustomPricing>) -> Self {
+        Self::new_with_custom_and_models_dev(
+            custom.unwrap_or_else(CustomPricing::load_from_default_path),
+            Self::filter_litellm_data(litellm::load_cached_any_age().unwrap_or_default()),
+            openrouter::load_cached_any_age().unwrap_or_default(),
+            models_dev::load_cached_any_age().unwrap_or_default(),
+        )
+    }
+
     pub async fn get_or_init() -> Result<Arc<PricingService>, String> {
         if crate::network::is_offline() {
             return Ok(Arc::clone(

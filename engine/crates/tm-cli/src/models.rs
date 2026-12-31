@@ -1,5 +1,4 @@
 use crate::client_diagnostics;
-use anyhow::Result;
 use std::path::PathBuf;
 use tm_core::{GroupBy, ModelReportV2};
 
@@ -9,6 +8,7 @@ pub(super) struct Formatter {
     pub home: Option<String>,
     pub warnings: Vec<String>,
     pub hide_zero: bool,
+    pub session_titles: bool,
 }
 
 impl Formatter {
@@ -20,6 +20,11 @@ impl Formatter {
         } = model;
         if self.hide_zero {
             retain_nonzero_entries(&mut report.entries);
+        }
+        if !self.session_titles {
+            for session in &mut report.sessions {
+                session.title = None;
+            }
         }
         let diagnostics = self
             .home
@@ -44,24 +49,24 @@ impl Formatter {
         )
     }
 
-    pub fn single(&self, report: ModelReportV2) -> Result<String> {
-        Ok(serde_json::to_string_pretty(&self.format(report))?)
+    pub fn single(&self, report: ModelReportV2) -> impl serde::Serialize {
+        self.format(report)
     }
 
     pub fn windows(
         &self,
-        windows: Vec<tm_core::ReportWindow>,
+        windows: &[tm_core::ReportWindow],
         reports: Vec<ModelReportV2>,
-    ) -> Result<String> {
+    ) -> impl serde::Serialize {
         let rows = windows
-            .into_iter()
+            .iter()
             .zip(reports)
-            .map(|(window, report)| (window.name, self.format(report)))
+            .map(|(window, report)| (window.name.clone(), self.format(report)))
             .collect();
-        Ok(serde_json::to_string_pretty(&WindowedModelReportJson {
+        WindowedModelReportJson {
             schema_version: 1,
             windows: WindowedModelReports(rows),
-        })?)
+        }
     }
 }
 #[derive(serde::Serialize)]

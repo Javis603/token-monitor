@@ -141,15 +141,18 @@ pub fn normalize_model_for_grouping(model_id: &str) -> String {
 /// provider plus raw model key; all other messages use the normal grouping
 /// name.
 pub fn model_name_for_grouping(client: &str, provider_id: &str, model_id: &str) -> String {
-    let fallback = normalize_model_for_grouping(model_id);
-    if client == "opencode" {
-        opencode_model_name::global()
-            .display_name(provider_id, model_id)
-            .map(str::to_string)
-            .unwrap_or(fallback)
-    } else {
-        fallback
-    }
+    let resolve = |aliases: &model_alias::ModelAliasResolver,
+                   opencode: &opencode_model_name::OpenCodeModelNameResolver| {
+        if client == "opencode" {
+            if let Some(name) = opencode.display_name(provider_id, model_id) {
+                return name.to_owned();
+            }
+        }
+        aliases.apply(normalize_syntactic(model_id))
+    };
+    LOCAL_REQUEST
+        .try_with(|request| resolve(&request.aliases, &request.opencode))
+        .unwrap_or_else(|_| resolve(model_alias::global(), opencode_model_name::global()))
 }
 
 /// Structural-only model-name normalization: lowercase, strip a
@@ -1078,6 +1081,34 @@ pub struct ReportOptions {
     /// Persistent scanner config loaded from `~/.config/tokscale/settings.json`.
     /// Defaults to empty when callers don't care about user-configured paths.
     pub scanner_settings: scanner::ScannerSettings,
+}
+
+// The report driver resolves pricing and folds rows (including recovery) on
+// the calling task. Parallel parsers receive the resolved service by reference.
+// Scope these inputs to that future, leaving one-shot CLI globals untouched.
+struct LocalRequest {
+    aliases: model_alias::ModelAliasResolver,
+    opencode: opencode_model_name::OpenCodeModelNameResolver,
+    pricing: Arc<pricing::PricingService>,
+}
+
+tokio::task_local! {
+    static LOCAL_REQUEST: LocalRequest;
+}
+
+#[doc(hidden)]
+pub async fn with_offline_report_settings<F: std::future::Future>(
+    aliases: &ModelAliasMap,
+    home: Option<&Path>,
+    custom: Option<pricing::custom::CustomPricing>,
+    report: F,
+) -> F::Output {
+    let request = LocalRequest {
+        aliases: model_alias::ModelAliasResolver::from_config(aliases),
+        opencode: opencode_model_name::load_for_home(home),
+        pricing: Arc::new(pricing::PricingService::offline_for_request(custom)),
+    };
+    LOCAL_REQUEST.scope(request, report).await
 }
 
 /// CLI local reports scoped to the Droid session observed during preflight.
@@ -9732,6 +9763,9 @@ where
 }
 
 async fn load_pricing_for_local_parse() -> Option<Arc<pricing::PricingService>> {
+    if let Ok(pricing) = LOCAL_REQUEST.try_with(|request| Arc::clone(&request.pricing)) {
+        return Some(pricing);
+    }
     if network::is_offline() {
         return pricing::PricingService::get_or_init().await.ok();
     }
