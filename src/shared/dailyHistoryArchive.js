@@ -700,6 +700,17 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
   };
 }
 
+function canRebaseLiveDay(previous, options) {
+  if (options.fullScanRebase !== true || !Array.isArray(options.rebaseClients) || options.rebaseClients.length === 0) {
+    return false;
+  }
+  const covered = new Set(options.rebaseClients.map(normalizeTokscaleClientName).filter(Boolean));
+  if (covered.size === 0) return false;
+  const previousObservations = Object.values(previous?.observations || {});
+  if (previousObservations.length === 0) return false;
+  return previousObservations.every((observation) => covered.has(normalizeTokscaleClientName(observation?.client)));
+}
+
 // The live-day half of captureLiveDailyHistory, without the archive read or
 // normalization. A watch tick that may not write only needs the in-memory live
 // maximum; keeping this pure lets that path avoid a synchronous read, parse and
@@ -728,7 +739,10 @@ function captureLiveDay(previous, period, options = {}) {
       observation.tokens !== previous.observations[key]?.tokens
     ))
   );
-  if (!liveDayIsGreater(incoming, previous) && !revisionChanged && !attributionChanged) {
+  // A complete full scan covering every retained client may lower today's live
+  // snapshot so transient overcount spikes do not stay locked in indefinitely.
+  const shouldRebaseLower = dayTokens(incoming) < dayTokens(previous) && canRebaseLiveDay(previous, options);
+  if (!liveDayIsGreater(incoming, previous) && !revisionChanged && !attributionChanged && !shouldRebaseLower) {
     return previous;
   }
   let selected = incoming;
@@ -1021,15 +1035,20 @@ function retainLiveDailyHistory(period, options = {}) {
       : { liveDays };
   }
   const previous = readDailyHistoryArchive(options);
-  const capture = (archive) => captureLiveDailyHistory(
+  const capture = (archive, allowRebase) => captureLiveDailyHistory(
     options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays),
     period,
-    options
+    allowRebase ? options : { ...options, fullScanRebase: false }
   );
-  let next = capture(previous);
+  let next = capture(previous, true);
   if (archiveWriteEnabled(options) && !isDeepStrictEqual(previous, next)) {
     const latest = readDailyHistoryArchive(options);
-    next = capture(latest);
+    const date = String(options.todayKey || '').slice(0, 10);
+    const prevScope = options.timeZone ? previous.calendars?.[options.timeZone] : previous;
+    const latestScope = options.timeZone ? latest.calendars?.[options.timeZone] : latest;
+    // Do not overwrite a newer concurrent live observation written mid-scan.
+    const liveDayUnchanged = isDeepStrictEqual(prevScope?.liveDays?.[date], latestScope?.liveDays?.[date]);
+    next = capture(latest, liveDayUnchanged);
     if (archiveWriteEnabled(options) && !isDeepStrictEqual(latest, next)) {
       writeDailyHistoryArchive(next, options);
     }

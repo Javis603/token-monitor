@@ -3281,12 +3281,26 @@ function startCollector(options) {
           const retainedToday = tickLocalView?.sessionKeys?.length
             ? applyPeriodDelta(visibleSummary.today, emptyPeriod(), tickLocalView.today)
             : visibleSummary.today;
+          const wslComplete = (options.platform || process.platform) !== 'win32'
+            || options.wslScanEnabled !== true
+            || Boolean(captured?.wslResult);
+          const fullScanRebase = Boolean(
+            !anchored
+            && captured
+            && trackedClients.size > 0
+            && captured.timedOutClients.length === 0
+            && captured.wslPending !== true
+            && wslComplete
+            && !ampImportInProgress
+          );
           const retainedLive = retainLiveDailyHistory(retainedToday, {
             ...(options.dailyHistoryArchiveOptions || {}),
             liveDays: liveDailyHistoryDays,
             timeZone: summary.periodWindows.timeZone,
             todayKey: visibleDateKey,
             pricingRevision: tickPricingRevision,
+            fullScanRebase,
+            rebaseClients: fullScanRebase ? [...trackedClients] : undefined,
             // Watch ticks update the in-memory maximum on every refresh, but
             // only full/history ticks write it. This avoids a disk write for
             // every few-second watch event without dropping the value before
