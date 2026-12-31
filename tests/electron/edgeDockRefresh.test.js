@@ -126,9 +126,7 @@ function fixture() {
     trayMenuLocale: () => 'en',
     syncCodexPresentationActiveAccount() {},
     syncProvenanceActive: () => true,
-    codexAccountsForRenderer: () => [],
-    codexPresentationPendingAccountId: '',
-    codexPresentationActiveAccountId: '',
+    accountSwitchCellOptions: () => ({ codexManagedAccounts: [] }),
     desktopLiveRate: { sample: null, history: [] },
     updateDesktopLiveRate() {},
     /** @param {Stats} stats */

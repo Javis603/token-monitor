@@ -135,7 +135,7 @@ function renderAntigravityStatus() {
 
 function refreshReadings() {
   if (!accountList) return;
-  const accounts = [...(state.settings?.antigravityManagedAccounts || [])];
+  const accounts = (state.settings?.antigravityManagedAccounts || []).map(account => ({ ...account, defaultSourceIconKind: 'oauth' }));
   const readings = state.settings?.antigravityQuotaSource === 'oauth' ? []
     : host.strictLocalProviderStatuses('antigravity').filter(row => row.source === 'cli' && row.accountKey);
   const reading = readings.find(row => !row.accountEmail || (cli.activeEmail
@@ -255,6 +255,15 @@ function setup() {
     document.defaultView?.addEventListener('focus', () => {
       if (host.limitsVisible?.()) void refreshCliAccounts(true);
       if (isSettingsSurfaceVisible() && state.antigravityAccountExpanded && !cliPending && !cliSigningIn) void refreshCliAccounts();
+    });
+    void refreshCliAccounts(true);
+    // The tray, Edge Dock and Notch switch accounts too.
+    window.tokenMonitor.antigravity.onCliAccounts?.(next => {
+      ++cliRequest;
+      cliStorageError = false;
+      cli = next;
+      renderAntigravityStatus();
+      host.renderLimits?.();
     });
     window.tokenMonitor.antigravity.onCliLoginUrl?.(url => {
       if (!cliSigningIn) return;

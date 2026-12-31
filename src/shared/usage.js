@@ -215,22 +215,23 @@ function applyParentLink(target, source) {
   else delete target.parentClient;
 }
 
+function stripSessionTextFromRow(value, { preserveSessionTitles = false } = {}) {
+  if (!value || typeof value !== 'object') return value;
+  const session = { ...value };
+  for (const field of SESSION_TEXT_KEYS) delete session[field];
+  if (preserveSessionTitles && typeof value.title === 'string' && value.title) {
+    session.title = normalizeSessionTitle(value.title);
+  }
+  return session;
+}
+
 function stripSessionTextFromPeriod(period, { preserveSessionTitles = false } = {}) {
   if (!period || typeof period !== 'object' || !period.sessions || typeof period.sessions !== 'object') {
     return period;
   }
   const sessions = {};
   for (const [key, value] of Object.entries(period.sessions)) {
-    if (!value || typeof value !== 'object') {
-      sessions[key] = value;
-      continue;
-    }
-    const session = { ...value };
-    for (const field of SESSION_TEXT_KEYS) delete session[field];
-    if (preserveSessionTitles && typeof value.title === 'string' && value.title) {
-      session.title = normalizeSessionTitle(value.title);
-    }
-    sessions[key] = session;
+    sessions[key] = stripSessionTextFromRow(value, { preserveSessionTitles });
   }
   return { ...period, sessions };
 }
@@ -525,6 +526,30 @@ function normalizeProjects(value) {
   if (!value || typeof value !== 'object') return projects;
   for (const [key, project] of Object.entries(value)) addProjectInto(projects, key, project);
   return projects;
+}
+
+function normalizeProjectEntry(key, value) {
+  const projects = Object.create(null);
+  addProjectInto(projects, key, value);
+  const entries = Object.entries(projects);
+  return entries.length === 1 ? entries[0] : null;
+}
+
+function normalizeFixedRangeSessionEntry(key, value, { preserveSessionTitles = false, projectsEnabled = true, nowMs } = {}) {
+  if (!value || typeof value !== 'object') return null;
+  const stripped = stripSessionTextFromRow(value, { preserveSessionTitles });
+  const session = normalizeSession(stripped, key);
+  if (!session) return null;
+  if (!projectsEnabled) {
+    session.projectId = '';
+    session.projectLabel = '';
+  }
+  if (!session.client || !session.sessionId || isReasonixSyntheticSession(session)) return null;
+  const canonicalKey = sessionKey(session.client, session.sessionId);
+  if (isReasonixSyntheticSession(session, canonicalKey)) return null;
+  const target = emptySession(session.client, session.sessionId);
+  mergeSession(target, session, nowMs);
+  return [canonicalKey, target];
 }
 
 function projectRollupFromSessions(sessions) {
@@ -2642,7 +2667,9 @@ module.exports = {
   normalizeModelNameForClient,
   normalizeLatestModel,
   normalizeDeviceRecord,
+  normalizeFixedRangeSessionEntry,
   normalizePeriod,
+  normalizeProjectEntry,
   normalizeSessionEntry,
   normalizeSessionId,
   projectRollupFromSessions,

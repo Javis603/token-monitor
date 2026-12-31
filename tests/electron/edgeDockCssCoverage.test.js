@@ -53,3 +53,12 @@ test('every class the dock stylesheet styles is still rendered somewhere', () =>
   const dead = [...declared].filter((name) => !emitted.has(name));
   assert.deepEqual(dead, [], `dock.css styles classes nothing renders: ${dead.join(', ')}`);
 });
+
+test('the docking preview draws in the default line colour without the app stylesheet', () => {
+  const read = (...file) => fs.readFileSync(path.join(rendererDir, ...file), 'utf8');
+  assert.deepEqual([...read('edgeDock', 'ghost.html').matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(([, href]) => href), ['ghost.css']);
+  const ghost = read('edgeDock', 'ghost.css');
+  const lineColour = (css) => css.match(/--line-rgb: ([^;]+);/)?.[1];
+  assert.equal(lineColour(ghost), lineColour(read('styles.css')));
+  assert.deepEqual([...new Set([...ghost.matchAll(/var\((--[\w-]+)/g)].map(([, name]) => name))], ['--line-rgb'], 'every variable it uses is its own');
+});

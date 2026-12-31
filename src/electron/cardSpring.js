@@ -2,6 +2,10 @@
 
 const CARD_MOVE_MS = 650;
 const CARD_SPRING = Object.freeze({ response: 0.5, damping: 0.86 });
+// Along a top or bottom rail the card crosses its own width from cell to cell, and the
+// side rails' spring trails behind the pointer there. This one arrives without a bounce.
+const CARD_GLIDE_MS = 240;
+const CARD_GLIDE_SPRING = Object.freeze({ response: 0.215, damping: 0.96 });
 
 function advanceCardFrame(motion, elapsed, cardSpring, done) {
   const seconds = elapsed / 1000, omega = 2 * Math.PI / cardSpring.response;
@@ -20,4 +24,4 @@ function advanceCardFrame(motion, elapsed, cardSpring, done) {
   return motion.frame;
 }
 
-module.exports = { CARD_MOVE_MS, CARD_SPRING, advanceCardFrame };
+module.exports = { CARD_GLIDE_MS, CARD_GLIDE_SPRING, CARD_MOVE_MS, CARD_SPRING, advanceCardFrame };

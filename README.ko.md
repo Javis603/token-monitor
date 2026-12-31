@@ -123,7 +123,7 @@ Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 60개 이상의 AI
 
 <table>
 <tr>
-<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="한도 및 한도 기록"><br><sub><b>한도 &amp; 한도 기록</b> — 여러 계정을 나란히 표시, 호버로 현재 주기 추세와 최근 14일 기록 확인, Codex 원클릭 전환</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="한도 및 한도 기록"><br><sub><b>한도 &amp; 한도 기록</b> — 여러 계정을 나란히 표시, 호버로 현재 주기 추세와 최근 14일 기록 확인, Codex 및 Antigravity CLI 원클릭 전환</sub></td>
 <td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="세션 보기"><br><sub><b>세션</b> — 검색, 토큰순 정렬, 도구 필터, 프롬프트별 토큰과 사용 도구 분해</sub></td>
 </tr>
 </table>
@@ -202,7 +202,7 @@ brew install --cask token-monitor
 ### 한도·추세·내보내기
 
 - **AI 도구 한도 감지** — Claude Code, Codex, Cursor, OpenRouter, 서드파티 API, GLM, Kimi 등 37개 이상 공급자의 session/daily/weekly/billing/credits, 여러 OpenRouter/서드파티 프로필, 잔액형 계정(Claude 크레딧, DeepSeek 선불 잔액과 사용 내역, 서드파티 잔액)
-- **여러 계정과 Codex 전환** — 한 공급자에서 여러 계정을 추적하고 각각의 한도를 표시. 추적 중인 Codex 계정은 재인증 없이 로컬 계정으로 한 번에 전환 가능
+- **여러 계정과 로컬 전환** — 한 공급자에서 여러 계정을 추적하고 각각의 한도를 표시. 추적 중인 Codex 또는 Antigravity CLI 계정은 재인증 없이 로컬 계정으로 한 번에 전환 가능
 - **한도 기록** — 한도 보기나 가장자리 도크에서 계정에 마우스를 올리거나 클릭하면 현재 주기의 추세와 최근 14일간 측정된 사용량을 표시. 기록은 로컬에만 저장되며 업로드하지 않음
 - **네트워크 프록시** — 설정 → 일반에서 지정한 프록시로 AI 도구 한도, 계정 요청, 데스크톱 Hub 동기화 요청을 보냄
 - **Codex 초기화 예측** — 선택적으로 켜는 서드파티 초기화 예측. 예상 초기화 시각, 초기화 유형(Regular 또는 Banked), 마지막 초기화 시각을 표시
@@ -355,7 +355,7 @@ Token Monitor는 **토큰 사용량**, **계정 한도**, **세션 상세**를 �
 | 네이티브 실행 중／입력 대기 상태 | Claude Code, Codex, Antigravity | T3 Code의 Antigravity ACP는 실행 중과 유휴 상태만 표시합니다. |
 | 부모 세션／하위 에이전트 그룹화 | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent; 부모 세션 연결을 검증할 수 있는 T3 Code 세션 | Claude Code의 그룹화는 T3 Code를 통해 제공합니다. |
 | 동일 대화의 이어진 기록 그룹화 | Codex; 검증된 스레드 연결이 있는 T3 Code 세션 | — |
-| 로컬 계정 전환 | Codex | Token Monitor에 추가한 계정으로 전환합니다. |
+| 로컬 계정 전환 | Codex, Antigravity CLI | Token Monitor에 추가한 계정으로 전환합니다. |
 | 한도 초기화 시간／카운트다운 | 초기화 시간을 제공하는 소스. 예: Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | 사용 가능한 한도 초기화권 | Claude Code, Codex | 남은 횟수와 만료 시간을 표시하며 조회 전용입니다. |
 | 한도 초기화 예측 | Codex | 선택 사항인 codex-resets.com의 서드파티 예측입니다. |

@@ -304,7 +304,7 @@ const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWit
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
 const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
-const { connectLeaderboard, leaderboardUrl } = require('./leaderboard/index.mts');
+const { connectLeaderboard, leaderboardSessionsEnabled, leaderboardUrl } = require('./leaderboard/index.mts');
 const {
   commitMacWidgetSnapshot,
   discardMacWidgetSnapshot,
@@ -432,6 +432,7 @@ const {
   applyWindowSizeLimits,
   applyFloatingBubbleBounds,
   floatingBubbleLayoutBounds,
+  floatingBubbleContentSize,
   restoreFloatingBubbleWindow
 } = require('./floatingBubble.mts');
 const { applyWindowsChrome } = require('./windowsChrome');
@@ -451,7 +452,7 @@ const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
 const {
   normalizeEdgeDockDisplayId,
   normalizeEdgeDockFloatingX,
-  normalizeEdgeDockOffset,
+  normalizeSavedEdgeDockOffset,
   normalizeEdgeDockSide,
   edgeDockSideForMode
 } = require('./edgeDock/geometry');
@@ -658,6 +659,7 @@ function defaultLimitProviders() {
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
 const { createAntigravityCliAccountService } = require('./providers/antigravity/cliAccountService');
+const { createCliAccounts } = require('./providers/antigravity/cliAccounts');
 const { createCliHomes } = require('./providers/antigravity/cliHomes');
 const { isAllowedAntigravityLoginUrl, loginWithAgy } = require('./providers/antigravity/cliLogin');
 const antigravityCliHomes = createCliHomes(path.join(app.getPath('userData'), 'managed-antigravity-homes'));
@@ -672,6 +674,20 @@ function antigravityCliAccountService() {
       env: await resolveLimitsCliEnv(process.env, signal)
     }),
     readEmail: signal => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv, signal })
+  });
+}
+let antigravityCliAccountsLane;
+function antigravityCliAccounts() {
+  return antigravityCliAccountsLane ||= createCliAccounts({
+    getService: antigravityCliAccountService,
+    getQuotaSource: () => settings?.antigravityQuotaSource,
+    getLinkedAccounts: antigravityAccountsForRenderer,
+    queueLimitInvalidation,
+    onChange: (state) => {
+      sendMainWindowEvent('antigravity:cliAccountsChanged', state, () => antigravityCliAccounts().current() === state);
+      refreshTrayContextMenu();
+      repaintDockSurfaces();
+    }
   });
 }
 function antigravityAccountService() {
@@ -891,7 +907,9 @@ function electronLimitsDeps() {
     fetch: electronLimitsFetch(),
     resolveLimitsCliEnv,
     antigravityCliBatchCount: () => antigravityCliAccountService().quotaBatchCount(),
-    antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved),
+    // `agy login` in a terminal is noticed here, for the tray, Edge Dock and Notch.
+    antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved)
+      .finally(() => { void antigravityCliAccounts().state(true); }),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
     museWebFetch: ensureMimoExchangeFetch(),
     claudeWebFetch: electronClaudeWebFetch,
@@ -1074,16 +1092,26 @@ async function switchCodexSystemAccount(id) {
   });
 }
 
-// The Edge Dock uses the same shared switch lane as the App and tray. That lane
-// broadcasts the optimistic account and refreshes its quota in the background;
-// this wrapper only keeps the dock-specific error log.
-async function switchCodexAccountFromEdgeDock(accountId) {
-  const result = await switchCodexSystemAccount(accountId);
+// Edge Dock and Notch use the same switch lanes as the App and tray. Those lanes
+// publish the new account and refresh its quota in the background;
+// this wrapper only picks the lane and keeps the dock-specific error log.
+async function switchAccountFromEdgeDock(provider, accountId) {
+  let result = { ok: false, error: 'Unknown provider' };
+  if (provider === 'codex') result = await switchCodexSystemAccount(accountId);
+  if (provider === 'antigravity') result = await antigravityCliAccounts().switchTo(accountId);
   if (!result?.ok) {
-    console.log(`[edge-dock] codex account switch failed: ${result?.error || 'unknown error'}`);
-    return result;
+    console.log(`[edge-dock] ${provider} account switch failed: ${result?.error || result?.errorCode || 'unknown error'}`);
   }
   return result;
+}
+
+// What a dock or Notch card needs to mark the account in use and offer the others.
+function accountSwitchCellOptions() {
+  return {
+    codexManagedAccounts: codexAccountsForRenderer(),
+    activeCodexAccountId: codexPresentationPendingAccountId || codexPresentationActiveAccountId,
+    antigravityCli: antigravityCliAccounts().current()
+  };
 }
 
 function refreshCodexManagedAccountLimits(...args) { return codexAccountService().refreshCodexManagedAccountLimits(...args); }
@@ -1641,6 +1669,14 @@ function collapseFloatingBubble(plan) {
   return true;
 }
 
+function bubbleSizeForDisplay(display, measured = floatingBubbleState.measuredSize) {
+  if (!measured) return floatingBubbleState.contentSize;
+  const area = display.workArea;
+  const size = floatingBubbleContentSize(measured, mainWindow.webContents.getZoomFactor(), area);
+  if (size) size.height = Math.min(size.height, area.height - collapsedMargin().y * 2);
+  return size;
+}
+
 function maybeCollapseFloatingBubble(bounds) {
   // The display comes from where the window actually sits, but the bounds the
   // plan remembers as "expanded" must be the normal ones: collapsing a
@@ -1648,17 +1684,19 @@ function maybeCollapseFloatingBubble(bounds) {
   const display = displayForBounds(bounds);
   if (!display) return false;
   const collapsedArea = collapsedAreaForDisplay(display);
+  const size = bubbleSizeForDisplay(display);
   const plan = floatingBubbleCollapsePlan(intendedWindowBounds(expandedBoundsForCollapse(mainWindow, bounds)), display.workArea, settings, {
     collapsed: floatingBubbleState.collapsed,
     suppressNextCollapse: floatingBubbleState.suppressNextCollapse,
     collapsedArea,
     collapsedMargin: collapsedMargin(),
     collapsedBounds: settings?.floatingBubbleBounds || floatingBubbleState.collapsedBounds,
-    handleWidth: floatingBubbleState.contentSize?.width,
-    handleHeight: floatingBubbleState.contentSize?.height
+    handleWidth: size?.width,
+    handleHeight: size?.height
   });
   floatingBubbleState.suppressNextCollapse = false;
   if (!plan) return false;
+  floatingBubbleState.contentSize = size;
   return collapseFloatingBubble(plan);
 }
 
@@ -1771,7 +1809,8 @@ function finishWindowsBubbleDrag(win, initialSize) {
   const display = displayForBounds(dropped);
   if (!display) return;
   const area = collapsedAreaForDisplay(display);
-  const size = floatingBubbleState.contentSize;
+  const size = bubbleSizeForDisplay(display);
+  floatingBubbleState.contentSize = size;
   const resized = size && (size.width !== initialSize?.width || size.height !== initialSize?.height);
   const target = moveFloatingBubbleBounds({ ...dropped, ...size }, area, {}, collapsedMargin());
   if (resized) applyCollapsedFloatingBubbleLimits(target);
@@ -2796,6 +2835,7 @@ function rendererAllTimeSessions(stats) {
 
 let codexPresentationPendingSince = 0;
 let trayCodexSwitchInFlight = false;
+let trayAntigravitySwitchInFlight = false;
 const DEFAULT_EXPORT_INTERVAL_MS = 60 * 1000;
 let lastExportAt = 0;
 let lastAutoExport = { dir: null, signature: null };
@@ -4927,12 +4967,12 @@ function notchDataFor(visibleStats, cells, buildCells) {
       repaintDockSurfaces();
     }, Math.max(1000, nextExpiry - Date.now() + 20));
   }
-  const codexManagedAccounts = codexAccountsForRenderer();
-  const activeCodexAccountId = codexPresentationPendingAccountId || codexPresentationActiveAccountId;
+  const accountSwitch = accountSwitchCellOptions();
   return buildNotchData(visibleStats, cells, settings, {
     ...compactTokenDisplayOptions(), currency: normalizeCurrency(settings.currency), liveTokenRates, buildCells,
-    activeAccountKeys: { codex: codexManagedAccounts.find((account) => account.id === activeCodexAccountId)?.accountKey },
-    cellOptions: { codexManagedAccounts, activeCodexAccountId, localDeviceId: settings.deviceId, syncActive: syncProvenanceActive() }
+    activeAccountKeys: { codex: accountSwitch.codexManagedAccounts.find((account) => account.id === accountSwitch.activeCodexAccountId)?.accountKey,
+      antigravity: trayLayoutApi.activeKeyWithQuota(visibleStats, 'antigravity', accountSwitch.antigravityCli?.activeAccountKey) },
+    cellOptions: { ...accountSwitch, localDeviceId: settings.deviceId, syncActive: syncProvenanceActive() }
   });
 }
 
@@ -4993,7 +5033,7 @@ function ensureNotchController() {
     naturalScrolling: () => systemPreferences.getUserDefault?.('com.apple.swipescrolldirection', 'string') !== '0',
     performHaptic: (pattern, performanceTime) => performMacHaptic({ pattern, performanceTime }),
     isFullScreen: createFullScreenProbe({ platform: process.platform, screen, logger: (message) => console.log(message) }),
-    onSwitchCodexAccount: (accountId) => switchCodexAccountFromEdgeDock(accountId),
+    onSwitchAccount: (provider, accountId) => switchAccountFromEdgeDock(provider, accountId),
     logger: (message) => console.log(message)
   });
   return notchController;
@@ -5400,8 +5440,7 @@ function createDockProjection(visibleStats) {
     systemMonitorEnabled: settings?.systemMonitorEnabled === true,
     showCodexAdditionalLimits: settings?.showCodexAdditionalLimits,
     limitProviderHiddenItems: settings?.limitProviderHiddenItems,
-    codexManagedAccounts: codexAccountsForRenderer(),
-    activeCodexAccountId: codexPresentationPendingAccountId || codexPresentationActiveAccountId,
+    ...accountSwitchCellOptions(),
     limitsEnabled: settings?.limitsEnabled !== false,
     limitProviders: settings?.limitProviders,
     limitProviderOrder: settings?.limitProviderOrder,
@@ -5503,7 +5542,7 @@ function ensureEdgeDockController() {
     isFullScreen: createFullScreenProbe({ platform: process.platform, screen, logger: (message) => console.log(message) }),
     // The dock card's Switch button runs the same swap the Limits view does,
     // then repaints from the refreshed records.
-    onSwitchCodexAccount: (accountId) => switchCodexAccountFromEdgeDock(accountId),
+    onSwitchAccount: (provider, accountId) => switchAccountFromEdgeDock(provider, accountId),
     canRefreshLimits: () => canRefreshEdgeDockStats(),
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
     onRefreshLimitAccount: (providerId, account) => refreshLimitProvider(providerId, account),
@@ -5524,7 +5563,7 @@ function ensureEdgeDockController() {
       }
       settings.edgeDockSide = normalizeEdgeDockSide(side);
       settings.edgeDockFloatingX = normalizeEdgeDockFloatingX(floatingX);
-      settings.edgeDockOffset = normalizeEdgeDockOffset(offset);
+      settings.edgeDockOffset = normalizeSavedEdgeDockOffset(offset);
       settings.edgeDockDisplayId = normalizeEdgeDockDisplayId(displayId);
       saveSettings();
       pushSettingsToRenderer();
@@ -5875,10 +5914,19 @@ function trayCodexMenuState() {
   };
 }
 
-function showTrayCodexSwitchError(error) {
+function trayAntigravityMenuState() {
+  const cli = antigravityCliAccounts();
+  return {
+    accounts: sortCodexAccountsForDisplay(cli.choices()),
+    activeAccountId: cli.current().activeId || '',
+    switching: trayAntigravitySwitchInFlight
+  };
+}
+
+function showTraySwitchError(provider, error) {
   const locale = trayMenuLocale();
-  const title = translate(locale, 'trayMenu.codexSwitchFailedTitle');
-  const body = translate(locale, 'trayMenu.codexSwitchFailedBody', { error: String(error || '') });
+  const title = translate(locale, 'trayMenu.switchFailedTitle', { provider });
+  const body = String(error || '');
   if (Notification.isSupported()) {
     new Notification({ title, body }).show();
   } else {
@@ -5908,12 +5956,28 @@ async function switchCodexAccountFromTray(accountId) {
       try {
         const result = await switchCodexSystemAccount(accountId);
         if (!result?.ok) {
-          showTrayCodexSwitchError(result?.error);
+          showTraySwitchError('Codex', result?.error);
           return;
         }
       } catch (error) {
-        showTrayCodexSwitchError(error?.message || error);
+        showTraySwitchError('Codex', error?.message || error);
       }
+    }
+  });
+}
+
+async function switchAntigravityAccountFromTray(accountId) {
+  if (trayAntigravitySwitchInFlight || !accountId) return;
+  return runTrayMenuAction({
+    setInFlight: (value) => { trayAntigravitySwitchInFlight = value; },
+    refreshContextMenu: refreshTrayContextMenu,
+    action: async () => {
+      const result = await antigravityCliAccounts().switchTo(accountId);
+      if (result.ok) return;
+      const key = result.errorCode === 'cliSignedOut' ? 'settings.limits.status.signInAgain' : `settings.antigravity.${result.errorCode}`;
+      const text = translate(trayMenuLocale(), key);
+      showTraySwitchError('Antigravity CLI', text === key
+        ? translate(trayMenuLocale(), 'limits.account.switchFailed', { provider: 'Antigravity CLI' }) : text);
     }
   });
 }
@@ -5934,6 +5998,7 @@ function ensureTray() {
     },
     getMenuState: () => {
       const codex = trayCodexMenuState();
+      const antigravity = trayAntigravityMenuState();
       return {
         appVersion: appVersion(),
         pluginMenu: pluginRuntime?.trayMenu() || [],
@@ -5946,6 +6011,9 @@ function ensureTray() {
         codexAccounts: codex.accounts,
         activeCodexAccountId: codex.activeAccountId,
         codexSwitching: codex.switching,
+        antigravityAccounts: antigravity.accounts,
+        activeAntigravityAccountId: antigravity.activeAccountId,
+        antigravitySwitching: antigravity.switching,
         maskAccountEmails: Boolean(settings?.maskLimitAccountEmails),
         edgeDockSupported: edgeDockSupported(process.platform),
         notchSupported: process.platform === 'darwin',
@@ -5983,6 +6051,7 @@ function ensureTray() {
     onSetEdgeDock: setEdgeDockFromMenu,
     onSetNotch: setNotchFromMenu,
     onSwitchCodexAccount: (accountId) => { void switchCodexAccountFromTray(accountId); },
+    onSwitchAntigravityAccount: (accountId) => { void switchAntigravityAccountFromTray(accountId); },
     onOpenSettings: openSettingsFromTray,
     onQuit: requestAppQuit,
     translateMenu: (key, params) => translate(trayMenuLocale(), key, params)
@@ -7868,7 +7937,7 @@ app.whenReady().then(() => {
   leaderboard = connectLeaderboard({
     url: rankingUrl,
     // Undici cannot inherit Chromium's proxy or PAC routing.
-    socketDirect: process.env.TOKEN_MONITOR_LEADERBOARD_SESSIONS === '1' ? async () => {
+    socketDirect: leaderboardSessionsEnabled(rankingUrl, process.env.TOKEN_MONITOR_LEADERBOARD_SESSIONS) ? async () => {
       if (networkProxySource(settings || {}, process.env) !== 'system') return false;
       await sessionProxy.ensureReady();
       const route = await session.defaultSession.resolveProxy(rankingUrl.replace(/^http/, 'ws') + '/v1/session');
@@ -8381,33 +8450,30 @@ app.whenReady().then(() => {
     floatingBubbleState.suppressNextCollapse = false;
     return maybeCollapseFloatingBubble(bounds);
   });
-  ipcMain.handle('floatingBubble:setCollapsedSize', (_event, size) => {
-    if (!size || !canUseFloatingBubble(settings)) return false;
-    const width = Math.round(Number(size.width));
-    const height = Math.round(Number(size.height));
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
-    floatingBubbleState.contentSize = { width, height }; // used by the next collapse
-    if (draggingBubbleWindow) return true;
-    if (!floatingBubbleState.collapsed || !mainWindow || mainWindow.isDestroyed()) return true;
+  ipcMain.handle('floatingBubble:setCollapsedSize', (event, size) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        !floatingBubbleState.collapsed || !canUseFloatingBubble(settings)) return false;
     const current = mainWindow.getBounds();
-    if (current.width === width && current.height === height) return true;
     const display = displayForBounds(current);
-    if (!display) return true;
-    const collapsedArea = collapsedAreaForDisplay(display);
-    // Keep the docked edge fixed while resizing: collapsedFloatingBubbleBounds re-clamps the
-    // current x/y against the new size (right-docked snaps flush to the edge).
-    const target = collapsedFloatingBubbleBounds(current, collapsedArea, {
-      margin: collapsedMargin(),
-      collapsedBounds: current,
-      handleWidth: width,
-      handleHeight: height
+    if (!display) return false;
+    const measured = size && bubbleSizeForDisplay(display, size);
+    if (!measured) return false;
+    floatingBubbleState.measuredSize = size;
+    floatingBubbleState.contentSize = measured;
+    const { width, height } = measured;
+    if (draggingBubbleWindow) return true;
+    // Compare intended dimensions, not enclosing DIP bounds on fractional displays.
+    const previous = floatingBubbleState.collapsedBounds;
+    if (previous?.width === width && previous.height === height) return true;
+    const area = collapsedAreaForDisplay(display);
+    const target = collapsedFloatingBubbleBounds(current, area, {
+      margin: collapsedMargin(), collapsedBounds: current, handleWidth: width, handleHeight: height
     });
-    if (!target) return true;
+    if (!target) return false;
     applyCollapsedFloatingBubbleLimits(target);
-    mainWindow.setBounds(target);
-    floatingBubbleState.collapsedBounds = target;
-    settings.floatingBubbleBounds = target;
-    saveSettings();
+    applyFloatingBubbleBounds(mainWindow, target);
+    updateBubblePosition(target, area);
+    persistWindowBounds(target, 'floatingBubbleBounds');
     return true;
   });
   ipcMain.handle('floatingBubble:dragWindows', async (event, offset) => {
@@ -8441,7 +8507,6 @@ app.whenReady().then(() => {
   ipcMain.handle('floatingBubble:move', (_event, delta) => {
     if (!mainWindow || mainWindow.isDestroyed() || !floatingBubbleState.collapsed) return false;
     const current = mainWindow.getBounds();
-    const layoutBounds = floatingBubbleLayoutBounds(current, floatingBubbleState.contentSize, floatingBubbleState.collapsedBounds);
     const hasDragOffset = delta && (
       Object.hasOwn(delta, 'offsetX') ||
       Object.hasOwn(delta, 'offsetY') ||
@@ -8456,10 +8521,16 @@ app.whenReady().then(() => {
     if (!display) return false;
     const collapsedArea = collapsedAreaForDisplay(display);
     const margin = collapsedMargin();
+    const size = bubbleSizeForDisplay(display);
+    const layoutBounds = floatingBubbleLayoutBounds(current, size, floatingBubbleState.collapsedBounds);
     const target = cursor
       ? dragFloatingBubbleBounds(layoutBounds, collapsedArea, cursor, delta, margin)
       : moveFloatingBubbleBounds(layoutBounds, collapsedArea, delta, margin);
     if (!target) return false;
+    if (size && (size.width !== floatingBubbleState.contentSize?.width || size.height !== floatingBubbleState.contentSize?.height)) {
+      floatingBubbleState.contentSize = size;
+      applyCollapsedFloatingBubbleLimits(target);
+    }
     updateBubblePosition(target, collapsedArea);
     applyFloatingBubbleBounds(mainWindow, target);
     persistBoundsSoon();
@@ -8746,12 +8817,9 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
-  require('./providers/antigravity/cliIpc').registerCliAccounts({
-    ipcMain, getWindow: () => mainWindow, getService: antigravityCliAccountService,
-    getQuotaSource: () => settings?.antigravityQuotaSource,
-    getLinkedAccounts: antigravityAccountsForRenderer,
-    queueLimitInvalidation
-  });
+  require('./providers/antigravity/cliIpc').registerCliAccounts({ ipcMain, getWindow: () => mainWindow, accounts: antigravityCliAccounts() });
+  // Linked-account modes never read the CLI, so the other surfaces need a first state.
+  void antigravityCliAccounts().state(true);
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
   ipcMain.handle('workbuddy:cancelLogin', () => workbuddyManagedAccountService?.cancelLogin() || false);

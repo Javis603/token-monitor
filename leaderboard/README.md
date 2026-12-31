@@ -42,7 +42,7 @@ After that, the **Deploy leaderboard** workflow runs on every merge to `main` th
 
 The pre-launch migration `0005_full_history.sql` drops `accounts.starts`, discards unused upload keys and signs out every device on accounts with a saved or pending history limit. Uploaded usage stays. Deploy the full-history Worker immediately after migration. Until it is live, account reads and uploads that require the removed column can fail. Do not roll back to a Worker that reads that column.
 
-The first deployment with `SESSIONS` applies the `desktop-v1` SQLite Durable Object migration. Test an authenticated upload, account read and ranking read before enabling desktop sessions. For an App rollback, unset `TOKEN_MONITOR_LEADERBOARD_SESSIONS` and restart. To disable upgrades service-wide, remove the binding and redeploy while retaining the class export and migration history. Existing clients fall back to HTTP on the next failed handshake. D1 remains authoritative.
+The first deployment with `SESSIONS` applies the `desktop-v1` SQLite Durable Object migration. Test an authenticated upload, account read and ranking read before enabling desktop sessions. For an App rollback, set `TOKEN_MONITOR_LEADERBOARD_SESSIONS=0` and restart. To disable upgrades service-wide, remove the binding and redeploy while retaining the class export and migration history. Existing clients fall back to HTTP on the next failed handshake. D1 remains authoritative.
 
 ### Ranking format changes and rollback
 
@@ -115,7 +115,7 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 
 ## App side
 
-Set `TOKEN_MONITOR_LEADERBOARD_SESSIONS=1` to try one desktop WebSocket shared by the widget and Dashboard. Only a pending upload of at most 192 KiB can open it, while signed in with sharing active on a direct route. Account checks, automatic ranking refreshes and a separate personal rank lookup after the list appears can reuse an idle connection. Clicks, scrolling, manual refreshes, profiles, overlapping operations, proxy routes, larger uploads and all website reads use HTTP.
+The widget and Dashboard share one desktop WebSocket by default on the official service. Custom servers stay on HTTP unless you set `TOKEN_MONITOR_LEADERBOARD_SESSIONS=1` and restart the App. Only a pending upload of at most 192 KiB can open it, while signed in with sharing active on a direct route. Account checks, automatic ranking refreshes and a separate personal rank lookup after the list appears can reuse an idle connection. Clicks, scrolling, manual refreshes, profiles, overlapping operations, proxy routes, larger uploads and all website reads use HTTP.
 
 The ordinary first page uses a shared HTTP URL without the reader’s account number. If the list cannot supply the personal rank, the App displays the list first and fetches the rank separately. Selecting Nearby directly still uses HTTP on a cache miss. With sessions enabled, if the edge returns a publication older than one the App has seen, it retries once over HTTP with `refresh=1` within the same deadline.
 
