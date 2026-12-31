@@ -212,17 +212,24 @@ async fn mcode_follows_only_reachable_snapshots_and_rechecks_warm_revisions() {
         &dir.join("snapshots/g000000000000--orphan.jsonl"),
         &[call("msg-orphan", "t0", "bad", 8000)],
     );
-    for _ in 0..2 {
-        let local = parse_local_clients(opts.clone()).unwrap();
-        assert_eq!(local.counts.get(ClientId::Mcode), 3);
-        let all = parse_local_unified_messages_with_pricing(opts.clone(), None)
-            .await
-            .unwrap();
-        assert_eq!(all.len(), 3);
-        assert_eq!(all.iter().map(|m| m.tokens.input).sum::<i64>(), 500);
+    let auto = options(home.path());
+    for settings in [&auto, &opts] {
+        for _ in 0..2 {
+            let local = parse_local_clients(settings.clone()).unwrap();
+            assert_eq!(local.counts.get(ClientId::Mcode), 3);
+            let all = parse_local_unified_messages_with_pricing(settings.clone(), None)
+                .await
+                .unwrap();
+            assert_eq!(all.len(), 3);
+            assert_eq!(all.iter().map(|m| m.tokens.input).sum::<i64>(), 500);
+        }
     }
     // Only the oldest parent changes. A cached active file cannot hide that.
     write_rows(&first, &[call("msg-old", "t0", "MiniMax-M3", 9999)]);
+    assert!(parse_local_clients(auto.clone())
+        .unwrap()
+        .messages
+        .is_empty());
     assert!(
         parse_local_unified_messages_with_pricing(opts.clone(), None)
             .await
@@ -243,6 +250,7 @@ async fn mcode_follows_only_reachable_snapshots_and_rechecks_warm_revisions() {
     );
     // Rewind replaces active history. The old snapshots must become unreachable.
     write_rows(&active, &[kept]);
+    assert_eq!(parse_local_clients(auto).unwrap().messages.len(), 1);
     assert_eq!(
         parse_local_unified_messages_with_pricing(opts.clone(), None)
             .await
@@ -393,15 +401,6 @@ async fn mcode_single_owner_for_flat_envelope_and_runtime_copies_of_one_turn() {
     let cache = tempfile::tempdir().unwrap();
     let _env = EnvGuard::set(&[("TOKSCALE_CONFIG_DIR", cache.path().as_os_str())]);
     let home = tempfile::tempdir().unwrap();
-    let (dir, opts) = runtime(home.path(), "session");
-    let (fork, _) = runtime(home.path(), "earlier-fork");
-    let calls = [
-        call("msg-a", "turn", "m1", 400),
-        call("msg-b", "turn", "m2", 600),
-    ];
-    for root in [dir, fork] {
-        write_rows(&root.join("messages.jsonl"), &calls);
-    }
     let captures = home.path().join(".config/tokscale/headless/mcode");
     fs::create_dir_all(&captures).unwrap();
     let mut flat = [400, 600]
@@ -420,6 +419,25 @@ async fn mcode_single_owner_for_flat_envelope_and_runtime_copies_of_one_turn() {
     );
     fs::write(captures.join("flat.jsonl"), flat).unwrap();
     fs::write(captures.join("envelope.jsonl"), capture(true, "turn")).unwrap();
+    // Without any runtime store, the envelope still describes both flat calls.
+    let headless = options(home.path());
+    for _ in 0..2 {
+        let all = parse_local_unified_messages_with_pricing(headless.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all.iter().map(|m| m.tokens.total()).sum::<i64>(), 1700);
+    }
+    assert_eq!(parse_local_clients(headless).unwrap().messages.len(), 2);
+    let (dir, opts) = runtime(home.path(), "session");
+    let (fork, _) = runtime(home.path(), "earlier-fork");
+    let calls = [
+        call("msg-a", "turn", "m1", 400),
+        call("msg-b", "turn", "m2", 600),
+    ];
+    for root in [dir, fork] {
+        write_rows(&root.join("messages.jsonl"), &calls);
+    }
     assert_eq!(parse_local_clients(opts.clone()).unwrap().messages.len(), 2);
     for _ in 0..2 {
         let all = parse_local_unified_messages_with_pricing(opts.clone(), None)

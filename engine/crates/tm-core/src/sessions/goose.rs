@@ -195,18 +195,9 @@ pub fn parse_goose_sqlite(db_path: &Path) -> Vec<UnifiedMessage> {
                 ledger_all.get(&session_id).copied().unwrap_or((0, 0, 0));
             let (dated_input, dated_output, dated_total) =
                 ledger_dated.get(&session_id).copied().unwrap_or((0, 0, 0));
-            input = accumulated_input_tokens
-                .unwrap_or(0)
-                .max(all_input)
-                .saturating_sub(dated_input);
-            output = accumulated_output_tokens
-                .unwrap_or(0)
-                .max(all_output)
-                .saturating_sub(dated_output);
-            total = accumulated_total_tokens
-                .unwrap_or(0)
-                .max(all_total)
-                .saturating_sub(dated_total);
+            input = input.max(all_input).saturating_sub(dated_input);
+            output = output.max(all_output).saturating_sub(dated_output);
+            total = total.max(all_total).saturating_sub(dated_total);
         }
 
         if input == 0 && output == 0 && total == 0 {
@@ -451,6 +442,27 @@ mod tests {
         assert_eq!(rows[0].tokens.total(), 150);
         assert_eq!(rows[0].model_id.as_ref(), "claude-sonnet-4-20250514");
         assert_eq!(rows[0].timestamp, LEDGER_TS * 1000);
+    }
+
+    #[test]
+    fn partial_ledger_keeps_uncovered_legacy_counters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let conn = create_goose_db(&path);
+        insert_session(&conn, "old", 200, 100, 310);
+        conn.execute_batch(
+            "UPDATE sessions SET accumulated_input_tokens=NULL,
+            accumulated_output_tokens=NULL, accumulated_total_tokens=NULL",
+        )
+        .unwrap();
+        insert_ledger(&conn, "old", 100, 50, 150, None);
+        let messages = parse_goose_sqlite(&path);
+        assert_eq!(messages.len(), 2);
+        let residual = &by_key(&messages, "old").tokens;
+        assert_eq!(
+            (residual.input, residual.output, residual.reasoning),
+            (100, 50, 10)
+        );
     }
 
     #[test]

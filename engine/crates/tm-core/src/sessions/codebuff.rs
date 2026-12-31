@@ -48,7 +48,8 @@ const DEFAULT_MODEL: &str = "codebuff-unknown";
 /// alone. Without this bump the TUI keeps painting the pre-fix totals
 /// (zero Freebuff rows) even after the source scan would have corrected
 /// them, so the bump is what makes the fix visible.
-pub(crate) const CODEBUFF_CHAT_PARSER_BASE_VERSION: u32 = 2;
+/// v2->v3: stop borrowing zero buckets from older assistant calls.
+pub(crate) const CODEBUFF_CHAT_PARSER_BASE_VERSION: u32 = 3;
 
 /// Parse a single `chat-messages.json` file into UnifiedMessages.
 pub fn parse_codebuff_file(path: &Path) -> Vec<UnifiedMessage> {
@@ -233,6 +234,7 @@ pub(crate) fn message_timestamp(msg: &Value) -> Option<i64> {
 #[derive(Default, Debug, Clone)]
 pub(crate) struct AssistantUsage {
     model: Option<String>,
+    has_counters: bool,
     credits: f64,
     input_tokens: i64,
     output_tokens: i64,
@@ -250,6 +252,7 @@ impl AssistantUsage {
     }
 
     fn merge_fallback(&mut self, other: AssistantUsage) {
+        self.has_counters |= other.has_counters;
         if self.input_tokens <= 0 {
             self.input_tokens = other.input_tokens;
         }
@@ -315,7 +318,6 @@ fn extract_usage_from_run_state(metadata: &Value) -> Option<AssistantUsage> {
         .and_then(|v| v.as_array())?;
 
     let mut accumulator = AssistantUsage::default();
-    let mut found_any = false;
     for entry in history.iter().rev() {
         let role = entry.get("role").and_then(|v| v.as_str()).unwrap_or("");
         if role != "assistant" {
@@ -341,16 +343,14 @@ fn extract_usage_from_run_state(metadata: &Value) -> Option<AssistantUsage> {
         {
             entry_usage.model = Some(model.to_string());
         }
-        if entry_usage.has_signal() || entry_usage.model.is_some() {
-            found_any = true;
-        }
+        // A model-only entry may decorate the preceding usage. Once we
+        // reach a call with counters, even zero buckets belong to that call.
         accumulator.merge_fallback(entry_usage);
+        if accumulator.has_counters {
+            return Some(accumulator);
+        }
     }
-    if found_any {
-        Some(accumulator)
-    } else {
-        None
-    }
+    accumulator.model.is_some().then_some(accumulator)
 }
 
 /// Accept both camelCase and snake_case shapes, matching the @ccusage/codebuff
@@ -405,6 +405,11 @@ fn parse_usage_object(value: &Value) -> AssistantUsage {
         ],
     );
 
+    usage.has_counters = input.is_some()
+        || output.is_some()
+        || cache_read.is_some()
+        || cache_write.is_some()
+        || value.get("credits").is_some_and(Value::is_number);
     usage.input_tokens = input.unwrap_or(0);
     usage.output_tokens = output.unwrap_or(0);
     usage.cache_read_input_tokens = cache_read.unwrap_or(0);
@@ -421,6 +426,7 @@ fn parse_usage_object(value: &Value) -> AssistantUsage {
 }
 
 fn pick_number(value: &Value, keys: &[&str]) -> Option<i64> {
+    let mut zero = None;
     for key in keys {
         if let Some(v) = value.get(*key) {
             if let Some(n) = v
@@ -431,10 +437,13 @@ fn pick_number(value: &Value, keys: &[&str]) -> Option<i64> {
                 if n > 0 {
                     return Some(n);
                 }
+                if n == 0 {
+                    zero = Some(0);
+                }
             }
         }
     }
-    None
+    zero
 }
 
 #[cfg(test)]
@@ -503,6 +512,24 @@ mod tests {
         assert_eq!(usage.input_tokens, 750);
         assert_eq!(usage.output_tokens, 120);
         assert_eq!(usage.cache_read_input_tokens, 100);
+    }
+
+    #[test]
+    fn latest_assistant_does_not_inherit_older_usage() {
+        let mut msg = serde_json::json!({"metadata":{"runState":{"sessionState":{"mainAgentState":{
+            "messageHistory":[
+                {"role":"assistant","providerOptions":{"usage":{"inputTokens":80,"outputTokens":10,"cacheReadInputTokens":50,"credits":2}}},
+                {"role":"assistant","providerOptions":{"usage":{"inputTokens":12,"outputTokens":0,"cacheReadInputTokens":0}}}
+            ]
+        }}}}});
+        let usage = extract_assistant_usage(&msg);
+        assert_eq!(usage.input_tokens, 12);
+        assert_eq!(usage.output_tokens, 0);
+        assert_eq!(usage.cache_read_input_tokens, 0);
+        assert_eq!(usage.credits, 0.0);
+        msg["metadata"]["runState"]["sessionState"]["mainAgentState"]["messageHistory"][1]
+            ["providerOptions"]["usage"]["inputTokens"] = serde_json::json!(0);
+        assert!(!extract_assistant_usage(&msg).has_signal());
     }
 
     #[test]

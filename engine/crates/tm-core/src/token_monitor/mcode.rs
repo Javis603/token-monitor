@@ -10,7 +10,9 @@
 //!   assistant messages carry Pi `usage` and the model that answered.
 //! - `snapshots/g<generation>--<id>.jsonl` is the whole active history as it
 //!   was before each compaction. Compaction keeps the identity of every message
-//!   it retains, so a message id is counted once across the chain.
+//!   it retains, so a message id is counted once across the chain. Modern
+//!   manifests use the runtime reader's validated parent links. Only older
+//!   manifests without this layout use the directory listing.
 //!
 //! The runtime also projects usage into SQLite `local_runtime_token_usage`
 //! with split cache buckets and `"<provider>/<model>"` for main turns and
@@ -31,9 +33,11 @@
 //! Monitor scans several times a minute, so the usage rows of each file are
 //! cached by length and mtime, per scanned home, and a file is reparsed only
 //! when it changes. A read that fails or
-//! races a write is never cached; the last complete read is served instead.
+//! races a write is never cached. Legacy files can serve a previous read.
+//! A failed modern chain is discarded as a unit.
 
 use super::{js, Scope};
+use crate::sessions::mcode::runtime;
 use crate::sessions::utils::{open_readonly_sqlite_snapshot, sqlite_for_each_row_on, SqliteScan};
 use crate::sessions::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
 use crate::TokenBreakdown;
@@ -44,7 +48,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const CLIENT_ID: &str = "mcode";
-const CACHE_VERSION: u32 = 4;
+const CACHE_VERSION: u32 = 5;
 const SESSIONS_PATH: &str = "v2/sessions";
 const SESSION_DEPTH: usize = 4;
 const ACTIVE_HISTORY: &str = "messages.jsonl";
@@ -443,14 +447,33 @@ fn parse_with(scope: &Scope, cache_path: &Path) -> Vec<UnifiedMessage> {
         }
         let (metadata, mut usage) = runtime_db(&data_dir);
         for session_dir in session_dirs(&sessions_root) {
-            let Some(session_id) = manifest_session_id(&session_dir) else {
+            let manifest_path = session_dir.join("manifest.json");
+            let Some(manifest) = read_manifest(&manifest_path) else {
                 continue;
             };
+            let session_id = manifest.session_id;
             let session = metadata.get(&session_id).cloned().unwrap_or_default();
-            let rows = history_files(&session_dir)
-                .into_iter()
-                .flat_map(|path| cached_rows(&path, &loaded, &mut next));
-            append_history(&session_id, &session, rows, &captured, &mut messages);
+            if manifest.layout.as_deref() == Some("v2-final-dated-session") {
+                let mut history = LinkedHistory {
+                    loaded: &loaded,
+                    files: Vec::new(),
+                };
+                // Publish neither rows nor cache entries from a broken chain.
+                if runtime::history(&manifest_path, Some(&mut history)).is_none() {
+                    continue;
+                }
+                let rows = history.files.into_iter().rev().flat_map(|(key, file)| {
+                    let rows = file.rows.clone();
+                    next.files.insert(key, file);
+                    rows
+                });
+                append_history(&session_id, &session, rows, &captured, &mut messages);
+            } else {
+                let rows = history_files(&session_dir)
+                    .into_iter()
+                    .flat_map(|path| cached_rows(&path, &loaded, &mut next));
+                append_history(&session_id, &session, rows, &captured, &mut messages);
+            }
             if let Some(mut db_rows) = usage.remove(&session_id) {
                 db_rows.retain(|row| {
                     // Copies of a projection contribute only one set of tokens.
@@ -647,6 +670,7 @@ fn runtime_db(data_dir: &Path) -> (HashMap<String, SessionMetadata>, HashMap<Str
 struct Manifest {
     #[serde(rename = "sessionId")]
     session_id: String,
+    layout: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -672,12 +696,54 @@ struct HistoryMessage {
     timestamp: Option<serde_json::Value>,
 }
 
-fn manifest_session_id(session_dir: &Path) -> Option<String> {
-    std::fs::read(session_dir.join("manifest.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
-        .map(|manifest| manifest.session_id.trim().to_string())
-        .filter(|id| !id.is_empty())
+fn read_manifest(path: &Path) -> Option<Manifest> {
+    let mut manifest: Manifest = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    manifest.session_id = non_empty(Some(manifest.session_id))?;
+    Some(manifest)
+}
+
+// Files arrive active-first. Stage them until validation succeeds, then
+// consume oldest-first, preserving the original placement of retained calls.
+struct LinkedHistory<'a> {
+    loaded: &'a Cache,
+    files: Vec<(String, CachedFile)>,
+}
+
+impl runtime::HistorySink for LinkedHistory<'_> {
+    fn needs_rows(&mut self, path: &Path, revision: Option<&str>) -> Option<bool> {
+        let key = format!("linked:{}:{}", revision.unwrap_or_default(), path.display());
+        let fingerprint = fingerprint(path)?;
+        if let Some(file) = self
+            .loaded
+            .files
+            .get(&key)
+            .filter(|file| file.fingerprint == fingerprint)
+        {
+            self.files.push((key, file.clone()));
+            return Some(false);
+        }
+        self.files.push((
+            key,
+            CachedFile {
+                fingerprint,
+                rows: Vec::new(),
+            },
+        ));
+        Some(true)
+    }
+
+    fn message(&mut self, _session: &str, turn: &str, id: &str, message: &serde_json::Value) {
+        let Ok(message) = HistoryMessage::deserialize(message) else {
+            return;
+        };
+        if let Some(row) = history_row(Envelope {
+            message_id: id.into(),
+            turn_id: turn.into(),
+            message,
+        }) {
+            self.files.last_mut().unwrap().1.rows.push(row);
+        }
+    }
 }
 
 /// Snapshots oldest generation first, then the active history, so a message
@@ -755,72 +821,73 @@ fn read_rows(path: &Path) -> std::io::Result<Vec<Row>> {
         let Ok(envelope) = serde_json::from_str::<Envelope>(line) else {
             continue;
         };
-        let message = envelope.message;
-        let advisor_result =
-            message.role == "toolResult" && message.tool_name.as_deref() == Some("advisor");
-        let (provider, model, tokens) = if advisor_result {
-            let Some(details) = message.details.as_ref() else {
-                continue;
-            };
-            let identity = |key| {
-                details
-                    .get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-            };
-            let (Some(provider), Some(model)) = (identity("providerId"), identity("modelId"))
-            else {
-                continue;
-            };
-            let tokens = |key| details.get(key).and_then(number).map_or(0, count);
-            (
-                provider.to_string(),
-                model.to_string(),
-                TokenBreakdown {
-                    input: tokens("inputTokens"),
-                    output: tokens("outputTokens"),
-                    ..TokenBreakdown::default()
-                },
-            )
-        } else if message.role == "assistant" {
-            let Some(tokens) = message.usage.as_ref().map(tokens_from_usage) else {
-                continue;
-            };
-            (
-                non_empty(message.provider).unwrap_or_default(),
-                non_empty(message.model).unwrap_or_else(|| "unknown".into()),
-                tokens,
-            )
-        } else {
-            continue;
-        };
-        let timestamp = normalize_timestamp(
-            message
-                .timestamp
-                .as_ref()
-                .and_then(number)
-                .map(|value| value as i64)
-                .unwrap_or(0),
-        );
-        if tokens.total() == 0 || timestamp <= 0 {
-            continue;
+        if let Some(row) = history_row(envelope) {
+            rows.push(row);
         }
-        rows.push(Row {
-            message_id: envelope.message_id,
-            turn_id: envelope.turn_id,
-            advisor_result,
-            provider,
-            model,
-            timestamp,
-            input: tokens.input,
-            output: tokens.output,
-            cache_read: tokens.cache_read,
-            cache_write: tokens.cache_write,
-            reasoning: tokens.reasoning,
-        });
     }
     Ok(rows)
+}
+
+fn history_row(envelope: Envelope) -> Option<Row> {
+    let message = envelope.message;
+    let advisor_result =
+        message.role == "toolResult" && message.tool_name.as_deref() == Some("advisor");
+    let (provider, model, tokens) = if advisor_result {
+        let details = message.details.as_ref()?;
+        let identity = |key| {
+            details
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        let (Some(provider), Some(model)) = (identity("providerId"), identity("modelId")) else {
+            return None;
+        };
+        let tokens = |key| details.get(key).and_then(number).map_or(0, count);
+        (
+            provider.to_string(),
+            model.to_string(),
+            TokenBreakdown {
+                input: tokens("inputTokens"),
+                output: tokens("outputTokens"),
+                ..TokenBreakdown::default()
+            },
+        )
+    } else if message.role == "assistant" {
+        let tokens = tokens_from_usage(message.usage.as_ref()?);
+        (
+            non_empty(message.provider).unwrap_or_default(),
+            non_empty(message.model).unwrap_or_else(|| "unknown".into()),
+            tokens,
+        )
+    } else {
+        return None;
+    };
+    let timestamp = normalize_timestamp(
+        message
+            .timestamp
+            .as_ref()
+            .and_then(number)
+            .map(|value| value as i64)
+            .unwrap_or(0),
+    );
+    if tokens.total() == 0 || timestamp <= 0 {
+        return None;
+    }
+    Some(Row {
+        message_id: envelope.message_id,
+        turn_id: envelope.turn_id,
+        advisor_result,
+        provider,
+        model,
+        timestamp,
+        input: tokens.input,
+        output: tokens.output,
+        cache_read: tokens.cache_read,
+        cache_write: tokens.cache_write,
+        reasoning: tokens.reasoning,
+    })
 }
 
 fn split_model_key(raw: &str) -> Option<(String, String)> {

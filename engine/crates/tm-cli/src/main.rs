@@ -389,7 +389,10 @@ fn scan(args: Models, home: Option<String>, zone: Option<String>, output: Output
                 .block_on(report.graph())
                 .map_err(anyhow::Error::msg)?;
             preflight.emit_warnings(true);
-            let json = serde_json::to_string_pretty(&graph::format(&result))?;
+            let json = serde_json::to_string_pretty(&graph::format(
+                &result,
+                home.as_deref().map(std::path::Path::new),
+            ))?;
             if let Some(path) = output {
                 std::fs::write(path, json)?;
             } else {

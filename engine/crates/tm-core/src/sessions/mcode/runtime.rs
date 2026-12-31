@@ -168,12 +168,29 @@ fn row(reader: &mut impl BufRead, bytes: &mut Vec<u8>, limit: u64) -> Option<His
     }
 }
 
+pub(crate) trait HistorySink {
+    // A cached file is reusable only for the revision requested by its child.
+    fn needs_rows(&mut self, _path: &Path, _revision: Option<&str>) -> Option<bool> {
+        Some(true)
+    }
+
+    fn message(&mut self, session: &str, turn: &str, id: &str, message: &Value);
+}
+
+impl HistorySink for Vec<UnifiedMessage> {
+    fn message(&mut self, session: &str, turn: &str, id: &str, message: &Value) {
+        if let Some(call) = usage(session, turn, id, message) {
+            self.push(call);
+        }
+    }
+}
+
 // The same chain traversal feeds the cache and the parser. Warm lookups read
 // only the first row of each artifact. On a full read, validate parent revisions
 // over the canonical record array, independent of JSONL spacing and key order.
-fn history(
+pub(crate) fn history(
     manifest: &Path,
-    mut output: Option<&mut Vec<UnifiedMessage>>,
+    mut output: Option<&mut dyn HistorySink>,
 ) -> Option<Vec<(String, PathBuf)>> {
     let root = manifest.parent()?;
     let initial = stamp(manifest)?;
@@ -193,7 +210,9 @@ fn history(
         let legacy = root.join("snapshot.json");
         let before = stamp(&legacy)?;
         if let Some(out) = output {
-            parse_legacy(&legacy, session, out)?;
+            if out.needs_rows(&legacy, None)? {
+                parse_legacy(&legacy, session, out)?;
+            }
             if stamp(&legacy)? != before
                 || !matches!(active.symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
                 || stamp(manifest)? != initial
@@ -218,7 +237,13 @@ fn history(
             return None;
         };
         let next = parent(first_row, expected.as_ref().map(|p| p.generation))?;
-        if let Some(out) = output.as_deref_mut() {
+        let read_rows = match output.as_deref_mut() {
+            Some(out) => {
+                out.needs_rows(&path, expected.as_ref().map(|link| link.revision.as_str()))?
+            }
+            None => false,
+        };
+        if let Some(out) = output.as_deref_mut().filter(|_| read_rows) {
             let mut digest = Sha256::new();
             digest.update(b"[");
             let mut first = true;
@@ -248,9 +273,7 @@ fn history(
                     return None;
                 }
                 let turn = text(&item, "turn_id")?;
-                if let Some(call) = usage(session, turn, id, &item["message"]) {
-                    out.push(call);
-                }
+                out.message(session, turn, id, &item["message"]);
                 first = false;
                 record = row(&mut reader, &mut bytes, MAX_ROW)?;
             }
@@ -292,7 +315,7 @@ pub(crate) fn parse_session(manifest: &Path) -> Option<Vec<UnifiedMessage>> {
     Some(messages)
 }
 
-fn parse_legacy(path: &Path, session: &str, out: &mut Vec<UnifiedMessage>) -> Option<()> {
+fn parse_legacy(path: &Path, session: &str, out: &mut dyn HistorySink) -> Option<()> {
     let snapshot = read_json(path, MAX_ROW)?;
     if snapshot["schemaVersion"] != 1
         || snapshot["sessionId"] != session
@@ -310,9 +333,7 @@ fn parse_legacy(path: &Path, session: &str, out: &mut Vec<UnifiedMessage>) -> Op
             .into_iter()
             .find_map(|k| text(message, k))
             .unwrap_or(&fallback);
-        if let Some(call) = usage(session, turn, id, message) {
-            out.push(call);
-        }
+        out.message(session, turn, id, message);
     }
     Some(())
 }
@@ -390,38 +411,29 @@ fn total<'a>(messages: impl Iterator<Item = &'a UnifiedMessage>) -> TokenBreakdo
 }
 
 impl Turn {
-    fn matches_captures(&self) -> bool {
-        let native = total(self.calls.iter().map(|(_, m)| m));
-        if total(self.captures.iter()) == native {
-            return true;
+    // Two starts can be a flat stream and its single aggregate envelope.
+    // Keep the dated calls only when all buckets independently agree.
+    fn reconcile_captures(&mut self) {
+        if self.captures.iter().filter(|m| m.is_turn_start).count() != 2 {
+            return;
         }
-        // A flat capture can coexist with the envelope for the same turn.
-        // Accept that pair only if the aggregate and the remaining per-call
-        // records independently account for all four native buckets.
-        let Some(aggregate) = self
-            .captures
-            .iter()
-            .position(|m| m.is_turn_start && m.tokens == native)
-        else {
-            return false;
-        };
-        let other = self
-            .captures
-            .iter()
-            .enumerate()
-            .filter_map(|(index, m)| (index != aggregate).then_some(m));
-        other.clone().filter(|m| m.is_turn_start).count() == 1 && total(other) == native
+        let aggregate = self.captures.iter().enumerate().position(|(index, m)| {
+            m.is_turn_start
+                && m.tokens
+                    == total(
+                        self.captures
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, other)| (i != index).then_some(other)),
+                    )
+        });
+        if let Some(index) = aggregate {
+            self.captures.remove(index);
+        }
     }
 }
 
 pub(crate) fn reconcile(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
-    if messages
-        .iter()
-        .all(|m| m.agent.as_deref() == Some("headless"))
-    {
-        return messages;
-    }
-
     let mut turns = HashMap::<(String, String), Turn>::new();
     let mut captured_sessions = HashSet::new();
     for message in messages {
@@ -474,7 +486,8 @@ pub(crate) fn reconcile(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
             seen.insert((scope, id.clone(), m.timestamp))
         });
         let wrapped = !group.captures.is_empty();
-        if wrapped && !group.matches_captures() {
+        group.reconcile_captures();
+        if wrapped && total(group.captures.iter()) != total(group.calls.iter().map(|(_, m)| m)) {
             // A partial history or mismatched counters must not inflate a
             // complete capture. Never compare just the combined token count.
             result.extend(group.captures);

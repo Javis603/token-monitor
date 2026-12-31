@@ -25,7 +25,7 @@ const CRUSH_PROVIDER_ID: &str = "crush";
 #[derive(Debug)]
 struct CrushSession {
     id: String,
-    cost: f64,
+    cost: Option<f64>,
     created_at: i64,
     updated_at: i64,
 }
@@ -80,7 +80,7 @@ pub fn parse_crush_sqlite_in(
         if let Some(day_buckets) = assistant_buckets.get(&session.id) {
             let total_assistant_messages: i32 =
                 day_buckets.iter().map(|bucket| bucket.message_count).sum();
-            let safe_cost = session.cost.max(0.0);
+            let safe_cost = session.cost.unwrap_or_default();
             let mut allocated_cost = 0.0;
 
             for (index, bucket) in day_buckets.iter().enumerate() {
@@ -101,6 +101,9 @@ pub fn parse_crush_sqlite_in(
                     TokenBreakdown::default(),
                     bucket_cost,
                 );
+                if session.cost.is_some() {
+                    message.mark_provider_reported_cost();
+                }
                 message.message_count = bucket.message_count.max(0);
                 messages.push(message);
             }
@@ -108,9 +111,9 @@ pub fn parse_crush_sqlite_in(
             continue;
         }
 
-        if session.cost <= 0.0 {
+        let Some(cost) = session.cost.filter(|cost| *cost > 0.0) else {
             continue;
-        }
+        };
 
         let Some(timestamp_ms) =
             fallback_session_timestamp_ms(session.updated_at, session.created_at)
@@ -125,8 +128,9 @@ pub fn parse_crush_sqlite_in(
             session_key,
             timestamp_ms,
             TokenBreakdown::default(),
-            session.cost.max(0.0),
+            cost,
         );
+        message.mark_provider_reported_cost();
         message.message_count = 0;
         messages.push(message);
     }
@@ -154,7 +158,9 @@ fn load_root_sessions(db_path: &Path, conn: &Connection) -> Vec<CrushSession> {
     sqlite_for_each_row_on(conn, db_path, query, None, &mut |row| {
         sessions.push(CrushSession {
             id: row.get(0)?,
-            cost: row.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
+            cost: row
+                .get::<_, Option<f64>>(1)?
+                .filter(|cost| cost.is_finite() && *cost >= 0.0),
             created_at: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
             updated_at: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
         });
@@ -400,7 +406,10 @@ mod tests {
         insert_message(&conn, "msg-4", "root-1", "assistant", day_two + 10, 1);
         insert_message(&conn, "msg-5", "child-1", "assistant", day_two + 20, 0);
 
-        let messages = parse_crush_sqlite(&db_path);
+        let mut messages = parse_crush_sqlite(&db_path);
+        for message in &mut messages {
+            crate::apply_pricing_if_available(message, None);
+        }
         assert_eq!(messages.len(), 2);
 
         assert_eq!(messages[0].client, "crush");
@@ -439,7 +448,10 @@ mod tests {
         );
         insert_message(&conn, "msg-1", "root-1", "user", 1_742_300_100_i64, 0);
 
-        let messages = parse_crush_sqlite(&db_path);
+        let mut messages = parse_crush_sqlite(&db_path);
+        for message in &mut messages {
+            crate::apply_pricing_if_available(message, None);
+        }
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].timestamp, 1_742_342_000_000_i64);
         assert_eq!(messages[0].message_count, 0);
