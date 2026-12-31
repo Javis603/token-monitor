@@ -73,6 +73,15 @@ const PASSAGE_SPRING = Object.freeze({ response: 0.32, damping: 0.84 });
 const STAGE_SLACK = 64;
 // How long the rail waits where it is for a stage that is still loading.
 const STAGE_WAIT_MS = 1000;
+// Windows takes in nothing a window paints while its opacity is zero: shown again it holds
+// its last picture for a frame or two, cut to its new size. The window about to show the
+// rail is painted at the least opacity there is, which nobody can see.
+const PRIMED_OPACITY = 1.5 / 255;
+// Glass is attached with a first shape, which may be long before there is one to draw.
+const NO_SHAPE = Object.freeze({ key: 'none', commands: [['M', 0, 0], ['L', 1, 0], ['L', 1, 1], ['Z']] });
+// A window is gone the moment it is closed, before the opacity set in the same turn is on
+// screen: for a frame there would be neither the stage nor the rail that takes over.
+const STAGE_LINGER_MS = 100;
 // The stage's material follows the frames its page paints, unless they stop coming.
 const STAGE_FRAME_STALE_MS = 64;
 // Past this many square DIPs a corner's vibrancy mask is rasterized at 1x: the
@@ -350,6 +359,9 @@ function createDisplayDock(deps, fixedDisplay) {
   const placed = { rail: null, bubble: null };
   const backdrops = new Map();
   const backdropShapes = new WeakMap();
+  // Windows whose glass is on its way: until it is there or known not to come, their page
+  // cannot tell how much of the surface it has to draw itself.
+  const materialPending = new WeakSet();
   const intent = createEdgeDockIntent();
   let running = false;
   let pollTimer = null;
@@ -421,12 +433,17 @@ function createDisplayDock(deps, fixedDisplay) {
   let stageWantedAt = null;
   // Where the stage stands and the size its page is at, fixed for as long as it shows.
   let stageBox = null;
+  let stageResting = false;
+  // The side and cells the rail's window was last placed with. Between a drop and its
+  // landing the layout is already the new edge's, while that window still has the old shape.
+  let placedRail = null;
   let stageScale = 1;
   let stageFading = false;
   // A stage that would not load: until the next drag the rail changes edges without one.
   let stageFailed = false;
   // A press on the stage outlasts it, so the window stays, unseen, until it ends.
   let stagePressedUntil = 0;
+  let stageLingersUntil = 0;
   // The stage's shapes its page may be showing, and those it has not painted yet.
   let stageFrames = [];
   let stageFrameCount = 0;
@@ -940,7 +957,8 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function renderPayload(surface) {
-    const side = layout()?.side || placement().side;
+    const reading = (surface === 'rail' && placedRail) || { side: layout()?.side || placement().side, cells: layout()?.rail?.cells };
+    const { side } = reading;
     const shapedGlass = nativeMaterial[surface] === true && glasses[surface] !== null
       && (surface !== 'peek' || peekMode === 'refresh');
     const base = { surface: surface === 'stage' ? 'rail' : surface, side, platform, osRelease: os.release(),
@@ -959,7 +977,7 @@ function createDisplayDock(deps, fixedDisplay) {
         reveal: railReveal,
         unfurling: surface === 'rail' && (railUnfurl !== null || railUnfurlPending),
         reorder: railReorder,
-        cellLayout: pageCellLayout(layout()?.rail?.cells)
+        cellLayout: pageCellLayout(reading.cells)
       };
     }
     if (surface === 'bubble') {
@@ -983,7 +1001,7 @@ function createDisplayDock(deps, fixedDisplay) {
       render('stage');
       if (stageWanted) return;
     }
-    if (!ready[surface]) return;
+    if (!ready[surface] || (surface === 'stage' && stageResting)) return;
     const payload = renderPayload(surface);
     const serialized = JSON.stringify(payload);
     if (serialized === lastSent[surface]) return;
@@ -1132,17 +1150,19 @@ function createDisplayDock(deps, fixedDisplay) {
     try {
       let attaching = true;
       let backdrop;
+      materialPending.add(win);
       backdrop = windowsBackdrop.attach(win, (enabled) => {
+        materialPending.delete(win);
         if (windows[surface] !== win || (!attaching && backdrops.get(win) !== backdrop)) return;
         nativeMaterial[surface] = enabled;
         render(surface);
       });
       attaching = false;
       backdrops.set(win, backdrop);
-      const shape = backdropShapes.get(win);
-      if (shape) backdrop.update(shape);
+      backdrop.update(backdropShapes.get(win) || NO_SHAPE);
       backdrop.setOpacity(win.getOpacity());
     } catch (error) {
+      materialPending.delete(win);
       logger(`[edge-dock] ${surface} HostBackdrop unavailable: ${error.message}`);
     }
   }
@@ -1220,6 +1240,7 @@ function createDisplayDock(deps, fixedDisplay) {
     bubbleCell = null;
     bubblePlaced = null;
     builtGlass = null;
+    placedRail = null;
     bubbleShapeFailed = false;
     builtMaterial = null;
     for (const surface of SURFACES) {
@@ -1598,26 +1619,49 @@ function createDisplayDock(deps, fixedDisplay) {
     return railStage !== null || stageWanted || handoff.shown === 'stage';
   }
 
-  // Made as a drag starts, so its page is there by the time the rail leaves an edge.
-  function prepareStage() {
-    if (alive(windows.stage) || !alive(windows.rail)) return;
+  // Windows fades and scales a window in over its first moments on screen, whatever its
+  // opacity, so there the stage is made once the rail is there and stays, transparent,
+  // between uses. Elsewhere it is made as a drag starts and goes once the rail has landed.
+  const stageStays = platform === 'win32';
+
+  function createStage() {
     stageScale = dockScale();
     windows.stage = createSurface('stage', builtMaterial);
     windows.stage.setIgnoreMouseEvents(true);
     pointerModes.stage = 'ignore';
-    loadSurfacePage('stage');
+    stageResting = stageStays;
+    if (stageStays) showStage(windows.stage);
   }
 
-  // Its page is there. The window stays up from here on, transparent until it is used.
-  // Both the page's own report and the end of its load say so, in either order.
-  function openStage(win) {
-    if (windows.stage !== win || win.isVisible()) return;
+  function showStage(win) {
     setOpacity(win, 0);
     win.showInactive();
     if (platform === 'win32') {
       win.setSkipTaskbar?.(true);
       win.setAlwaysOnTop(true, 'pop-up-menu');
     }
+  }
+
+  function keepStage() {
+    if (!stageStays || windows.stage || drag || !ready.rail || railUnfurl !== null || railUnfurlPending || !alive(windows.rail)) return;
+    createStage();
+  }
+
+  // Asked as a drag starts, so its page is there by the time the rail leaves an edge.
+  function prepareStage() {
+    if (!alive(windows.rail)) return;
+    if (!alive(windows.stage)) createStage();
+    loadSurfacePage('stage');
+    if (!stageResting) return;
+    stageResting = false;
+    render('stage');
+  }
+
+  // Its page is there. The window stays up from here on, transparent until it is used.
+  // Both the page's own report and the end of its load say so, in either order.
+  function openStage(win) {
+    if (windows.stage !== win) return;
+    if (!win.isVisible()) showStage(win);
     if (running) positionRail();
   }
 
@@ -1663,9 +1707,15 @@ function createDisplayDock(deps, fixedDisplay) {
         return;
       }
       stageWanted = true;
-      if (!ready.stage) return;
+      if (!ready.stage || materialPending.has(windows.stage)) return;
       if (placeStage(current.edges, onStage, room)) {
         handoff.to('stage', `${stageBox.x},${stageBox.y},${stageBox.width}x${stageBox.height}`);
+        // Out of sight, the rail's own window turns over at once, so that it has long
+        // settled at its new size when it is shown again.
+        if (platform === 'win32' && handoff.shown === 'stage' && placedRail?.side !== current.side) {
+          placeRail(current, resting);
+          primeSurface('rail');
+        }
         return;
       }
     }
@@ -1674,12 +1724,22 @@ function createDisplayDock(deps, fixedDisplay) {
     stageWanted = false;
     stageWantedAt = null;
     syncPageZoom();
-    placeSurface('rail', resting);
+    placeRail(current, resting);
     if (handoff.shown === 'stage') {
       render('rail');
       if (ready.stage && !onStage) placeStage(current.edges, { body: straightBody(current) });
     }
     handoff.to('rail', `${resting.width}x${resting.height}`);
+  }
+
+  // Its glass is not shown before the window is: it would blur the rail that still is.
+  function primeSurface(surface) {
+    if (platform === 'win32') windows[surface].setOpacity(PRIMED_OPACITY);
+  }
+
+  function placeRail(current, bounds) {
+    placedRail = { side: current.side, cells: current.rail.cells };
+    placeSurface('rail', bounds);
   }
 
   function stageOverdue() {
@@ -1695,7 +1755,10 @@ function createDisplayDock(deps, fixedDisplay) {
     if (!ready[surface]) return false;
     const { width, height } = windows[surface].getBounds();
     const scale = surfaceScale(surface);
-    if (surface === 'stage') windows.stage.moveTop?.();
+    // The one taking over is above. On Windows the other's glass goes a moment after the
+    // rest of it, and from above it would blur what has just been shown.
+    if (surface === 'stage' || platform === 'win32') windows[surface].moveTop?.();
+    primeSurface(surface);
     send(surface, 'edgeDock:paintRequest', { token, width: width / scale, height: height / scale });
     return true;
   }
@@ -1713,6 +1776,7 @@ function createDisplayDock(deps, fixedDisplay) {
     } else {
       if (visibleTargets.rail) setOpacity(windows.rail, 1);
       if (alive(windows.stage)) setOpacity(windows.stage, 0);
+      stageLingersUntil = now + STAGE_LINGER_MS;
       stageBox = null;
       stageFrames = [];
       if (railMotion) railMotion.startedAt ??= now;
@@ -1730,6 +1794,8 @@ function createDisplayDock(deps, fixedDisplay) {
     stageWantedAt = null;
     handoff.reset();
     if (railMotion) railMotion.startedAt ??= Date.now();
+    // Placed under the stage, but not to be shown for it.
+    if (covering && alive(windows.rail)) setOpacity(windows.rail, 0);
     if (!alive(windows.stage)) return;
     cancelFade(windows.stage);
     stageFading = covering && duration > 0;
@@ -1767,22 +1833,41 @@ function createDisplayDock(deps, fixedDisplay) {
 
   // Nothing of it stays behind once the rail is let go and back in its own window.
   function tidyStage() {
-    if (!windows.stage || drag || stageFading || staged() || handoff.pending || Date.now() < stagePressedUntil) return;
-    disposeStage();
+    if (!windows.stage || stageResting || drag || stageFading || staged() || handoff.pending || Date.now() < Math.max(stagePressedUntil, stageLingersUntil)) return;
+    // One that failed is made anew for the next drag.
+    if (stageStays && !stageFailed) restStage();
+    else disposeStage();
   }
 
-  function clearStage() {
-    windows.stage = null;
-    ready.stage = false;
+  function restStage() {
+    resetStage();
+    setOpacity(windows.stage, 0);
+    stageResting = true;
+    windows.stage.setIgnoreMouseEvents(true);
+    pointerModes.stage = 'ignore';
+    // It keeps no canvas the size of a corner while nobody looks at it.
+    const { x, y } = windows.stage.getBounds();
+    windows.stage.setBounds({ x, y, width: metrics().railWidth, height: metrics().railWidth });
+  }
+
+  function resetStage() {
     shapes.stage = null;
-    nativeMaterial.stage = false;
     lastSent.stage = '';
     hitPolygons.stage = [];
-    pointerModes.stage = null;
     stageBox = null;
     stageFading = false;
     stageFrames = [];
     stagePressedUntil = 0;
+    stageLingersUntil = 0;
+  }
+
+  function clearStage() {
+    resetStage();
+    windows.stage = null;
+    ready.stage = false;
+    nativeMaterial.stage = false;
+    pointerModes.stage = null;
+    stageResting = false;
   }
 
   function disposeStage() {
@@ -1821,7 +1906,8 @@ function createDisplayDock(deps, fixedDisplay) {
   function paintedStageFrame(onScreen, painting) {
     const oldest = stageFrames.findLastIndex((frame) => frame.id <= onScreen);
     if (oldest > 0) stageFrames = stageFrames.slice(oldest);
-    const shown = stageFrames.filter((frame) => frame.id <= painting);
+    // On Windows a page's picture takes longer still, and its glass would run ahead of it.
+    const shown = stageFrames.filter((frame) => frame.id <= (platform === 'win32' ? onScreen : painting));
     const last = shown.at(-1);
     if (!last) return;
     if (shown.length === 1 || shown.some(({ body }) => !body)) shapeStage(last);
@@ -1910,12 +1996,13 @@ function createDisplayDock(deps, fixedDisplay) {
     if (platform === 'win32' && windowsAlive) {
       builtMaterial = materialKey;
       builtGlass = materialKey !== 'none';
-      if (windows.stage) {
+      if (windows.stage && !stageResting) {
         failStage();
         disposeStage();
       }
-      for (const surface of SURFACES) {
+      for (const surface of ALL_SURFACES) {
         const win = windows[surface];
+        if (!alive(win)) continue;
         if (materialKey === 'win-host') attachWindowsBackdrop(surface, win);
         else {
           backdrops.get(win)?.dispose();
@@ -2007,7 +2094,8 @@ function createDisplayDock(deps, fixedDisplay) {
       && (!alwaysVisible() || refreshHovered || refreshKeepsButtonVisible());
     if (!visible) {
       const moving = railMotion || staged();
-      if (moving || !windows.peek.isVisible() || refreshVisible) {
+      // Asked on every frame of a move, and once is enough to have it out of the way.
+      if (!windows.peek.isVisible() || refreshVisible || (moving && (peekTargetVisible || windows.peek.getOpacity() > 0))) {
         // Finish any old fade before the rail moves away from the button.
         showPeekWindow(false, moving ? 0 : alwaysVisible() ? REFRESH_FADE_OUT_MS : FADE_OUT_MS);
       }
@@ -2255,6 +2343,7 @@ function createDisplayDock(deps, fixedDisplay) {
       syncBubblePointer();
       flushStageFrames(Date.now());
       tidyStage();
+      keepStage();
       if (drag) {
         spendTooltip.close();
         tickDrag(point, current);

@@ -13,11 +13,12 @@ const { applyVibrancyMask } = require('../../src/electron/edgeDock/macVibrancyMa
 
 const source = fs.readFileSync(path.join(__dirname, '../../src/electron/edgeDock/macVibrancyMask.js'), 'utf8');
 
-function bridge({ image = 103, hasShadow = false } = {}) {
+function bridge({ image = 103, hasShadow = false, windowScale = 1 } = {}) {
   const calls = [];
   const structs = {};
   function dispatch([target, selector, ...parameters]) {
     if (selector === 'window') return 21;
+    if (selector === 'backingScaleFactor') return windowScale;
     if (selector === 'contentView') return 30;
     if (selector === 'superview') return 31;
     if (selector === 'isKindOfClass:') return target === 40;
@@ -28,9 +29,6 @@ function bridge({ image = 103, hasShadow = false } = {}) {
     if (selector === 'initWithCGImage:size:') {
       assert.equal(target, 104);
       assert.equal(parameters[0], 103);
-      // The size struct is created in the VM realm; compare its fields.
-      assert.equal(parameters[1].width, 2);
-      assert.equal(parameters[1].height, 2);
       return 105;
     }
     return undefined;
@@ -95,6 +93,27 @@ test('raw upload passes the expected CoreGraphics arguments and releases in orde
   assert.deepEqual(masked.values, [40, 'setMaskImage:', 105]);
   assert.ok(calls.some((call) => call.target === 105 && call.selector === 'release'));
   assert.equal(calls.some((call) => call.selector === 'invalidateShadow'), false);
+});
+
+// The structs are created in the VM realm; compare plain copies of them.
+const declared = (native) => {
+  const parameters = (selector) => native.calls.find((call) => call.selector === selector)?.parameters;
+  return { size: { ...parameters('initWithCGImage:size:')[1] }, insets: parameters('setCapInsets:')?.[0], resizing: parameters('setResizingMode:')?.[0] };
+};
+
+test('a mask as fine as the window is declared at the size it covers', () => {
+  const native = bridge({ windowScale: 2 });
+  assert.equal(applyVibrancyMask(native.win, mask, 1, 1, { api: native.api, platform: 'darwin' }), true);
+  assert.deepEqual(declared(native), { size: { width: 1, height: 1 }, insets: undefined, resizing: undefined });
+});
+
+test('a coarser mask is stretched over the window instead of covering a quarter of it', () => {
+  const native = bridge({ windowScale: 2 });
+  assert.equal(applyVibrancyMask(native.win, mask, 2, 2, { api: native.api, platform: 'darwin' }), true);
+  const { size, insets, resizing } = declared(native);
+  assert.deepEqual(size, { width: 1, height: 1 });
+  assert.ok(insets && Object.values({ ...insets }).every((inset) => inset > 0 && inset < 0.1));
+  assert.equal(resizing, 1);
 });
 
 test('a window with a shadow refreshes it after the image is committed', () => {

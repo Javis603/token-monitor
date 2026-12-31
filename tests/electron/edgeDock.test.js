@@ -3786,16 +3786,16 @@ test('shape-only frames preserve the reading destination until its full payload 
 });
 
 // The page's answer to main asking whether it has painted, on a clock the test turns.
-function paintRequestFixture({ sized = true } = {}) {
+function paintRequestFixture({ sized = true, platform = 'darwin' } = {}) {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
   const source = dock.slice(dock.indexOf('const FRAME_WAIT_MS'), dock.indexOf('// Main sets the native outline to go with'));
   const clock = { now: 0, timers: new Map(), next: 0 };
   const painted = [];
   const window = { innerWidth: 300, innerHeight: sized ? 200 : 190 };
   let ask;
-  const page = Function('window', 'bridge', 'performance', 'requestAnimationFrame', 'setTimeout', 'clearTimeout',
+  const page = Function('query', 'window', 'bridge', 'performance', 'requestAnimationFrame', 'setTimeout', 'clearTimeout',
     `let pendingSystemRender = null; ${source}; return { importing(value) { pendingSystemRender = value; } };`)(
-    window, { onPaintRequest: callback => { ask = callback; }, windowPainted: token => painted.push([token, clock.now]) },
+    new URLSearchParams({ platform }), window, { onPaintRequest: callback => { ask = callback; }, windowPainted: token => painted.push([token, clock.now]) },
     { now: () => clock.now }, callback => { clock.timers.set(++clock.next, [clock.now + 16, callback]); },
     (callback, ms) => { clock.timers.set(++clock.next, [clock.now + ms, callback]); return clock.next; }, id => clock.timers.delete(id));
   const advance = (ms) => {
@@ -3818,6 +3818,15 @@ test('a page has painted two frames after it has the size it was given, or stops
   assert.deepEqual(unsized.painted, []);
   unsized.advance(100);
   assert.equal(unsized.painted.length, 1);
+});
+
+test('a page on Windows gives what it painted the time to reach the screen', () => {
+  const { painted, advance, ask } = paintRequestFixture({ platform: 'win32' });
+  ask(1);
+  advance(95);
+  assert.deepEqual(painted, []);
+  advance(5);
+  assert.deepEqual(painted, [[1, 96]]);
 });
 
 test('a page still importing its system readings has not painted, however long that takes', () => {

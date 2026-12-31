@@ -2787,6 +2787,10 @@ const FRAME_WAIT_MS = 50;
 const RESIZE_WAIT_MS = 250;
 // Main has stopped waiting by then.
 const PAINT_WAIT_MS = 500;
+// Windows puts the first picture at a new size on screen a few frames after the page has
+// painted it. Until then the window still holds the last one, cut to its new size. Frames
+// and not a time: none come while the pictures before them are held up.
+const PAINTED_FRAMES = query.get('platform') === 'win32' ? 6 : 2;
 
 function nextFrame(callback) {
   let done = false;
@@ -2800,6 +2804,11 @@ function nextFrame(callback) {
   requestAnimationFrame(once);
 }
 
+function afterFrames(count, callback) {
+  if (count === 0) callback();
+  else nextFrame(() => afterFrames(count - 1, callback));
+}
+
 let paintRequest = 0;
 bridge.onPaintRequest?.(({ token, width, height }) => {
   paintRequest = token;
@@ -2809,8 +2818,9 @@ bridge.onPaintRequest?.(({ token, width, height }) => {
     if (paintRequest !== token || waited >= PAINT_WAIT_MS) return;
     const sized = Math.abs(window.innerWidth - width) <= 1.5 && Math.abs(window.innerHeight - height) <= 1.5;
     // A size may round differently and never match, but without its cells there is nothing to show.
-    if (!pendingSystemRender && (sized || waited >= RESIZE_WAIT_MS)) nextFrame(() => nextFrame(() => bridge.windowPainted(token)));
-    else nextFrame(check);
+    if (!pendingSystemRender && (sized || waited >= RESIZE_WAIT_MS)) {
+      afterFrames(PAINTED_FRAMES, () => bridge.windowPainted(token));
+    } else nextFrame(check);
   };
   check();
 });

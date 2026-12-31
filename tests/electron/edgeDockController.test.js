@@ -34,6 +34,9 @@ class FakeWebContents extends EventEmitter {
   setZoomFactor(value) { this.zoomFactor = value; }
 }
 
+// The Windows dock paints a window at the least opacity there is before it shows it.
+const inSight = (win) => win.visible && win.opacity > 1.5 / 255;
+
 class FakeBrowserWindow extends EventEmitter {
   static instances = [];
   static zOrder = [];
@@ -71,7 +74,10 @@ class FakeBrowserWindow extends EventEmitter {
 
   // A native window can exist before its document has been requested.
   get surface() {
-    return this.requestedSurface ?? FakeBrowserWindow.controller.webSurface(this.webContents)?.kind ?? 'peek';
+    if (this.requestedSurface) return this.requestedSurface;
+    const kind = FakeBrowserWindow.controller.webSurface(this.webContents)?.kind;
+    // The rail asks for its page as it is made. The Windows stage shows it too, once a drag starts.
+    return kind === 'rail' ? 'stage' : kind ?? 'peek';
   }
 
   loadFile(_file, options) {
@@ -98,7 +104,7 @@ class FakeBrowserWindow extends EventEmitter {
     FakeBrowserWindow.zOrder.push(this);
   }
   setBounds(bounds) {
-    if (this.visible && this.opacity > 0 && (bounds.width !== this.bounds.width || bounds.height !== this.bounds.height)) {
+    if (inSight(this) && (bounds.width !== this.bounds.width || bounds.height !== this.bounds.height)) {
       this.resizedInSight = [...this.resizedInSight ?? [], [this.bounds, { ...bounds }]];
     }
     this.bounds = { ...bounds };
@@ -282,7 +288,9 @@ function createFixture(options = {}) {
       settings.edgeDockFloatingX = placement.floatingX;
       settings.edgeDockOffset = normalizeSavedEdgeDockOffset(placement.offset);
       settings.edgeDockDisplayId = placement.displayId;
-      // Saving pushes the settings back into the dock before the drop has finished.
+      // Saving pushes the settings back into the dock before the drop has finished, the
+      // appearance before the rest as main does it.
+      controller.setAppearance({ language: 'en' });
       controller.sync();
     }
   });
@@ -4502,7 +4510,7 @@ function carryTo(fixture, advance, points) {
 
 // Where the rail is on screen: on its own window, or between edges on the stage.
 const railWindows = () => FakeBrowserWindow.instances.filter((win) => !win.destroyed && ['rail', 'stage'].includes(win.surface));
-const railOnScreen = () => railWindows().find((win) => win.visible && win.opacity > 0);
+const railOnScreen = () => railWindows().find(inSight);
 
 function passageFixture(t, options = {}) {
   const tick = mockDockClock(t);
@@ -4512,7 +4520,7 @@ function passageFixture(t, options = {}) {
   const advance = (ms) => {
     for (let elapsed = 0; elapsed < ms; elapsed += 16) {
       tick(Math.min(16, ms - elapsed));
-      if (watch.on) assert.equal(railWindows().filter((win) => win.visible && win.opacity > 0).length, 1, `at ${Date.now()}ms`);
+      if (watch.on) assert.equal(railWindows().filter(inSight).length, 1, `at ${Date.now()}ms`);
     }
   };
   const fixture = createFixture({ prefersReducedMotion: () => false, primaryButtonDown: () => hand.down, ...options });
@@ -4545,7 +4553,8 @@ for (const platform of ['darwin', 'win32']) {
     assert.equal(railOnScreen(), stage);
     assert.equal(wrapped.cells.length, 3);
     assert.ok(stage.bounds.width > 100 && stage.bounds.height > 100, 'one window holds both arms');
-    assert.deepEqual([rail.bounds.width, rail.bounds.height], [old.width, old.height], 'the rail keeps its own window as it was');
+    // Out of sight it can be turned over for the edge it is going to, which Windows needs time for.
+    assert.deepEqual([rail.bounds.width, rail.bounds.height], platform === 'win32' ? [236, 78] : [old.width, old.height]);
     assert.ok(Math.hypot(stage.bounds.x + wrapped.cells[1].x - 1130, stage.bounds.y + wrapped.cells[1].y - 39) < 14, 'the held cell is under the pointer');
     if (platform === 'win32') {
       assert.equal(stage.region, undefined, 'the page alone clips a shape that changes every frame');
@@ -4571,8 +4580,9 @@ for (const platform of ['darwin', 'win32']) {
     advance(1000);
     assert.equal(fixture.controller.isInteracting(), false);
     assert.equal(rail.webContents.messages.length, sent, 'nothing keeps running once it has landed');
-    assert.equal(stage.destroyed, true);
-    assert.deepEqual(FakeBrowserWindow.instances.filter((win) => !win.destroyed).map((win) => win.surface).sort(), ['bubble', 'peek', 'rail'], 'and no window is left over');
+    noStageLeft();
+    assert.deepEqual(FakeBrowserWindow.instances.filter((win) => !win.destroyed).map((win) => win.surface).sort(),
+      ['bubble', 'peek', 'rail', ...(platform === 'win32' ? ['stage'] : [])], 'and no window is left over');
   });
 }
 
@@ -4621,7 +4631,7 @@ function recordPosedRail(masks) {
     const { shape } = sent.findLast(({ frame }) => frame <= painting);
     const rings = [onScreen, painting].flatMap((id) => sent.findLast(({ frame }) => frame <= id).shape.cells)
       .map(({ x, y, scale }) => depthInside(native, [x, y - 9.5 * scale]) - 21 * scale);
-    frames.push({ time: Date.now(), seen: stage.opacity > 0, exact: toSvgPath(masks.at(-1)) === shape.d, slack: Math.min(...rings),
+    frames.push({ time: Date.now(), seen: inSight(stage), exact: toSvgPath(masks.at(-1)) === shape.d, slack: Math.min(...rings),
       polygon: toPolygons(svgCommands(shape.d))[0].map(([x, y]) => [x + left, y + top]),
       cells: shape.cells.map((cell) => ({ ...cell, x: cell.x + left, y: cell.y + top })) });
   };
@@ -4892,7 +4902,7 @@ for (const platform of ['darwin', 'win32']) for (const [name, from, path] of [['
     fixture.screen.point = { x: 500, y: 300 };
     advance(600);
     assert.equal(rail.opacity, 0);
-    assert.equal(stage.destroyed, true);
+    noStageLeft();
     fixture.ipcMain.emit('edgeDock:click', { sender: windowFor('peek').webContents });
     const shape = paintedRail(rail);
     assert.equal(shape.cells, undefined, 'captions and rings are as at rest from the first frame');
@@ -4905,22 +4915,28 @@ for (const platform of ['darwin', 'win32']) for (const [name, from, path] of [['
   });
 }
 
-const noStageLeft = () => assert.equal(FakeBrowserWindow.instances.some((win) => win.requestedSurface === 'stage' && !win.destroyed), false, 'no stage is left over');
+// Windows keeps its stage for the next drag, out of sight and out of the pointer's way.
+function noStageLeft() {
+  for (const win of FakeBrowserWindow.instances.filter((win) => !win.destroyed && win.surface === 'stage')) {
+    assert.equal(win.options.type, 'toolbar', 'no stage is left over');
+    assert.deepEqual([win.opacity, win.ignoreMouse], [0, true]);
+  }
+}
 
 for (const platform of ['darwin', 'win32']) {
   test(`the stage is hidden while it is placed, and so is the rail when it comes back, on ${platform}`, (t) => {
     const asked = [];
     const { fixture, advance, rail } = passageFixture(t, { platform, onPaintRequest: (webContents, payload) => {
       const win = railWindows().find((candidate) => candidate.webContents === webContents);
-      asked.push({ surface: win.surface, opacity: win.opacity, size: [win.bounds.width, win.bounds.height], ...payload });
+      asked.push({ surface: win.surface, seen: inSight(win), size: [win.bounds.width, win.bounds.height], ...payload });
     } });
     carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
-    assert.deepEqual(asked.map(({ surface, opacity }) => [surface, opacity]), [['stage', 0]]);
+    assert.deepEqual(asked.map(({ surface, seen }) => [surface, seen]), [['stage', false]]);
     assert.deepEqual([asked[0].width, asked[0].height], asked[0].size, 'its page knows the size to wait for');
     const { bounds } = fixture.windowFor('stage');
     carryTo(fixture, advance, [[1100, 39], [700, 39]]);
     advance(100);
-    assert.deepEqual(asked.map(({ surface, opacity }) => [surface, opacity]), [['stage', 0], ['rail', 0]]);
+    assert.deepEqual(asked.map(({ surface, seen }) => [surface, seen]), [['stage', false], ['rail', false]]);
     assert.deepEqual(asked[1].size, [236, 78], 'the rail is at rest on the new edge before it shows');
     assert.equal(railOnScreen(), rail);
     assert.deepEqual(fixture.windowFor('stage').bounds, bounds, 'the stage stood still all along');
@@ -5063,12 +5079,12 @@ for (const platform of ['darwin', 'win32']) {
     ipcMain.emit('edgeDock:ready', { sender: stage.webContents });
     carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
     advance(64);
-    const onScreen = () => ({ stageOpacity: stage.opacity, railOpacity: rail.opacity });
-    assert.deepEqual(onScreen(), { stageOpacity: 1, railOpacity: 0 });
+    const onScreen = () => ({ stage: inSight(stage), rail: inSight(rail) });
+    assert.deepEqual(onScreen(), { stage: true, rail: false });
     stage.webContents.emit('did-finish-load');
-    assert.deepEqual(onScreen(), { stageOpacity: 1, railOpacity: 0 });
+    assert.deepEqual(onScreen(), { stage: true, rail: false });
     carryTo(fixture, advance, [[1120, 39]]);
-    assert.deepEqual(onScreen(), { stageOpacity: 1, railOpacity: 0 });
+    assert.deepEqual(onScreen(), { stage: true, rail: false });
     hand.down = false;
     advance(800);
     assert.equal(railOnScreen(), rail);
@@ -5133,11 +5149,12 @@ test('a drop waits for its stage before it starts to move', async (t) => {
   noStageLeft();
 });
 
-test('the Windows stage has a backdrop of its own that goes with it, and its page keeps the time', (t) => {
+test('the Windows stage has a backdrop of its own, and its page keeps the time', (t) => {
   const backdrops = new Map();
-  const windowsBackdrop = { attach(win) {
-    const backdrop = { updates: [], opacity: null, disposed: false, update(shape) { this.updates.push(shape); }, setOpacity(value) { this.opacity = value; }, reorder() {}, dispose() { this.disposed = true; } };
+  const windowsBackdrop = { attach(win, onMaterial) {
+    const backdrop = { updates: [], opacity: null, update(shape) { this.updates.push(shape); }, setOpacity(value) { this.opacity = value; }, reorder() {}, dispose() {} };
     backdrops.set(win, backdrop);
+    onMaterial(true);
     return backdrop;
   } };
   const { fixture, advance, hand, ipcMain } = passageFixture(t, { nativeGlass: true, windowsBackdrop });
@@ -5157,8 +5174,143 @@ test('the Windows stage has a backdrop of its own that goes with it, and its pag
   ipcMain.emit('edgeDock:stageFrame', { sender: stage.webContents }, { onScreen: 1, painting: 1 });
   assert.ok(sent() > before, 'a painted frame asks for the next one');
   advance(700);
-  assert.equal(backdrop.disposed, true);
+  assert.equal(backdrop.opacity, 0);
   noStageLeft();
+});
+
+for (const platform of ['darwin', 'win32']) {
+  test(`the rail in sight is never told of cells its window has no room for on ${platform}`, async (t) => {
+    const cells = Array.from({ length: 13 }, (_, index) => ({ id: `cell-${index}`, kind: 'provider', label: `Cell ${index}` }));
+    const { fixture, advance, hand, rail } = await floatingFixture(t, 'top', { platform, cells });
+    const told = [];
+    const send = rail.webContents.send.bind(rail.webContents);
+    rail.webContents.send = (channel, payload) => {
+      if (channel === 'edgeDock:render' && inSight(rail)) {
+        const { side, cellLayout: { tops, heights } } = payload;
+        told.push({ along: ['top', 'bottom'].includes(side) ? rail.bounds.width : rail.bounds.height, end: tops.at(-1) + heights.at(-1) });
+      }
+      send(channel, payload);
+    };
+    assert.ok(rail.bounds.width > rail.bounds.height, 'it floats as it hung from the top');
+    carryTo(fixture, advance, [inFrom('right', 15)]);
+    hand.down = false;
+    advance(1200);
+    assert.equal(fixture.settings.edgeDockSide, 'right');
+    assert.ok(rail.bounds.height > rail.bounds.width);
+    assert.ok(told.length > 0);
+    for (const { along, end } of told) assert.ok(end <= along, `a cell ends at ${end} in a window ${along} long`);
+  });
+}
+
+test('the stage is closed only once the rail that took over is on screen', async (t) => {
+  const { fixture, advance, hand, rail } = await floatingFixture(t, 'top');
+  carryTo(fixture, advance, [inFrom('right', 15)]);
+  hand.down = false;
+  const stage = fixture.windowFor('stage');
+  for (let elapsed = 0; elapsed < 500 && railOnScreen() !== stage; elapsed += 4) t.mock.timers.tick(4);
+  assert.equal(railOnScreen(), stage);
+  for (let elapsed = 0; elapsed < 1500 && railOnScreen() !== rail; elapsed += 4) t.mock.timers.tick(4);
+  assert.deepEqual([railOnScreen(), stage.opacity, stage.destroyed], [rail, 0, false]);
+  advance(80);
+  assert.equal(stage.destroyed, false);
+  advance(100);
+  noStageLeft();
+});
+
+test('the Windows glass goes with the frame on screen, not with the one being painted', (t) => {
+  const shapes = new Map();
+  const windowsBackdrop = { attach(win, onMaterial) {
+    onMaterial(true);
+    return { update(shape) { shapes.set(win, shape.key); }, setOpacity() {}, reorder() {}, dispose() {} };
+  } };
+  const { fixture, advance, ipcMain } = passageFixture(t, { nativeGlass: true, windowsBackdrop });
+  carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+  advance(200);
+  const stage = fixture.windowFor('stage');
+  const sent = () => stage.webContents.messages.filter(({ channel }) => channel === 'edgeDock:shapeFrame').map(({ payload }) => payload);
+  const settled = shapes.get(stage);
+  const before = sent().at(-1).frame;
+  fixture.screen.point = { x: 1110, y: 39 };
+  for (let elapsed = 0; elapsed < 100 && sent().at(-1).frame === before; elapsed += 1) t.mock.timers.tick(1);
+  const { frame } = sent().at(-1);
+  assert.ok(frame > before);
+  ipcMain.emit('edgeDock:stageFrame', { sender: stage.webContents }, { onScreen: before, painting: frame });
+  assert.equal(shapes.get(stage), settled);
+  ipcMain.emit('edgeDock:stageFrame', { sender: stage.webContents }, { onScreen: frame, painting: frame });
+  assert.notEqual(shapes.get(stage), settled);
+});
+
+test('the Windows stage is on screen before a drag needs it and serves every one after it', (t) => {
+  const { fixture, advance, hand, rail } = passageFixture(t);
+  const [stage, ...others] = railWindows().filter((win) => win !== rail);
+  assert.ok(FakeBrowserWindow.instances.indexOf(stage) >= 3, 'made once the rail is there');
+  assert.deepEqual([others.length, stage.visible, stage.opacity, stage.ignoreMouse], [0, true, 0, true]);
+  for (let round = 0; round < 3; round += 1) {
+    carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+    assert.equal(railOnScreen(), stage);
+    carryTo(fixture, advance, [[1168, 60], [1168, 300]]);
+    advance(800);
+    assert.equal(railOnScreen(), rail);
+  }
+  hand.down = false;
+  advance(1000);
+  assert.equal(stage.destroyed, false);
+  assert.equal(stage.loads, 1);
+  assert.equal(stage.zOrderCalls.filter((call) => call === 'showInactive').length, 1);
+  noStageLeft();
+});
+
+test('the Windows stage is not made while the rail is still to appear', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ prefersReducedMotion: () => false, load: false });
+  t.after(() => fixture.controller.stop());
+  const windows = () => FakeBrowserWindow.instances.length;
+  advance(500);
+  assert.equal(windows(), 3, 'its page is loading');
+  fixture.windowFor('rail').webContents.emit('did-finish-load');
+  advance(100);
+  assert.equal(windows(), 3, 'it unfurls');
+  fixture.paintRail();
+  advance(1000);
+  assert.equal(windows(), 4);
+});
+
+test('the Windows rail waits for the glass of its stage', (t) => {
+  const attached = new Map();
+  const windowsBackdrop = { attach(win, onMaterial) {
+    attached.set(win, onMaterial);
+    return { update() {}, setOpacity() {}, reorder() {}, dispose() {} };
+  } };
+  const { fixture, advance, rail } = passageFixture(t, { nativeGlass: true, windowsBackdrop });
+  attached.get(rail)(true);
+  carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+  assert.equal(railOnScreen(), rail, 'until then the stage would be a dark plate');
+  const stage = fixture.windowFor('stage');
+  attached.get(stage)(true);
+  advance(100);
+  assert.equal(railOnScreen(), stage);
+  assert.equal(sentPayload(stage, 'rail').glass, true);
+});
+
+test('the Windows window taking over is painted unseen, above the one that goes', (t) => {
+  const asked = [];
+  const { fixture, advance } = passageFixture(t, { onPaintRequest: (webContents) => {
+    const win = railWindows().find((candidate) => candidate.webContents === webContents);
+    const other = railWindows().find((candidate) => candidate !== win);
+    asked.push([win.surface, win.opacity > 0 && !inSight(win), FakeBrowserWindow.zOrder.indexOf(win) > FakeBrowserWindow.zOrder.indexOf(other)]);
+  } });
+  carryTo(fixture, advance, [[1168, 60], [1130, 39], [1100, 39], [700, 39]]);
+  advance(100);
+  assert.deepEqual(asked, [['stage', true, true], ['rail', true, true]]);
+});
+
+test('a rail on the move puts its button away once, not on every frame', (t) => {
+  const { fixture, advance } = passageFixture(t, { canRefreshLimits: () => true });
+  const peek = fixture.windowFor('peek');
+  carryTo(fixture, advance, [[1168, 60]]);
+  const before = peek.opacityChanges.length;
+  carryTo(fixture, advance, [[1130, 39], [1100, 39], [900, 39]]);
+  assert.ok(peek.opacityChanges.length - before <= 1, `${peek.opacityChanges.length - before} times`);
 });
 
 for (const cells of [1, 10, 12]) for (const [from, to] of [['right', 'bottom'], ['bottom', 'left']]) {
