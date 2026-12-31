@@ -2594,8 +2594,9 @@ function startCollector(options) {
   // watcher on a change; otherwise idle title lookups re-trigger collection
   // until the next full scan.
   let watchedCodexHomes = '';
-  // A failed tick must not acknowledge a change to pending or live roots.
-  let watchedKettu = '';
+  // A failed scan leaves root changes pending. A failed watch installation
+  // retries on the next full scan or source change, keeping Smart idle.
+  let attemptedKettuWatch = '';
   const customCodexHomes = () => (trackedClients.has('codex')
     ? (normalizeCustomScanPaths(sourceOptions.customScanPaths, { platform: sourceOptions.platform || process.platform }).codex || [])
       .map((dir) => path.resolve(canonicalWatchPath(dir))).filter(isCodexHome)
@@ -3343,7 +3344,7 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || JSON.stringify(kettu) !== watchedKettu
+      if (!anchored || JSON.stringify(kettu) !== attemptedKettuWatch
         || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi')))
         || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
@@ -3739,6 +3740,7 @@ function startCollector(options) {
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
     watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
     const kettuKey = JSON.stringify(kettu);
+    attemptedKettuWatch = kettuKey;
     const directoryKey = JSON.stringify([dirs, activitySources, kettuWatch, kettuKey, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
     if (directoryKey === watchedDirectoryKey) return;
     const t3ContextFiles = new Map();
@@ -3755,7 +3757,6 @@ function startCollector(options) {
     closeWatchers();
     if (dirs.length === 0) {
       watchedDirectoryKey = directoryKey;
-      watchedKettu = kettuKey;
       activityWatchReady = true; // no existing sources; slow discovery is enough
       lastWatchFailureCode = null;
       log('No watchable client data directories found; relying on fallback interval only.');
@@ -3888,7 +3889,6 @@ function startCollector(options) {
       );
       watchers.push(host);
       watchedDirectoryKey = directoryKey;
-      watchedKettu = kettuKey;
       lastWatchFailureCode = null;
       for (const dir of dirs) log(`Watching ${dir} (${usePolling ? 'polling 2s' : 'native events'})`);
     } catch (error) {
@@ -3936,7 +3936,7 @@ function startCollector(options) {
     // client directories, WSL-only activity, and cross-day metadata refreshes.
     const calendarChanged = Boolean(anchor && anchor.calendarKey !== collectionCalendarKey(collectionDate(options.now)));
     const acpPathsChanged = JSON.stringify(antigravityAcpScanPaths(normalizedClients, sourceOptions)) !== JSON.stringify(antigravityAcpPaths);
-    const previousKettu = watchEnabled && !watchIntervalFallback ? watchedKettu : JSON.stringify(kettu);
+    const previousKettu = watchEnabled && !watchIntervalFallback ? attemptedKettuWatch : JSON.stringify(kettu);
     const kettuChanged = JSON.stringify(discoverKettuSources(normalizedClients, sourceOptions)) !== previousKettu;
     const fullScanDue = calendarChanged || acpPathsChanged || kettuChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
     // Smart mode trusts the watcher to say which clients moved. Without one it

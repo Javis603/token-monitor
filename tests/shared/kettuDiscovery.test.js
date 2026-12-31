@@ -260,6 +260,46 @@ test('a failed Today scan keeps the pending Kettu watcher replacement due', asyn
   assert.ok(watched.includes(sessions));
 });
 
+test('a persistent watcher failure does not turn idle Smart intervals into full scans', async t => {
+  const { options, mkdir, roots } = fixture(t);
+  mkdir('.codex', 'sessions');
+  let attempts = 0;
+  let scans = 0;
+  t.mock.method(require('../../src/shared/fileWatcher'), 'watch', () => {
+    attempts++;
+    throw new Error('watch unavailable');
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const handle = startCollector({ ...options, clients: 'codex', allTimeSince: '2024-01-01',
+    anchorPersistenceEnabled: false, historyEnabled: false, sessionActivityPolling: false,
+    watchEnabled: true, watchTriggersCollection: false, intervalRequiresActivity: true, intervalMs: 600000,
+    runTokscale: async () => { scans++; return { entries: [] }; },
+    onUpdate: () => {}, onError: assert.fail
+  });
+  t.after(async () => { handle.stop(); await handle.whenIdle(); });
+  async function idle() {
+    await handle.whenIdle();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await idle();
+  assert.equal(handle.getDiagnostics().lastWatchFailureCode, 'watcher-rebuild-failed');
+  const startupAttempts = attempts;
+  const initial = scans;
+  t.mock.timers.tick(600000);
+  await idle();
+  assert.equal(scans, initial);
+  await handle.tick('manual', { todayOnly: true });
+  assert.equal(attempts, startupAttempts);
+  roots('codex~work', 'sessions');
+  t.mock.timers.tick(600000);
+  await idle();
+  assert.equal(attempts, startupAttempts + 1);
+  assert.equal(scans, initial + 4);
+  t.mock.timers.tick(600000);
+  await idle();
+  assert.equal(scans, initial + 4);
+});
+
 test('retargeting a Kettu session tree invalidates the anchor and refreshes History', async t => {
   const { options, roots, mkdir } = fixture(t);
   const sessions = path.join(roots('codex~work'), 'sessions');

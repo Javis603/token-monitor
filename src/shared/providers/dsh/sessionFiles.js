@@ -153,7 +153,8 @@ function dshSessionFiles(root, observeDirectory) {
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (_) {
-      entries = [];
+      observeDirectory?.(root, dir, 'unreadable');
+      continue;
     }
     for (const entry of entries) {
       if (entry.isDirectory()) {
@@ -165,7 +166,7 @@ function dshSessionFiles(root, observeDirectory) {
       }
     }
     // A session directory may exist before its first transcript is flushed.
-    if (depth === DSH_SESSION_DIR_DEPTH && !byDir.has(dir)) observeDirectory?.(root, dir, true);
+    if (depth === DSH_SESSION_DIR_DEPTH && !byDir.has(dir)) observeDirectory?.(root, dir, 'empty');
   }
   const files = [];
   for (const [dir, names] of byDir) {

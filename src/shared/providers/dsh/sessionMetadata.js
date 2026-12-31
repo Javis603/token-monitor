@@ -69,8 +69,16 @@ function resolveSessionMetadata(sessionIds, context) {
       if (checked.has(root)) continue;
       checked.add(root);
       for (const [dir, fingerprint] of directories) {
-        const current = fingerprint === null ? preferredDshSessionFileInDirectory(dir) : parentFingerprint(dir);
-        if (current !== fingerprint) return true;
+        // A stat or names-only listing can succeed when reading Dirents fails.
+        // Retry only that listing until it recovers, even if the stat is stable.
+        if (fingerprint === 'unreadable') {
+          try { fs.readdirSync(dir, { withFileTypes: true }); }
+          catch { continue; }
+          return true;
+        }
+        if (fingerprint === 'empty') {
+          if (preferredDshSessionFileInDirectory(dir)) return true;
+        } else if (parentFingerprint(dir) !== fingerprint) return true;
       }
     }
     return false;
@@ -80,8 +88,8 @@ function resolveSessionMetadata(sessionIds, context) {
     const parents = new Map(roots.slice(0, -1).map(root => [root, new Map()]));
     const index = buildIndex({
       sessionsRoots: roots,
-      observeDirectory(root, dir, emptySession) {
-        parents.get(root)?.set(dir, emptySession ? null : parentFingerprint(dir));
+      observeDirectory(root, dir, state) {
+        parents.get(root)?.set(dir, state ?? parentFingerprint(dir));
       }
     });
     for (const key of fileCache.keys()) {

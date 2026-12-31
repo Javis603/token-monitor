@@ -186,6 +186,31 @@ test('DSH retries a higher-priority root created while indexing a Kettu session'
   assert.equal(read(options).title, 'native');
 });
 
+for (const reliable of [true, false]) {
+  test(`DSH retries a failed primary listing with ${reliable ? 'stat' : 'membership'} fingerprints`, (t) => {
+    const { primary, profile, write, read, walks } = kettuMetadataFixture(t);
+    write(primary, 'native');
+    write(profile, 'kettu');
+    const root = path.join(primary, 'sessions');
+    const readdir = fs.readdirSync;
+    let failing = true;
+    t.mock.method(fs, 'readdirSync', (dir, options) => {
+      if (failing && dir === root && options?.withFileTypes) {
+        throw Object.assign(new Error('transient listing failure'), { code: 'EIO' });
+      }
+      return readdir(dir, options);
+    });
+    const tick = () => read({ dshDirectoryFingerprintsReliable: reliable });
+    assert.equal(tick().title, 'kettu');
+    assert.equal(tick().title, 'kettu');
+    assert.equal(walks(), 1, 'a failed retry must not rebuild the index');
+    failing = false;
+    assert.equal(tick().projectLabel, 'native');
+    assert.equal(tick().title, 'native');
+    assert.equal(walks(), 2, 'recovery rebuilds once without a stat change');
+  });
+}
+
 test('DSH refreshes the project after a Kettu sessions link is retargeted', (t) => {
   const { home, profile, write, read } = kettuMetadataFixture(t);
   fs.mkdirSync(profile, { recursive: true });
