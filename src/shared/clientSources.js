@@ -395,11 +395,18 @@ function clientSourceRoots(clientsCsv, options = {}) {
   const exporter = copilotExporterWatch(home, env, platform);
   if (exporter) copilotRoots.push(['copilot-otel-exporter', exporter.dir, exporter.file]);
   add('copilot', ...copilotRoots);
-  // Pi and Oh My Pi are two products with two fixed roots. Oh My Pi reads
-  // PI_CODING_AGENT_DIR too, but so does Pi — which is exactly why Tokscale
-  // keeps its root fixed and ignores that variable for `omp`; mirror that here
-  // rather than inventing an env override the scan does not honor.
-  add('pi', ...simpleHostSourceRoots('pi', home));
+  // Pi and Oh My Pi have separate, fixed transcript roots. Pi Roam
+  // additionally scans all three profile layouts, including copied homes.
+  if (enabled.has('pi')) {
+    const roam = new Set([
+      path.join(tokscaleHome, 'Library', 'Application Support', 'Pi', 'pis'),
+      path.join(tokscaleHome, 'AppData', 'Local', 'Pi', 'pis'),
+      path.join(xdgHome, 'pi', 'pis')
+    ]);
+    if (platform === 'win32' && env.LOCALAPPDATA) roam.add(path.join(env.LOCALAPPDATA, 'Pi', 'pis'));
+    add('pi', ...simpleHostSourceRoots('pi', home),
+      ...[...roam].map(dir => ['pi-sessions', dir, null, true]));
+  }
   add('omp', ...simpleHostSourceRoots('omp', home));
   if (enabled.has('senpi')) add('senpi', ...(options.senpiSources || senpiWatchSources({ ...options, homeDir: home, env, platform })).roots);
   // Zed: tokscale reads the XdgData root on every platform AND the native macOS

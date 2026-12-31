@@ -1605,18 +1605,34 @@ test('an Fx model_call replaces the provisional row on disk and in the live over
   }
 });
 
-test('a lower same-model Fx total supersedes both maxima while unrelated clients keep theirs', () => {
+test('Fx retains the concrete model total when one of two sessions disappears', () => {
   const date = '2026-07-18';
-  const old = archivedFxDay(date, 'model', 100);
-  const next = captureDailyHistoryArchive(old, graph(date, [
-    client('fx', 'model', 90, 1, 1), client('codex', 'shared', 5, 1, 1)
-  ]));
+  const session = (sessionId, tokens) => ({
+    ...client('fx', 'model', tokens, tokens / 100, 1, { providerId: 'openai' }), sessionId
+  });
+  const surviving = session('first', 100);
+  const original = captureDailyHistoryArchive({}, graph(date, [surviving, session('second', 200)]));
+  const saved = captureLiveDailyHistory(original, {
+    totalTokens: 300, costUsd: 3, clients: { fx: 300 }, clientCosts: { fx: 3 },
+    clientModels: { fx: { model: 300 } }, clientModelCosts: { fx: { model: 3 } }
+  }, { todayKey: date });
+  const next = captureDailyHistoryArchive(saved, graph(date, [surviving]));
   for (const day of [next.days[date], next.liveDays[date]]) {
-    const rows = Object.values(day.observations);
-    assert.equal(rows.find(row => row.client === 'fx').tokens, 90);
-    assert.equal(rows.find(row => row.client === 'codex').tokens, 13);
+    const [row] = Object.values(day.observations);
+    assert.equal(row.tokens, 300);
+    assert.equal(row.cost, 3);
   }
-  assert.equal(historyFrom(graphFromDailyHistoryArchive([], next)).daily[0].tokens, 103);
+  assert.equal(Object.values(next.days[date].observations)[0].messages, 2);
+  assert.equal(historyFrom(graphFromDailyHistoryArchive([], next)).daily[0].tokens, 300);
+});
+
+test('a smaller Fx scan cannot claim unrelated provisional usage', () => {
+  const date = '2026-07-18';
+  const old = captureDailyHistoryArchive({}, graph(date, [
+    client('fx', 'model', 300, 3, 2), client('fx', 'fx-unknown', 20, 0, 0)
+  ]));
+  const next = captureDailyHistoryArchive(old, graph(date, [client('fx', 'model', 100, 1, 1)]));
+  assert.equal(historyFrom(graphFromDailyHistoryArchive([], next)).daily[0].tokens, 320);
 });
 
 test('Fx keeps the unclaimed remainder on its own day and leaves a legacy snapshot intact', () => {

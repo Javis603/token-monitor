@@ -359,15 +359,15 @@ function reconcileQoderLiveDay(liveDay, scanned) {
   return replaceLiveClient(liveDay, 'qoder', previous, incoming);
 }
 
-// Native Fx snapshots are cumulative. A later frame can revise a total
-// downward, or turn a provisional fx-unknown delta into a named model.
-// Retain other models and dates whose source no longer appears in the scan.
+// Fx can replace a provisional delta with a named model. Once attributed,
+// a daily row combines sessions without their IDs. A smaller rescan can
+// mean a missing log, so keep the usual maximum for each retained model.
 function reconcileFxDay(day, incoming, { live = false } = {}) {
   const previous = clientObservations(day.observations, 'fx');
   if (live && !previous.length) return day;
   const next = new Map(previous);
   const attributed = incoming.some(([key, row]) => row.modelId !== 'fx-unknown'
-    && row.tokens > 0 && row.tokens !== day.observations[key]?.tokens);
+    && row.tokens > num(day.observations[key]?.tokens));
   if (attributed) {
     for (const [key, row] of previous) {
       // The legacy snapshot fallback is identified as zai. It can coexist
@@ -375,7 +375,9 @@ function reconcileFxDay(day, incoming, { live = false } = {}) {
       if (row.modelId === 'fx-unknown' && (!row.providerId || row.providerId === 'unknown')) next.delete(key);
     }
   }
-  for (const [key, row] of incoming) next.set(key, row);
+  for (const [key, row] of incoming) {
+    if (shouldReplaceObservation(next.get(key), row)) next.set(key, row);
+  }
   if (live && next.size === previous.length && previous.every(([key, row]) => next.get(key)?.tokens === row.tokens)) {
     return day;
   }

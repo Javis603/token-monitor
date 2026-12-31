@@ -460,11 +460,10 @@ test('senpi watches the OmO tree and the legacy senpi root, and the agent dir re
 
 test('shared home-relative directories retain exact source roots, checks and watch candidates', () => {
   const homeDir = path.join(path.sep, 'tmp', 'source-home');
-  const clients = 'droid,qwen,pi,omp,commandcode';
+  const clients = 'droid,qwen,omp,commandcode';
   const expected = {
     droid: [{ id: 'droid-sessions', dir: path.join(homeDir, '.factory', 'sessions') }],
     qwen: [{ id: 'qwen-projects', dir: path.join(homeDir, '.qwen', 'projects') }],
-    pi: [{ id: 'pi-sessions', dir: path.join(homeDir, '.pi', 'agent', 'sessions') }],
     omp: [{ id: 'omp-sessions', dir: path.join(homeDir, '.omp', 'agent', 'sessions') }],
     commandcode: [{ id: 'commandcode-projects', dir: path.join(homeDir, '.commandcode', 'projects') }]
   };
@@ -477,6 +476,70 @@ test('shared home-relative directories retain exact source roots, checks and wat
       assert.deepEqual(clientSourceChecks(client, options)[client].map(({ id }) => id), roots.map(({ id }) => id));
       for (const { id } of roots) assert.ok(CLIENT_SOURCE_CHECK_IDS.includes(id));
     }
+  }
+});
+
+test('Pi watches transcripts and Pi Roam worker stores in every supported profile layout', () => {
+  const homeDir = path.resolve('pi-home');
+  const transcripts = path.join(homeDir, '.pi', 'agent', 'sessions');
+  const mac = path.join(homeDir, 'Library', 'Application Support', 'Pi', 'pis');
+  const windows = path.join(homeDir, 'AppData', 'Local', 'Pi', 'pis');
+  const linux = path.join(homeDir, '.local', 'share', 'pi', 'pis');
+  const xdg = path.join(homeDir, 'xdg');
+  const local = path.join(homeDir, 'local');
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    const roots = clientWatchCandidates('pi', { homeDir, platform, env: {} });
+    assert.deepEqual(roots.pi, [transcripts, mac, windows, linux]);
+    assert.deepEqual(clientSourceRoots('pi', { homeDir, platform, env: {} }).pi, [
+      { id: 'pi-sessions', dir: transcripts },
+      ...[mac, windows, linux].map(dir => ({ id: 'pi-sessions', dir, optional: true }))
+    ]);
+    const options = { homeDir, platform, env: { XDG_DATA_HOME: xdg, LOCALAPPDATA: local } };
+    const watched = clientWatchCandidates('pi', options);
+    const stores = [mac, windows, path.join(xdg, 'pi', 'pis')];
+    if (platform === 'win32') stores.push(path.join(local, 'Pi', 'pis'));
+    assert.deepEqual(watched.pi, [transcripts, ...stores]);
+    const ignore = { pi: watchIgnoreMatcher('pi', options) };
+    assert.deepEqual(clientsForWatchPath(path.join(transcripts, 'project', 'session.jsonl'), watched, ignore), ['pi']);
+    for (const root of stores) {
+      const file = path.join(root, 'agent-1', 'workers', 'session', 'store.sqlite');
+      for (const suffix of ['', '-wal', '-shm']) {
+        assert.deepEqual(clientsForWatchPath(file + suffix, watched), ['pi']);
+      }
+      assert.deepEqual(clientsForWatchPath(file, watched, ignore), ['pi']);
+      assert.deepEqual(clientsForWatchPath(file + '-wal', watched, ignore), ['pi']);
+      for (const relative of ['agent-1/server/store.sqlite', 'agent-1.migrating/workers/session/store.sqlite',
+        'agent-1/workers/session/backup/store.sqlite', 'agent-1/workers/session/other.sqlite']) {
+        assert.deepEqual(clientsForWatchPath(path.join(root, relative), watched, ignore), []);
+      }
+    }
+  }
+});
+
+test('Pi Roam alone enables the Pi source and restricts traversal to worker sessions', (t) => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-pi-roam-')));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const options = { homeDir, platform: 'win32', env: { LOCALAPPDATA: path.join(homeDir, 'AppData', 'Local') } };
+  const root = path.join(options.env.LOCALAPPDATA, 'Pi', 'pis');
+  const pi = path.join(root, 'default');
+  const workers = path.join(pi, 'workers');
+  const session = path.join(workers, 'session');
+  fs.mkdirSync(session, { recursive: true });
+  assert.equal(clientWatchCandidates('pi', options).pi.filter(dir => dir === root).length, 1);
+  assert.deepEqual(watchClientRootsForClients('pi', options).pi, [root]);
+  assert.deepEqual(clientSourceChecks('pi', options).pi, [{ id: 'pi-sessions', exists: true }]);
+  const ignore = watchIgnoreMatcher('pi', options);
+  for (const dir of [root, pi, workers, session]) assert.equal(ignore(dir), false);
+  const server = path.join(pi, 'server');
+  fs.mkdirSync(server);
+  assert.equal(ignore(server), true);
+  if (process.platform !== 'win32') {
+    const linked = path.join(workers, 'linked');
+    fs.symlinkSync(server, linked);
+    assert.equal(ignore(linked), true);
+    const store = path.join(session, 'store.sqlite');
+    fs.symlinkSync(path.join(server, 'store.sqlite'), store);
+    assert.equal(ignore(store), true);
   }
 });
 
