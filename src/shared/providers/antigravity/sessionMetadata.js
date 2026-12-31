@@ -6,12 +6,13 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { antigravityDataRoots } = require('./selfSync');
 const { discoverAntigravityAcpPaths } = require('./acpPaths');
+const { kettuPathsFor } = require('../../kettuPaths');
 const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const { normalizeSessionContext } = require('../../sessionContext');
 const { cliContextPath, readCliContext } = require('./cliContext');
-const { PLANNER_RESPONSE, resolveConversationDbs } = require('./sessionDetail');
+const { PLANNER_RESPONSE, conversationRoots, resolveConversationDbs } = require('./sessionDetail');
 const { openDb } = require('../../sqliteReadOnly');
 
 // Deferred like cursor: importing this resolver must not emit Node's
@@ -146,7 +147,9 @@ function extractSideQuestionTitles(rawSummary) {
   return titles;
 }
 
-function antigravityConversationSummaryCandidates({ home = os.homedir(), env = process.env, useEnvRoot = true, antigravityAcpPaths } = {}) {
+function antigravityConversationSummaryCandidates({
+  home = os.homedir(), env = process.env, useEnvRoot = true, antigravityAcpPaths, kettuPaths, platform
+} = {}) {
   const candidates = [];
   const explicit = typeof env.ANTIGRAVITY_HOME === 'string' ? env.ANTIGRAVITY_HOME.trim() : '';
   if (explicit) {
@@ -166,7 +169,8 @@ function antigravityConversationSummaryCandidates({ home = os.homedir(), env = p
   const acpDirs = Array.isArray(antigravityAcpPaths)
     ? antigravityAcpPaths
     : discoverAntigravityAcpPaths({ homeDir: home, env, useEnvRoot });
-  for (const dir of acpDirs) {
+  const agentDirs = kettuPathsFor('antigravity', { homeDir: home, env, useEnvRoot, kettuPaths, platform });
+  for (const dir of [...acpDirs, ...agentDirs]) {
     candidates.push(path.join(path.dirname(dir), 'conversation_summaries.db'));
   }
   return [...new Set(candidates)];
@@ -254,7 +258,10 @@ function readRecentTurns(home, deps, now, anchor) {
   const since = now - RUNNING_WINDOW_MS;
   const previousTurns = retainedTurnsByAnchor.get(anchor);
   const unreadableTurns = new Map();
-  for (const dbPath of antigravityConversationSummaryCandidates({ home, env: deps.env, antigravityAcpPaths: deps.antigravityAcpPaths })) {
+  const catalogs = antigravityConversationSummaryCandidates({
+    ...deps, home, env: deps.scopedHome ? {} : deps.env, useEnvRoot: !deps.scopedHome
+  });
+  for (const dbPath of catalogs) {
     if (!canReadTurns(dbPath)) continue;
     const stamp = databaseStamp(dbPath);
     let cached = recentTurnCache.get(dbPath);
@@ -459,6 +466,7 @@ function readUncataloguedTurns(sessionIds, context, sqlite, home, env) {
   const today = context.periods?.today?.sessions;
   const now = context.now ?? Date.now();
   const cache = context.deps?.antigravityConversationTurnCache || conversationTurnCache;
+  let roots;
   for (const sessionId of sessionIds) {
     const lastUsedAt = Date.parse(today?.[`antigravity:${sessionId}`]?.lastUsedAt);
     if (!(now - lastUsedAt <= RUNNING_WINDOW_MS)) continue;
@@ -466,7 +474,8 @@ function readUncataloguedTurns(sessionIds, context, sqlite, home, env) {
     // them on every watch tick would cost far more than the estimate saves.
     // A conversation copied between stores can continue in either copy. Any
     // unfinished copy keeps it open; an unreadable copy cannot vouch for an end.
-    const copies = resolveConversationDbs(sessionId, home, env, context.deps?.antigravityAcpPaths)
+    roots ??= conversationRoots(home, env, { ...context.deps, useEnvRoot: !context.deps?.scopedHome });
+    const copies = resolveConversationDbs(sessionId, roots)
       .map(dbPath => readConversationTurnEnded(dbPath, sqlite, cache));
     if (copies.includes(false)) readings.set(sessionId, false);
     else if (copies.length > 0 && !copies.includes(null)) readings.set(sessionId, true);
@@ -481,10 +490,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
   const home = context.home || os.homedir();
   const env = context.deps?.scopedHome ? {} : (context.deps?.env || process.env);
   const candidates = antigravityConversationSummaryCandidates({
+    ...context.deps,
     home,
     env,
-    useEnvRoot: !context.deps?.scopedHome,
-    antigravityAcpPaths: context.deps?.antigravityAcpPaths
+    useEnvRoot: !context.deps?.scopedHome
   });
   const cache = context.deps?.antigravityTitleCache || titleCache;
   const unresolved = new Set();

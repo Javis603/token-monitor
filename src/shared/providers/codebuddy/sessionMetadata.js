@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { findExtensionSessions } = require('./extension');
 const { findSessionFiles } = require('../../sessionFiles');
-const { codebuddyProjectsRoot } = require('./paths');
+const { codebuddyProjectsRoots } = require('./paths');
 const { findRecentSubagentSessionFiles, subagentParents } = require('./subagents');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const {
@@ -284,7 +284,9 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
 
 function resolveSessionMetadata(sessionIds, context) {
   return createProjectsResolver(
-    ({ home }) => [codebuddyProjectsRoot({ homeDir: home })],
+    ({ home, deps }) => codebuddyProjectsRoots({
+      homeDir: home, env: deps.env, platform: deps.platform, kettuPaths: deps.kettuPaths, useEnvRoots: !deps.scopedHome
+    }),
     { extension: true }
   )(sessionIds, context);
 }

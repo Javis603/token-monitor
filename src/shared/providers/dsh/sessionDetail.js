@@ -24,7 +24,7 @@
 const path = require('node:path');
 const { readDshTranscriptRecords } = require('./transcriptReader');
 const { makeTokens, groupEvents, filterExchangesByPeriod, distributeCost } = require('../../sessionDetail');
-const { dshSessionFiles, resolveDshSessionsRoot } = require('./sessionFiles');
+const { dshSessionFiles, resolveDshSessionsRoots } = require('./sessionFiles');
 
 function numberValue(value) {
   const parsed = Number(value || 0);
@@ -52,8 +52,7 @@ function promptFromContent(content) {
 }
 
 async function findDshSessionFile(sessionId, options = {}) {
-  const root = options.sessionsRoot || resolveDshSessionsRoot(options);
-  for (const filePath of dshSessionFiles(root)) {
+  for (const root of resolveDshSessionsRoots(options)) for (const filePath of dshSessionFiles(root)) {
     let id;
     try {
       for await (const record of readDshTranscriptRecords(filePath, { headerOnly: true })) {
@@ -221,10 +220,11 @@ function totalsOf(exchanges, sessionCost) {
   return { totalTokens, costUsd: numberValue(sessionCost), exchangeCount: exchanges.length, turnCount };
 }
 
-async function readDshSessionDetail({ sessionId, period = 'total', sessionCost = 0, home, env, platform, cwdDir, sessionsRoot, deps = {} }) {
+async function readDshSessionDetail({ sessionId, period = 'total', sessionCost = 0, home, env, useEnvRoots, platform, cwdDir, sessionsRoot, deps = {} }) {
   const options = {
     homeDir: home,
     env: env || deps.env || process.env,
+    useEnvRoots,
     platform: platform || deps.platform || process.platform,
     cwdDir: cwdDir || deps.cwdDir || process.cwd(),
     ...(sessionsRoot ? { sessionsRoot } : {})

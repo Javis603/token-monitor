@@ -7,7 +7,7 @@ const {
   preferredDshSessionFileInDirectory,
   readDshSessionHeader,
   readDshSessionState,
-  resolveDshSessionsRoot
+  resolveDshSessionsRoots
 } = require('./sessionFiles');
 const { shouldReadSessionContext } = require('../../sessionContext');
 
@@ -37,18 +37,23 @@ function resolveSessionMetadata(sessionIds, context) {
   // the whole DSH sessions tree.
   const directoryFingerprintsReliable = deps.dshDirectoryFingerprintsReliable
     ?? (process.platform !== 'win32');
-  // A scoped home is a WSL distro. Host DSH_HOME must never redirect this
-  // lookup away from that distro, matching tokscale's use_env_roots: false.
-  const env = deps.scopedHome ? {} : (deps.env || process.env);
-  const root = resolveDshSessionsRoot({ homeDir: home, env, platform: deps.platform });
-  const cacheKey = (id) => `${root}\u0000${id}`;
-  const unresolvedIds = [...sessionIds].filter((id) => !fileCache.has(cacheKey(id)));
-  if (unresolvedIds.length > 0) {
+  const roots = resolveDshSessionsRoots({
+    homeDir: home, env: deps.env, platform: deps.platform, kettuPaths: deps.kettuPaths, useEnvRoots: !deps.scopedHome
+  });
+  // A migrated profile can leave its old, still readable file behind. Rebuild
+  // the index on a root change without retaining one cache per configuration.
+  const sources = JSON.stringify(roots);
+  const cacheKey = (id) => `${roots[0]}\u0000${id}`;
+  const cached = (key) => {
+    const entry = fileCache.get(key);
+    return entry?.sources === sources ? entry : undefined;
+  };
+  if ([...sessionIds].some(id => !cached(cacheKey(id)))) {
     const buildIndex = deps.indexDshSessionHeaders || indexDshSessionHeaders;
-    const index = buildIndex({ homeDir: home, env, platform: deps.platform });
+    const index = buildIndex({ sessionsRoots: roots });
     for (const [sessionId, indexedEntry] of index) {
       const key = cacheKey(sessionId);
-      if (fileCache.has(key)) continue;
+      if (cached(key)) continue;
       const directory = path.dirname(indexedEntry.filePath);
       // Capture this before the final per-directory selection. A generation
       // created during the whole-tree index is selected now; one landing after
@@ -67,13 +72,13 @@ function resolveSessionMetadata(sessionIds, context) {
         const stat = fs.statSync(entry.filePath);
         statFingerprint = `${stat.size}:${stat.mtimeMs}`;
       } catch (_) { /* file vanished mid-scan */ }
-      fileCache.set(key, { ...entry, statFingerprint, directoryFingerprint });
+      fileCache.set(key, { ...entry, sources, statFingerprint, directoryFingerprint });
     }
   }
 
   for (const sessionId of sessionIds) {
     const key = cacheKey(sessionId);
-    let entry = fileCache.get(key);
+    let entry = cached(key);
     if (!entry) continue;
     const directoryFingerprint = directoryStatFingerprint(path.dirname(entry.filePath));
     const directoryFingerprintChanged = directoryFingerprint
@@ -85,6 +90,7 @@ function resolveSessionMetadata(sessionIds, context) {
         const preferredHeader = readDshSessionHeader(preferredPath);
         if (preferredHeader?.id === sessionId) {
           entry = {
+            sources,
             filePath: preferredPath,
             createdAt: preferredHeader.createdAt,
             cwd: preferredHeader.cwd,

@@ -1897,6 +1897,28 @@ test('Antigravity reads a conversation database only for a recent uncatalogued t
   assert.deepEqual(run(month), [0, undefined], 'not in today');
 });
 
+test('Kettu Antigravity reads titles and uncatalogued turns only from the selected host roots', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t, '.kettu/agents/antigravity~one/.gemini/antigravity-cli');
+  const conversation = uncataloguedConversation(store);
+  conversation.step.run(0, 15, 3);
+  const now = Date.now();
+  const timestamp = new Date(now).toISOString();
+  addParentSummaryColumns(store.db).putSummary.run(
+    'main', 'Isolated title', '', null, timestamp, null, null, 'CASCADE_RUN_STATUS_RUNNING', 1, timestamp, null
+  );
+  const periods = sideQuestionPeriods(conversation.key, conversation.id, new Date(now).toISOString());
+  const read = (options) => resolveSessionMetadata(new Set(['main', conversation.id]), {
+    home: store.home, now, periods, deps: { ...store.deps, antigravityAcpPaths: [], ...options }
+  });
+  const result = read({});
+  assert.equal(result.get('main')?.title, 'Isolated title');
+  assert.equal(result.get(conversation.id)?.turnEnded, true);
+  assert.equal(readRecentTurns(store.home, store.deps, now).get('main')?.turnEnded, false);
+  assert.equal(readRecentTurns(store.home, { ...store.deps, kettuPaths: {} }, now).size, 0);
+  assert.equal(read({ kettuPaths: {} }).size, 0);
+  assert.equal(read({ scopedHome: true }).size, 0);
+});
+
 test('Antigravity caches uncatalogued turn readings per database fingerprint and fails open', { skip: !sqlite }, (t) => {
   const store = summaryStore(t);
   const conversation = uncataloguedConversation(store);

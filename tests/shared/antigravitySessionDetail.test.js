@@ -206,6 +206,28 @@ test('an explicit generation timestamp takes precedence when filtering usage by 
   assert.equal(after.exchanges[0].turns[0].timestamp, start.toISOString());
 });
 
+test('Kettu Antigravity details ignore agent homes on scoped lookups', (t) => {
+  const home = tempHome(t);
+  sample(path.join(home, '.kettu', 'agents', 'antigravity~one', '.gemini', 'antigravity-cli', 'conversations'));
+  const args = { client: 'antigravity', sessionId, home, env: {}, period: 'allTime' };
+  assert.equal(readSessionDetail(args).totals.totalTokens, 292);
+  assert.equal(readSessionDetail({ ...args, useEnvRoots: false }).found, false);
+});
+
+test('Antigravity archive reconciliation matches a native parent to a live Kettu fork', (t) => {
+  const { resolveAntigravityForkParents } = require('../../src/shared/providers/antigravity/archiveReconciliation');
+  const homeDir = tempHome(t);
+  const root = path.join(homeDir, '.gemini', 'antigravity-cli', 'conversations');
+  const parent = '91f29005-f0a2-466e-a9c8-f8f4773e7702';
+  const file = writeDb(root, (_, generations) => generations.run(0, generation('shared', 30)));
+  fs.renameSync(file, path.join(root, parent + '.db'));
+  writeDb(path.join(homeDir, '.kettu', 'agents', 'antigravity~one', '.gemini', 'antigravity-cli', 'conversations'), (_, generations) => {
+    generations.run(0, generation('shared', 30));
+    generations.run(1, generation('unique', 60));
+  });
+  assert.equal(resolveAntigravityForkParents([parent], [sessionId], { homeDir, env: {} }).get(parent), sessionId);
+});
+
 test('Antigravity reads nested custom scan roots without using them for scoped homes', (t) => {
   const home = tempHome(t);
   const extra = path.join(home, 'extra');

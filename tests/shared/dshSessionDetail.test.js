@@ -7,6 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { readDshSessionDetail, parseDshDetailEvents } = require('../../src/shared/providers/dsh/sessionDetail');
+const { resolveSessionDetailForPlatform } = require('../../src/shared/sessionDetailResolver');
 
 const BASE_TIME = Date.parse('2026-08-15T10:00:00Z');
 
@@ -105,6 +106,28 @@ function writeFixture(root, sessionId, lines, filename = 'session.jsonl') {
   fs.writeFileSync(path.join(dir, filename), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);
   return dir;
 }
+
+test('DSH detail searches Kettu after DSH_HOME and skips it for explicit roots and scoped homes', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-detail-kettu-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const options = { home, sessionId: 'shared', env: { DSH_HOME: path.join(home, 'primary') } };
+  const primary = path.join(options.env.DSH_HOME, 'sessions');
+  function write(root, inputTokens) {
+    writeFixture(root, options.sessionId, [
+      sessionHeader({ id: options.sessionId }),
+      assistantMessage({ seq: 1, usage: { inputTokens } })
+    ], 'session.v3.jsonl');
+  }
+  write(path.join(home, '.kettu', 'agents', 'deepseek~one', 'sessions'), 47);
+  assert.equal((await readDshSessionDetail(options)).totals.totalTokens, 47);
+  const fallback = await resolveSessionDetailForPlatform({ client: 'dsh', sessionId: options.sessionId }, {
+    env: {}, platform: 'win32', homedir: () => path.join(home, 'native'), wslUsageHomes: () => [home]
+  });
+  assert.equal(fallback.found, false);
+  assert.equal((await readDshSessionDetail({ ...options, sessionsRoot: primary })).found, false);
+  write(primary, 16);
+  assert.equal((await readDshSessionDetail(options)).totals.totalTokens, 16);
+});
 
 test('readDshSessionDetail groups a real prompt with its reply and extracts tool calls', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-detail-'));

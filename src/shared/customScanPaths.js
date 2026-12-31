@@ -4,10 +4,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { tokscaleHomeDir } = require('./tokscaleConfig');
+const { isKettuProfile, kettuPathsFor } = require('./kettuPaths');
 const { profileOnlyAcpPaths } = require('./providers/antigravity/acpPaths');
 const { CLIENT_IDS, FORK_ONLY_CLIENT_IDS } = require('./clientCatalog');
 const { LEGACY_CLIENT_ID_ALIASES } = require('./clientTracking');
-const { tokscaleCustomScanClientIds } = require('./tokscaleClientMapping');
+const { TOKSCALE_CLIENT_ALIASES, tokscaleCustomScanClientIds } = require('./tokscaleClientMapping');
 
 const MAX_CUSTOM_SCAN_PATHS = 64;
 const MAX_CUSTOM_SCAN_PATHS_PER_CLIENT = 16;
@@ -132,7 +133,24 @@ function customScanPathsFingerprint(value, options = {}) {
 }
 
 function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
-  const entries = customScanPathEntries(value, options);
+  const entries = customScanPathEntries(value, options)
+    .filter(({ client, dir }) => !isKettuProfile(client, dir, options.kettuPaths));
+  const hasKettu = Object.keys(options.kettuPaths || {}).length > 0;
+  if (inherited && hasKettu) {
+    const extensionDirs = [];
+    inherited = String(inherited).split(',').filter(entry => {
+      const sep = entry.indexOf(':');
+      if (sep < 0) return true;
+      const id = entry.slice(0, sep).trim();
+      const client = TOKSCALE_CLIENT_ALIASES.antigravity.includes(id) ? 'antigravity' : id;
+      const dir = entry.slice(sep + 1).trim();
+      if (isKettuProfile(client, dir, options.kettuPaths)) return false;
+      // CLI and extension are distinct parsers even for the same physical DB.
+      if (id === 'antigravity-extension' && dir && options.kettuPaths.antigravity) extensionDirs.push(dir);
+      return true;
+    }).join(',');
+    if (extensionDirs.length) options = { ...options, extensionDirs };
+  }
   const additions = entries.flatMap(({ client, dir }) =>
     suppressedCustomScanIds(client, dir, options).map(id => ({ id, dir }))
   );
@@ -143,7 +161,47 @@ function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
       dirContains(canonicalDir(entry.dir, options), target, path.win32))) continue;
     if (!coveredByAntigravityExtension(target, options)) additions.push({ id: 'antigravity-cli', dir });
   }
+  if (hasKettu) addKettuScanPaths(additions, inherited, options);
   return [String(inherited || '').trim(), ...additions.map(({ id, dir }) => `${id}:${dir}`)].filter(Boolean).join(',');
+}
+
+// Discovered trees are independent of the user's custom path limits. Match
+// the scanner's native roots, plus recursive user roots and their aliases.
+function addKettuScanPaths(additions, inherited, options) {
+  const mod = platformPath(options.platform || process.platform);
+  const env = options.env || process.env;
+  const home = tokscaleHomeDir({ ...options, homeDir: options.home });
+  const codex = env.CODEX_HOME?.trim() || mod.join(home, '.codex');
+  const claude = env.CLAUDE_CONFIG_DIR?.trim() || mod.join(home, '.claude');
+  const gemini = env.GEMINI_CLI_HOME?.trim() || mod.join(home, '.gemini');
+  const native = {
+    codex: [mod.join(codex, 'sessions'), mod.join(codex, 'archived_sessions')],
+    claude: [mod.join(claude, 'projects'), mod.join(claude, 'transcripts')],
+    codebuddy: [mod.join(home, '.codebuddy', 'projects')],
+    dsh: [mod.join(env.DSH_HOME?.trim() || mod.join(home, '.dsh'), 'sessions')],
+    'antigravity-cli': [mod.join(gemini, 'antigravity-cli', 'conversations'), ...(options.antigravityAcpPaths || [])]
+  };
+  for (const client of Object.keys(options.kettuPaths)) {
+    const id = client === 'antigravity' ? 'antigravity-cli' : client;
+    const roots = [...native[id], ...additions.filter(entry => entry.id === id).map(entry => entry.dir)];
+    for (const entry of String(inherited || '').split(',')) {
+      const sep = entry.indexOf(':');
+      if (sep !== -1 && entry.slice(0, sep).trim() === id) roots.push(entry.slice(sep + 1).trim());
+    }
+    const covered = roots.filter(Boolean).map(dir => canonicalDir(dir, options));
+    for (const dir of kettuPathsFor(client, options)) {
+      const target = canonicalDir(dir, options);
+      if (client === 'antigravity') {
+        // Tokscale infers the sibling brain/ transcript fallback only from
+        // conversations/ itself or its direct parent. A wider CLI root still
+        // needs the precise path. Tokscale deduplicates DBs within one parser.
+        if (covered.some(root => root === target || root === mod.dirname(target))
+          || coveredByAntigravityExtension(target, options)) continue;
+      } else if (covered.some(root => dirContains(root, target, mod))) continue;
+      additions.push({ id, dir });
+      covered.push(target);
+    }
+  }
 }
 
 function platformPath(platform) {
@@ -195,8 +253,8 @@ function additionalAntigravityExtensionDirs(options = {}) {
 
 function coveredByAntigravityExtension(target, options) {
   const mod = platformPath(options.platform || process.platform);
-  return antigravityExtensionDirs({ ...options, homeDir: options.home }, true)
-    .some(root => dirContains(canonicalDir(root, options), target, mod));
+  const native = antigravityExtensionDirs({ ...options, homeDir: options.home }, true);
+  return [...native, ...(options.extensionDirs || [])].some(root => dirContains(canonicalDir(root, options), target, mod));
 }
 
 // Persisted Antigravity roots may name the built-in extension directory: before

@@ -86,6 +86,39 @@ test('DSH project metadata survives cached reads and a Projects opt-out', (t) =>
   }
 });
 
+test('DSH metadata follows Kettu profile changes across ticks and keeps scoped homes separate', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-dsh-kettu-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const agents = path.join(home, '.kettu', 'agents');
+  const dshSessionFileCache = new Map();
+  function write(profile, name) {
+    const dir = path.join(profile, 'sessions', 'project', 'shared');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'session.v4.jsonl'), [
+      { type: 'session', id: 'shared', cwd: `/work/${name}`, createdAt: 1750000000000 },
+      { type: 'session/title', data: { title: name } }
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  }
+  function read(options = {}) {
+    const row = { client: 'dsh', sessionId: 'shared' };
+    applySessionMetadata({ today: { sessions: { 'dsh:shared': row } } }, home, {
+      env: {}, dshSessionFileCache, ...options
+    });
+    return row;
+  }
+  const old = path.join(agents, 'deepseek~one');
+  write(old, 'first');
+  assert.equal(read().title, 'first');
+  assert.equal(read({ scopedHome: true }).title, undefined);
+  const moved = path.join(home, 'relocated');
+  write(moved, 'second');
+  const kettuPaths = { dsh: [{ profile: moved, dirs: [path.join(moved, 'sessions')] }] };
+  assert.equal(read({ kettuPaths }).projectLabel, 'second');
+  assert.equal(read({ kettuPaths }).title, 'second');
+  assert.equal(read({ kettuPaths, scopedHome: true }).title, undefined);
+  assert.equal(read({ kettuPaths: {} }).title, undefined);
+});
+
 test('DSH project metadata uses the preferred generation when it replaces a cached legacy log', (t) => {
   const fixture = metadataFixture(t, '/work/stale');
   assert.equal(fixture.read().projectLabel, 'stale');

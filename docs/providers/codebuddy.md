@@ -45,12 +45,12 @@ accounting and must never be merged into the parent — that would double-count.
 `CODEBUDDY_CONFIG_DIR` is deliberately **not** consulted, even though the CLI
 resolves its config directory from it. The pinned tokscale declares no override
 for this client: its table spells the root as a bare `.codebuddy/projects`,
-where Claude and Codex carry `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. Following the
-client instead of the scan would let the local readers answer for sessions
-nothing reported, and one session could then take its usage from one root and
-its title or transcript from another. A relocated root therefore keeps token
-usage and loses title/Session Detail, exactly as `providers/droid/sessionMetadata.js`
-documents for `FACTORY_HOME_OVERRIDE`.
+where Claude and Codex carry `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+
+Metadata and Session Detail search [Kettu profiles](../architecture/collection.md#kettu-profiles)
+after `~/.codebuddy/projects`. Named transcripts take precedence across all roots
+before the sub-agent lookup. Other relocated roots still lack local title and
+Session Detail lookup.
 
 The scan also counts CodeBuddy IDE / VS Code extension logs
 (`codebuddy-extension-log`, `CodeBuddy CN`, `CodeBuddyIDE`). When no CLI

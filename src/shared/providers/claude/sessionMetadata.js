@@ -1116,7 +1116,10 @@ function resolveSessionMetadata(sessionIds, context) {
     missingIds.delete(id);
   }
   const extraRoots = claudeExtraSessionRoots({
+    homeDir: home,
     env: deps.env,
+    platform: deps.platform,
+    kettuPaths: deps.kettuPaths,
     useEnvRoots: !deps.scopedHome,
     customScanPaths: deps.customScanPaths
   });

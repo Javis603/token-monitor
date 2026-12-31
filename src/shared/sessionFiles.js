@@ -4,8 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
+const { kettuPathsFor } = require('./kettuPaths');
 const { claudeExtraSessionRoots, claudeSessionRoots } = require('./providers/claude/paths');
-const { codebuddyProjectsRoot } = require('./providers/codebuddy/paths');
+const { codebuddyProjectsRoots } = require('./providers/codebuddy/paths');
 const { resolvePiSessionsDir } = require('./providers/pi/paths');
 const { resolveOmpSessionsDir } = require('./providers/omp/paths');
 const { findOmpSubagentSessionFile } = require('./providers/omp/subagents');
@@ -66,7 +67,7 @@ function findSessionFiles(root, sessionIds, { maxDepth = Infinity, maxEntries = 
 const CLAUDE_EXTRA_WALK_OPTIONS = {
   maxDepth: 32,
   maxEntries: 100_000,
-  skipDirectories: new Set(['subagents', 'model-calls'])
+  skipDirectories: new Set(['subagents', 'model-calls', '.kettu-usage-probe'])
 };
 
 function findClaudeExtraSessionFiles(root, sessionIds) {
@@ -124,7 +125,10 @@ function codexSessionHomes(options = {}) {
     return separator !== -1 && entry.slice(0, separator).trim() === 'codex'
       ? entry.slice(separator + 1).trim() : '';
   });
-  const extra = [...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir));
+  // Kettu discovery returns the transcript trees. Both share their parent's
+  // thread catalog, including profiles with only archived rollouts left.
+  const kettu = kettuPathsFor('codex', options).map(dir => path.dirname(dir));
+  const extra = [...configured, ...inherited, ...kettu].filter(Boolean).map((dir) => path.resolve(dir));
   return [...new Set([primary, ...extra])];
 }
 
@@ -201,11 +205,7 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
       env: options.env,
       useEnvRoots: options.useEnvRoots
     });
-    const extraRoots = claudeExtraSessionRoots({
-      env: options.env,
-      useEnvRoots: options.useEnvRoots,
-      customScanPaths: options.customScanPaths
-    });
+    const extraRoots = claudeExtraSessionRoots({ ...options, homeDir: home });
     for (const root of [projects, transcripts]) {
       const file = findSessionFiles(root, [id]).get(id);
       if (file) return file;
@@ -216,8 +216,9 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
     }
     return '';
   }
-  if (client === 'codebuddy') {
-    const projectsRoot = codebuddyProjectsRoot({ homeDir: home });
+  if (client === 'codebuddy' || client === 'workbuddy') {
+    const roots = client === 'codebuddy'
+      ? codebuddyProjectsRoots({ ...options, homeDir: home }) : workbuddyProjectsRoots(home);
     // A sub-agent conversation is the scan's own reported session, but its file
     // is named after the agent id, so the name-based lookup cannot find it. The
     // fallback reads the first record of each sub-agent transcript and runs only
@@ -225,12 +226,6 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
     // to its own transcript. The collector's per-tick path has its own bounded
     // lookup in the same module. Sub-agent usage stays the scan's
     // separate sessions; nothing here merges it into the parent.
-    return findSessionFiles(projectsRoot, [id]).get(id)
-      || findSubagentSessionFile(projectsRoot, id, { fs: options.fs })
-      || '';
-  }
-  if (client === 'workbuddy') {
-    const roots = workbuddyProjectsRoots(home);
     for (const root of roots) {
       const found = findSessionFiles(root, [id]).get(id);
       if (found) return found;
@@ -242,10 +237,7 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
     return '';
   }
   if (client === 'codex') {
-    const homes = codexSessionHomes({
-      homeDir: home, env: options.env, useEnvRoot: options.useEnvRoots,
-      codexHome: options.codexHome, customScanPaths: options.customScanPaths
-    });
+    const homes = codexSessionHomes({ ...options, homeDir: home, useEnvRoot: options.useEnvRoots });
     for (const codexHome of homes) {
       const file = codexSessionFile(home, id, { codexHome }) || findCodexSessionFiles(codexHome, [id]).get(id);
       if (file) return file;

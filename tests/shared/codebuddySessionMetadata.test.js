@@ -7,6 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { applySessionMetadata, projectIdentity } = require('../../src/shared/sessionMetadata');
+const { resolveSessionFile } = require('../../src/shared/sessionFiles');
 const { readSessionMetadata } = require('../../src/shared/providers/codebuddy/sessionMetadata');
 
 const tmpDirs = [];
@@ -159,6 +160,37 @@ test('caches by file identity, size and mtime, and refreshes on append', () => {
   const refreshed = readSessionMetadata(file, { cache });
   assert.equal(refreshed.title, 'after');
   assert.equal(refreshed.turnEnded, false);
+});
+
+test('CodeBuddy finds Kettu transcripts and recent sub-agents only for native lookups', () => {
+  const home = fs.realpathSync.native(tmpDir('codebuddy-kettu-'));
+  const dir = path.join(home, '.kettu', 'agents', 'codebuddy~one', 'projects', 'workspace');
+  const child = path.join(dir, 'parent', 'subagents', 'agent-a.jsonl');
+  const parent = path.join(dir, 'parent.jsonl');
+  fs.mkdirSync(path.dirname(child), { recursive: true });
+  fs.writeFileSync(parent, [title('Kettu'), assistant('completed')].join('\n'));
+  fs.writeFileSync(child, JSON.stringify({ type: 'message', role: 'assistant', status: 'completed', sessionId: 'child' }));
+  function read(scopedHome = false) {
+    const sessions = {
+      'codebuddy:parent': { client: 'codebuddy', sessionId: 'parent' },
+      'codebuddy:child': { client: 'codebuddy', sessionId: 'child', lastUsedAt: new Date().toISOString() }
+    };
+    applySessionMetadata({ today: { sessions } }, home, { env: {}, scopedHome });
+    return sessions;
+  }
+  const native = read();
+  assert.equal(native['codebuddy:parent'].title, 'Kettu');
+  assert.equal(native['codebuddy:child'].turnEnded, true);
+  assert.equal(resolveSessionFile('codebuddy', 'parent', home, { env: {} }), parent);
+  assert.equal(resolveSessionFile('codebuddy', 'child', home, { env: {} }), child);
+  const scoped = read(true);
+  assert.equal(scoped['codebuddy:parent'].title, undefined);
+  assert.equal(scoped['codebuddy:child'].turnEnded, undefined);
+  assert.equal(resolveSessionFile('codebuddy', 'child', home, { env: {}, useEnvRoots: false }), '');
+  const primary = path.join(home, '.codebuddy', 'projects', 'workspace');
+  fs.mkdirSync(primary, { recursive: true });
+  fs.writeFileSync(path.join(primary, 'parent.jsonl'), title('Primary'));
+  assert.equal(read()['codebuddy:parent'].title, 'Primary');
 });
 
 test('decorates a session row through the shared metadata pass', () => {

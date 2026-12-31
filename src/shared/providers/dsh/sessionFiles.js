@@ -27,6 +27,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { resolveDshSessionsDir } = require('./paths');
+const { kettuPathsFor } = require('../../kettuPaths');
 
 // The session header is a single small JSON record and always the first
 // thing written, so a bounded head-read is enough to reach it even on a
@@ -119,10 +120,15 @@ function resolveDshSessionsRoot(options = {}) {
   // matching how ./paths.js itself treats `platform`.
   const pathImpl = platform === 'win32' ? path.win32 : path.posix;
   return pathImpl.normalize(resolveDshSessionsDir({
-    env: options.env || process.env,
+    env: options.useEnvRoots === false ? {} : options.env || process.env,
     homeDir: options.homeDir || os.homedir(),
     platform
   }));
+}
+
+function resolveDshSessionsRoots(options = {}) {
+  if (options.sessionsRoot) return [options.sessionsRoot];
+  return [...new Set([resolveDshSessionsRoot(options), ...kettuPathsFor('dsh', options)])];
 }
 
 function dshSessionFiles(root) {
@@ -557,9 +563,9 @@ function readDshSessionHeader(filePath) {
 // for *each* wanted id degrades to O(ids x files), where this is O(files)
 // regardless of how many ids are being looked up.
 function indexDshSessionHeaders(options = {}) {
-  const root = options.sessionsRoot || resolveDshSessionsRoot(options);
+  const roots = options.sessionsRoots || resolveDshSessionsRoots(options);
   const index = new Map();
-  for (const filePath of dshSessionFiles(root)) {
+  for (const root of roots) for (const filePath of dshSessionFiles(root)) {
     const header = readDshSessionHeader(filePath);
     // First wins: dshSessionFiles() lists a session's live transcript first, and a
     // v3 upgrade leaves an older re-encode of the same id right beside it.
@@ -582,6 +588,7 @@ module.exports = {
   readDshSessionHeader,
   readDshSessionState,
   resolveDshSessionsRoot,
+  resolveDshSessionsRoots,
   scanZstdFrames,
   zstdAvailable
 };

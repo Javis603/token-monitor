@@ -24,6 +24,7 @@ const { tokscalePackageNameForPlatform } = require('./tokscalePlatform');
 const {
   createTokscaleCapabilityResolver, filterSupportedClients, parseRejectedClientCapabilities
 } = require('./tokscaleCapabilities');
+const { discoverKettuSources } = require('./kettuPaths');
 const { normalizeCustomScanPaths, customScanPathsFingerprint, tokscaleExtraDirsEnv } = require('./customScanPaths');
 const { TOKSCALE_CLIENT_ALIASES, tokscaleScanClientIds } = require('./tokscaleClientMapping');
 const {
@@ -252,9 +253,10 @@ function tokscaleCommand(options = {}) {
   const customExtraDirs = tokscaleExtraDirsEnv(
     options.customScanPaths,
     process.env.TOKSCALE_EXTRA_DIRS,
-    { platform: options.platform || process.platform, home: options.homeDir, env: options.env, antigravityAcpPaths: options.antigravityAcpPaths }
+    { platform: options.platform || process.platform, home: options.homeDir, env: options.env,
+      antigravityAcpPaths: options.antigravityAcpPaths, kettuPaths: options.kettuPaths }
   );
-  const extraDirsEnv = customExtraDirs
+  const extraDirsEnv = customExtraDirs || process.env.TOKSCALE_EXTRA_DIRS
     ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }
     : process.env;
   // Even an offline/local report can otherwise trigger CLI desktop discovery.
@@ -437,6 +439,7 @@ function runTokscale({
   onTerminationUnconfirmed,
   customScanPaths,
   antigravityAcpPaths,
+  kettuPaths,
   homeDir,
   offlinePricing = false,
   workspaces = true,
@@ -450,7 +453,7 @@ function runTokscale({
   leadingFlags = []
 }) {
   throwIfAborted(signal);
-  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
+  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, kettuPaths, homeDir });
   if (liveScan) command.env = liveScanEnvironment(command.env);
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve(emptyResult);
@@ -573,9 +576,9 @@ async function runTokscaleWindows({ windows, flags = [], ...input }) {
   return json.windows;
 }
 
-function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, kettuPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
   throwIfAborted(signal);
-  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
+  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, kettuPaths, homeDir });
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve({ contributions: [] });
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
@@ -1069,6 +1072,9 @@ async function collectUsageOnce(options) {
   const { clients, allTimeSince, commandTimeoutMs, deviceId, agentVersion = appVersion(), agentRuntime = '' } = options;
   const normalizedClients = normalizeClientsCsv(clients);
   const antigravityAcpPaths = options.antigravityAcpPaths ?? antigravityAcpScanPaths(normalizedClients, options);
+  const kettuPaths = options.kettuPaths ?? discoverKettuSources(normalizedClients, {
+    ...options, env: options.env || options.sessionMetadataDeps?.env
+  }).paths;
   const allTimeTimeoutMs = allTimeScanTimeoutMs(options);
   // One snapshot, one instant: capture the clock before any tokscale scan and
   // reuse it for the today-window key and updatedAt, so a collection that
@@ -1141,9 +1147,9 @@ async function collectUsageOnce(options) {
       && normalizeClientsCsv(input.clients).split(',').includes('cursor');
     const scanInput = includesCursor ? { ...input, clients: withoutCursor(input.clients) }
       : cursorSnapshot && input.flags.includes('--home') ? { ...input, offline: true } : input;
-    const scanAcpPaths = input.flags.includes('--home') ? [] : antigravityAcpPaths;
+    const hostSources = input.flags.includes('--home') ? { antigravityAcpPaths: [], kettuPaths: {} } : { antigravityAcpPaths, kettuPaths };
     const json = scanInput.clients
-      ? await runTokscaleScan({ ...scanInput, antigravityAcpPaths: scanAcpPaths, timeZone: periodWindows.timeZone })
+      ? await runTokscaleScan({ ...scanInput, ...hostSources, timeZone: periodWindows.timeZone })
       : { entries: [] };
     assertCollectionCalendar();
     const period = input.flags.includes('--today') ? 'today' : input.flags.includes('--month') ? 'month' : 'allTime';
@@ -1175,7 +1181,7 @@ async function collectUsageOnce(options) {
     const reports = scanClients
       ? await runTokscaleWindowsScan({
         clients: scanClients, windows, commandTimeoutMs: allTimeTimeoutMs, signal, timeZone: periodWindows.timeZone,
-        ...(home ? { flags: ['--home', home], antigravityAcpPaths: [], offline: Boolean(cursorSnapshot) } : { antigravityAcpPaths })
+        ...(home ? { flags: ['--home', home], antigravityAcpPaths: [], kettuPaths: {}, offline: Boolean(cursorSnapshot) } : { antigravityAcpPaths, kettuPaths })
       })
       : Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]));
     if (!reports) return null;
@@ -1202,7 +1208,7 @@ async function collectUsageOnce(options) {
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-graph')
   }));
   const runGraphFn = async (input) => {
-    const graph = await runGraphScan({ ...input, antigravityAcpPaths, timeZone: periodWindows.timeZone });
+    const graph = await runGraphScan({ ...input, antigravityAcpPaths, kettuPaths, timeZone: periodWindows.timeZone });
     assertCollectionCalendar();
     return graph;
   };
@@ -1220,6 +1226,7 @@ async function collectUsageOnce(options) {
     env: options.env || options.sessionMetadataDeps?.env,
     customScanPaths: options.customScanPaths,
     antigravityAcpPaths,
+    kettuPaths,
     metadataCache: new Map(),
     resolvedSessionKeys: new Set(),
     attemptedSessionKeys: new Set(),
@@ -1743,6 +1750,7 @@ async function collectUsageOnce(options) {
   const sourceChecks = clientSourceChecks(normalizedClients, {
     customScanPaths: options.customScanPaths,
     antigravityAcpPaths,
+    kettuPaths,
     env: options.env,
     homeDir: options.homeDir,
     platform: platformValue,
@@ -1906,7 +1914,7 @@ async function collectUsageOnce(options) {
   const activityProviders = sessionActivityProvidersFor(trackedClientSet);
   const activityOptions = activityProviders.length ? activityReadOptions(options, {
     env: options.env || options.sessionMetadataDeps?.env, homeDir: options.homeDir || os.homedir(),
-    customScanPaths: options.customScanPaths, platform: options.platform, now: activityObservedAt
+    customScanPaths: options.customScanPaths, kettuPaths, platform: options.platform, now: activityObservedAt
   }, activityProviders) : {};
   const activitySummary = await refreshSessionActivity(summary, activityProviders, options, activityOptions, {
     isCurrent: () => { throwIfAborted(options.signal); return true; },
@@ -2228,10 +2236,12 @@ function antigravityAcpScanPaths(normalizedClients, options) {
     : [];
 }
 
-function scanSourceFingerprint(normalizedClients, options, acpPaths = antigravityAcpScanPaths(normalizedClients, options)) {
+function scanSourceFingerprint(normalizedClients, options, acpPaths = antigravityAcpScanPaths(normalizedClients, options),
+  kettuPaths = discoverKettuSources(normalizedClients, options).paths) {
   const catpawRevision = catpawSourcesFingerprint(normalizedClients, options);
   return (catpawRevision ? `|catpaw:${catpawRevision}` : '')
-    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '');
+    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '')
+    + (Object.keys(kettuPaths).length ? `|kettu:${JSON.stringify(kettuPaths)}` : '');
 }
 
 function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, customScanPaths = null, pricingRevision = pricingFingerprint(), sourceOptions = {}, sourceRevision = scanSourceFingerprint(normalizeClientsCsv(clientsCsv), sourceOptions)) {
@@ -2428,7 +2438,8 @@ function startCollector(options) {
   let liveDailyHistoryDays = {};
   let pricingRevision = pricingFingerprint(options);
   let antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
-  let sourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
+  let kettu = discoverKettuSources(normalizedClients, sourceOptions);
+  let sourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths, kettu.paths);
   let lastFullScanAt = 0;
   let pendingWaiters = [];
   let debounceTimer = null;
@@ -2828,7 +2839,10 @@ function startCollector(options) {
     const sessionMetadataFallback = anchor;
     const pricingChanged = tickPricingRevision !== pricingRevision;
     antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
-    const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
+    const previousKettuWatch = kettu.watch;
+    kettu = discoverKettuSources(normalizedClients, sourceOptions);
+    const kettuWatchChanged = JSON.stringify(previousKettuWatch) !== JSON.stringify(kettu.watch);
+    const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths, kettu.paths);
     const sourcesChanged = tickSourceRevision !== sourceRevision;
     if (pricingChanged || sourcesChanged || timezoneChanged) {
       deferredAnchorWrite = null;
@@ -2948,6 +2962,7 @@ function startCollector(options) {
         ...options,
         ampSyncManaged: true,
         antigravityAcpPaths,
+        kettuPaths: kettu.paths,
         ...(tickCursorSnapshot ? { cursorSnapshot: tickCursorSnapshot } : {}),
         offlinePricing: true,
         codexDotsVisible,
@@ -3328,7 +3343,7 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
+      if (!anchored || kettuWatchChanged || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
       retryIntervalActivity = false;
       if (skipAntigravitySync) {
@@ -3666,6 +3681,7 @@ function startCollector(options) {
     const watchOptions = {
       ...sourceOptions,
       antigravityAcpPaths,
+      kettuPaths: kettu.paths,
       ...(trackedClients.has('antigravity') || trackedClients.has('opencode')
         ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) }
         : {}),
@@ -3707,11 +3723,12 @@ function startCollector(options) {
       Object.entries(selfSyncSourceRootsForClients(clients, sourceOptions))
         .map(([client, dirs]) => [client, dirs.map(canonicalWatchPath)])
     );
-    const antigravityMetadataFiles = new Set(antigravityMetadataWatchSources(sourceOptions)
+    const antigravityMetadataFiles = new Set(antigravityMetadataWatchSources(watchOptions)
       .flatMap(({ file }) => [file, `${file}-wal`]));
     const qoderMigrationFiles = new Set(watchOptions.qoderMigrationSources
       .flatMap(({ file }) => [file, `${file}-wal`].map(comparablePath)));
-    const usageDirs = [...new Set(Object.values(rootsByClient).flat())];
+    const kettuWatch = kettu.watch.map(({ dir, kind }) => ({ dir: canonicalWatchPath(dir), kind }));
+    const usageDirs = [...new Set([...Object.values(rootsByClient).flat(), ...kettuWatch.map(source => source.dir)])];
     const activitySources = options.sessionActivityPolling === false ? [] : activityWatchSources(trackedClients, {
       ...options.sessionMetadataDeps, ...sourceOptions, homeDir: options.homeDir || os.homedir()
     }).map((source) => ({ ...source, dir: canonicalWatchPath(source.dir),
@@ -3719,7 +3736,7 @@ function startCollector(options) {
       ...(source.runtimeFile ? { runtimeFile: path.resolve(canonicalWatchPath(source.dir), path.relative(source.dir, source.runtimeFile)) } : {}) }));
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
     watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
-    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
+    const directoryKey = JSON.stringify([dirs, activitySources, kettuWatch, kettu.paths, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
     if (directoryKey === watchedDirectoryKey) return;
     const t3ContextFiles = new Map();
     const t3ContextStamps = new Map();
@@ -3741,10 +3758,23 @@ function startCollector(options) {
       return;
     }
     const emptyAntigravityWals = new Set();
+    function checkKettuSources() {
+      if (stopped || !watchTriggersCollection || !kettuWatch.length) return;
+      const next = discoverKettuSources(normalizedClients, sourceOptions);
+      if (JSON.stringify(next) !== JSON.stringify(kettu)) scheduleTick('watch:kettu', []);
+    }
     function handleWatchEvent(event, filePath, unlinkedExporter) {
       // The quit path leaves the watcher open (see stop), so events can still
       // arrive after the collector is done with them.
       if (stopped) return;
+      // The settings directory is a discovery signal only. An unrelated
+      // preference save should not scan any usage or wake a self-sync.
+      if (event === 'addDir' || event === 'unlinkDir' || path.basename(filePath || '') === 'settings.json') {
+        if (kettuWatch.some(source => source.dir === filePath || source.dir === path.dirname(filePath || ''))) {
+          checkKettuSources();
+          if (!clientsForWatchPath(filePath, rootsByClient).length) return;
+        }
+      }
       // Drop SQLite sidecar events generated by the scanner, so
       // the collector cannot re-trigger itself. See
       // SELF_WATCHED_SQLITE_SIDECAR_CLIENTS for the measured per-client evidence.
@@ -3820,6 +3850,8 @@ function startCollector(options) {
           clients,
           customScanPaths: sourceOptions.customScanPaths,
           antigravityAcpPaths,
+          kettuPaths: kettu.paths,
+          kettuWatch,
           orcaUserDataDirs: watchOptions.orcaUserDataDirs,
           cursorDesktopRoots: sourceSyncRootsByClient.cursor || [],
           homeDir: sourceOptions.homeDir,
@@ -3842,7 +3874,11 @@ function startCollector(options) {
             log(`Watch worker unavailable (${error.message}); watching on this thread.`);
           },
           onError: handleWatchError,
-          onReady: () => { activityWatchReady = !usePolling && !watchHostPolling; },
+          onReady: () => {
+            activityWatchReady = !usePolling && !watchHostPolling;
+            // ignoreInitial also hides roots created during watcher startup.
+            checkKettuSources();
+          },
           onEvent: handleWatchEvent
         }
       );
@@ -3895,7 +3931,8 @@ function startCollector(options) {
     // client directories, WSL-only activity, and cross-day metadata refreshes.
     const calendarChanged = Boolean(anchor && anchor.calendarKey !== collectionCalendarKey(collectionDate(options.now)));
     const acpPathsChanged = JSON.stringify(antigravityAcpScanPaths(normalizedClients, sourceOptions)) !== JSON.stringify(antigravityAcpPaths);
-    const fullScanDue = calendarChanged || acpPathsChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
+    const kettuChanged = JSON.stringify(discoverKettuSources(normalizedClients, sourceOptions)) !== JSON.stringify(kettu);
+    const fullScanDue = calendarChanged || acpPathsChanged || kettuChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
     // Smart mode trusts the watcher to say which clients moved. Without one it
     // is plain interval collection, or it would scan nothing but the hourly
     // reconciliation.
@@ -3946,7 +3983,7 @@ function startCollector(options) {
       // Published snapshots are immutable. Replace only the affected maps;
       // counters, history and the exact scan anchor stay untouched.
       const previous = latestActivitySummary;
-      const activityOptions = activityReadOptions(options, { ...sourceOptions, homeDir: options.homeDir || os.homedir() }, providers);
+      const activityOptions = activityReadOptions(options, { ...sourceOptions, kettuPaths: kettu.paths, homeDir: options.homeDir || os.homedir() }, providers);
       const next = await refreshSessionActivity(previous, providers, options, activityOptions, {
         isCurrent: () => !stopped && !tickInFlight && latestActivitySummary === previous
       });

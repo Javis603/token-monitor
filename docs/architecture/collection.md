@@ -10,6 +10,26 @@ Capture one system IANA timezone at scan start for all reports, WSL homes and Hi
 - **Watch tick.** Scan `--today` for the union of changed clients. If that scan times out and exact per-client partitions are available, retry each client once in sequence. Keep the last observation for timed-out clients and leave their pending work eligible for retry. Reject the tick if none succeed or attribution is unsafe. `applyPeriodDelta()` replaces the anchor's Today contribution exactly for append-only logs. Preserve the [partition invariants](../providers/README.md#partition-invariants) and keep mutable session maps independent of the frozen anchor. See [watching](../architecture.md#watching) for event handling.
 - **Restart.** Persist after publication. Coalesce writes to the latest pending snapshot and defer watch metadata writes until a non-watch tick or graceful stop. Full scans and explicit refreshes flush immediately. Flush the temporary file before same-directory rename. A replacement waits for graceful shutdown. After failure or forced exit the last successful anchor remains usable.
 
+## Kettu profiles
+
+When tracking is enabled for a client below, `src/shared/kettuPaths.js` discovers its local Kettu profiles. Tokscale counts their usage under the existing client. Discovery does not import credentials or connect Limits accounts. Scoped `--home` scans and WSL lookups skip Kettu profiles.
+
+| Kettu harness | Tracked client | Directories relative to the profile |
+| --- | --- | --- |
+| `antigravity` | [Antigravity CLI](../providers/antigravity.md#source-roots-and-self-sync) | `.gemini/antigravity-cli/conversations/` |
+| `claude-code` | [Claude Code](../providers/claude.md#usage-and-session-metadata) | `projects/`, `transcripts/` |
+| `codex` | [Codex](../providers/codex.md#titles-and-relationship-evidence) | `sessions/`, `archived_sessions/` |
+| `codebuddy` | [CodeBuddy Code](../providers/codebuddy.md#where-the-data-lives) | `projects/` |
+| `deepseek` | [DeepSeek Harness](../providers/dsh.md#discovery-rules) | `sessions/` |
+
+Other Kettu harnesses, including Pi, OMP and OpenCode, are outside this discovery path. OpenCode's SQLite scanner requires separate database paths.
+
+Kettu stores `settings.json` in `%APPDATA%\Kettu` on Windows, `~/Library/Application Support/Kettu` on macOS and `${XDG_CONFIG_HOME:-$HOME/.config}/Kettu` on Linux. Discovery uses absolute `configDir` paths from enabled built-in entries in `agents` and from `addedAgents`. A saved list, including an empty one, supersedes any profiles left behind after a move or removal. Only a missing file or a valid older index without `addedAgents` permits enumeration of `~/.kettu/agents/<harness>~<slug>/`. Discovery skips an unreadable, invalid or oversized (over 4 MiB) index until it recovers.
+
+Tokscale receives only the session trees via `TOKSCALE_EXTRA_DIRS`, outside the manual path budget. Discovery skips `.kettu-usage-probe` and paths containing commas or line breaks. It checks canonical paths against native, manual and inherited roots before adding a tree. A manual or inherited path matching the profile itself is narrowed to the listed trees. Avoid adding the entire `agents/` directory manually because that recursive scan can include probes and retired profiles.
+
+Live mode watches existing settings and fallback directories for changes and detects the first session tree in a registered profile. Scheduled checks also compare sources while Smart mode is idle. A changed source set invalidates the [scan anchor](#scans-and-anchors), refreshes all periods and enabled History, and replaces the watches. Removing a profile stops automatic collection from that path. Independent manual paths and [session retention](#session-retention) still apply. After copying a profile, remove manual paths to the old copy to avoid counting separate files twice.
+
 ## Fixed ranges
 
 The full scan reads 29 past days for Yesterday, Week, Last 7 days and Last 30 days, plus day 30 for daily sync. Missing day 30 alone disables daily sync. Other missing days disable native ranges. Only full ticks capture past days. Watch ticks combine anchored days with fresh Today. Preview requires matching date, week start and source coverage.

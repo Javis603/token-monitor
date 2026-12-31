@@ -17,18 +17,18 @@ function listNames(dir) {
 /**
  * @param {string[]} sessionIds
  * @param {string[]} liveSessionIds
- * @param {{ homeDir?: string, env?: NodeJS.ProcessEnv }} [options]
+ * @param {Parameters<typeof conversationRoots>[2]} [options]
  * @returns {Map<string, string>}
  */
 function resolveAntigravityForkParents(sessionIds, liveSessionIds, options = {}) {
   const home = options.homeDir || os.homedir();
   const env = options.env || process.env;
   const parents = new Map();
-  const roots = conversationRoots(home, env);
+  const roots = conversationRoots(home, env, options);
   const present = new Set(roots.flatMap(listNames).map(name => name.toLowerCase()));
   /** @param {string} sessionId */
   const conversationDbs = (sessionId) => present.has(`${sessionId}.db`.toLowerCase())
-    ? resolveConversationDbs(sessionId, home, env, undefined, roots) : [];
+    ? resolveConversationDbs(sessionId, roots) : [];
   /** @type {Array<[string, Set<string>]> | undefined} */
   let live;
   for (const sessionId of sessionIds) {

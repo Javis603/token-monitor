@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
+const { kettuPathsFor } = require('../../kettuPaths');
 
 function nonBlank(value) {
   const text = String(value ?? '').trim();
@@ -25,7 +26,7 @@ function claudeSessionRoots(options = {}) {
   };
 }
 
-// Further roots Tokscale reads Claude usage from: configured custom scan paths
+// Further roots Tokscale reads Claude usage from: Kettu, custom scan paths
 // and inherited `claude:` entries in TOKSCALE_EXTRA_DIRS (for example a second
 // CLAUDE_CONFIG_DIR). Session lookups walk them recursively after the primary
 // roots, so both a config dir and its `projects/` directory work. Scoped homes
@@ -39,7 +40,8 @@ function claudeExtraSessionRoots(options = {}) {
     return separator !== -1 && entry.slice(0, separator).trim() === 'claude'
       ? entry.slice(separator + 1).trim() : '';
   });
-  return [...new Set([...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir)))];
+  const extra = [...configured, ...inherited, ...kettuPathsFor('claude', options)];
+  return [...new Set(extra.filter(Boolean).map((dir) => path.resolve(dir)))];
 }
 
 module.exports = { claudeExtraSessionRoots, claudeSessionRoots, resolveClaudeConfigDir };
