@@ -14,7 +14,7 @@ read_when:
 
 ## Data sources
 
-Token usage and cost come from the pinned Tokscale scanner, reading `$XDG_DATA_HOME/muse/sessions/` (default `~/.local/share/muse/sessions/`). Muse's input includes cached tokens and output includes reasoning; Tokscale splits those buckets, and Token Monitor adds disjoint reasoning back to output. Never add cached or reasoning tokens twice. The executable fixture in `scripts/verify-vendored-tokscale.js` and the usage/history tests guard this accounting.
+Token usage and cost come from the pinned Tokscale scanner, reading `$XDG_DATA_HOME/muse/sessions/` (default `~/.local/share/muse/sessions/`). Muse's input includes cached tokens and output includes reasoning; Tokscale splits those buckets, and Token Monitor adds disjoint reasoning back to output. Never add cached or reasoning tokens twice. The executable fixture in `tests/engine/fixtures.js` and the usage/history tests guard this accounting.
 
 Subscription allowance comes separately from Muse Code 1.4.13+ via `muse usage --json`; it does not start a model turn. Schema v1 reports an `allowance` with `tier`, `window`, `weekly`, `asOfMs` and `source`; periods carry `usedPercent` and `resetsAtMs`. A `windowDurationMins` field is accepted when present but the verified 1.4.13 response omits it. Percentages are used percentages and reset timestamps are milliseconds, not seconds. Session and weekly pools remain independent. The provider stamps the row with `asOfMs` capped at the local clock, so a stale or clock-skewed observation cannot pose as a fresh one.
 

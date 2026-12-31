@@ -54,7 +54,6 @@ None. No credential is read, stored or sent, no application code is executed, an
 - Observed real samples (four domestic, three overseas usage rows) satisfied the four-bucket identity with `cacheWrite` always zero. Nonzero cache write, tool/sub-agent rows and legacy runtime formats are covered only synthetically; do not present them as verified.
 - The domestic Windows storage contract was verified statically through installer and `app.asar` inspection; the [issue reporter's real-machine evidence](https://github.com/Javis603/token-monitor/issues/715#issuecomment-6020857899) also confirms its paths, schema and 169 usage rows. The overseas Windows root is inferred from the product contract. Windows file-lock, WAL and SHM behaviour still lacks a real-machine check, as does the overseas Windows installer.
 - Linux and WSL read no CatPaw source. Under a Windows host the root is app-data-relative, so a WSL scan would recount host usage.
-- The vendor pin must carry the fork parser.
 
 ## Icons
 
@@ -64,8 +63,8 @@ None. No credential is read, stored or sent, no application code is executed, an
 
 ```bash
 npm run verify
-node scripts/verify-vendored-tokscale.js
-node scripts/verify-vendored-tokscale-clients.js
+npm run ensure:engine
+node --test tests/engine/parity.test.js
 ```
 
-The token-contract fixture covers a synthetic nonzero-cache-write row and applies only to darwin and win32. The release script checks every downloaded platform asset and is expected to run in CI. None of this stands in for real-machine behaviour: the parser's own tests live in the fork under `token_monitor::catpaw` (`cargo test -p tokscale-core token_monitor::catpaw`).
+The token-contract fixture covers a synthetic nonzero-cache-write row and applies only to darwin and win32. The release workflow runs the contract on each desktop platform. Run the parser tests from `engine/` under `token_monitor::catpaw` (`cargo test -p tm-core token_monitor::catpaw`).

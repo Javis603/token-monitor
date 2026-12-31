@@ -18,6 +18,8 @@ Keep unrelated fixes and broad refactors in separate pull requests so each chang
 
 To add or change a tool integration, start with the [provider notes](docs/providers/README.md): the [tracked-client](docs/providers/README.md#adding-a-tracked-client) checklist covers token usage, and the [limits-provider](docs/providers/README.md#adding-a-limits-provider) checklist covers account quotas and balances.
 
+Tracked-client usage parsers live in [tm-core](engine/crates/tm-core/). For a clean checkout, `npm run ensure:engine` prepares the published scanner without a Rust toolchain. Run `node --test 'tests/engine/*.test.js'` for the executable contracts. For Rust changes, follow the [engine build and verification guide](scripts/engine/README.md).
+
 ## Open a pull request
 
 Use a Conventional Commit-style title and fill in the PR template. [AGENTS.md](AGENTS.md#pull-requests) has the full validation guidance. Do not include private data in fixtures or screenshots.

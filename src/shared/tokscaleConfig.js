@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { nativeWindowsFolders } = require('./windowsKnownFolders');
 
-// Mirror tokscale-core get_config_dir() (tmp/tokscale/crates/tokscale-core/src/paths.rs)
+// Mirror tm-core get_config_dir() (engine/crates/tm-core/src/paths.rs)
 // so the file we write is the exact file the spawned tokscale reads — on every
 // OS and whether we run via `npm start` (dev) or the packaged app. We read the
 // same process.env the collector passes to the spawned binary, so TOKSCALE_CONFIG_DIR
@@ -18,7 +18,7 @@ function profileHomeDir(homeDir) {
   return typeof homeDir === 'string' && homeDir.length > 0 ? homeDir : os.homedir();
 }
 
-// Mirror tokscale-core home_dir(): on Windows an absolute $HOME wins over the
+// Mirror tm-core home_dir(): on Windows an absolute $HOME wins over the
 // user profile, everywhere else the profile is the home. Home-rooted tokscale
 // paths must resolve through here rather than os.homedir() directly, or the
 // redirect holds for some roots and not others.

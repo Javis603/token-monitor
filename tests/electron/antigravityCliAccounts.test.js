@@ -765,39 +765,48 @@ test('refresh requested during a switch waits for the new login before starting 
   assert.equal((await second)[0].accountEmail, 'b@example.test');
 });
 
-test('Limits marks only the local CLI identity and switches only saved targets in grouped rows', () => {
+test('Limits marks only the local CLI identity and switches only to saved accounts not in use', () => {
   const cli = { activeAccountKey: 'a', accounts: [
     { id: 'local-b', accountKey: 'b', enabled: true }, { id: 'local-c', accountKey: 'c', enabled: false }
   ] };
-  const owner = require('../../src/electron/renderer/providers/antigravity/windows')({ antigravityAccounts: { state: () => cli } });
-  const options = key => owner.accountControlOptions({ accountKey: key }, { accountRow: true });
+  const owner = require('../../src/electron/renderer/providers/antigravity/windows')({ antigravityAccounts: {
+    matchesActive: provider => provider.accountKey === cli.activeAccountKey,
+    switchTarget: provider => cli.accounts.find(account => account.enabled && account.accountKey === provider.accountKey)
+  } });
+  const options = (key, grouped = true) => owner.accountControlOptions({ accountKey: key }, owner.rowPolicy({}, '', { grouped }).options);
   assert.equal(options('a').active, true);
   assert.equal(options('b').switchAccount.id, 'local-b');
   assert.equal(options('c').switchAccount, undefined);
   assert.equal(options('remote').switchAccount, undefined);
-  assert.equal(owner.accountControlOptions({ accountKey: 'a' }, {}), null);
+  cli.accounts.push({ id: 'local-a', accountKey: 'a', enabled: true });
+  assert.deepEqual([options('a', false).active, options('a', false).switchAccount], [false, null]);
+  assert.equal(options('b', false).switchAccount.id, 'local-b');
+  assert.equal(owner.accountControlOptions({ accountKey: 'a' }, {}), null, 'a group header has no control');
 });
 
 function cliIpc(service, runtime = {}, getQuotaSource = () => 'cli', getLinkedAccounts = () => []) {
   const { registerCliAccounts } = require('../../src/electron/providers/antigravity/cliIpc');
+  const { createCliAccounts } = require('../../src/electron/providers/antigravity/cliAccounts');
   const { runLimitInvalidation } = require('../../src/electron/deviceRuntimeCoordinator');
   const handlers = new Map();
   const sent = [];
+  const changes = [];
   const sender = { mainFrame: {}, isDestroyed: () => false, send: (...args) => sent.push(args) };
   const event = { sender, senderFrame: sender.mainFrame };
   const win = { webContents: sender, isDestroyed: () => false };
-  registerCliAccounts({
-    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
-    getWindow: () => win, getService: () => service, getQuotaSource, getLinkedAccounts,
+  const accounts = createCliAccounts({
+    getService: () => service, getQuotaSource, getLinkedAccounts,
+    onChange: state => changes.push(state),
     queueLimitInvalidation: (...args) => runLimitInvalidation({ clearLimits() {}, refreshLimits() {}, ...runtime }, ...args)
   });
+  registerCliAccounts({ ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }, getWindow: () => win, accounts });
   const invoke = async (name, ...args) => handlers.get('antigravity:' + name)(event, ...args);
-  return { handlers, event, win, invoke, sent };
+  return { handlers, event, win, invoke, sent, accounts, changes };
 }
 
 test('only the main window top frame can access any CLI account handler', async () => {
-  const { handlers, event, win, invoke } = cliIpc({ state: async () => 'allowed' });
-  assert.equal(await invoke('cliAccounts'), 'allowed');
+  const { handlers, event, win, invoke } = cliIpc({ state: async () => ({ ok: false }) });
+  assert.deepEqual(await invoke('cliAccounts'), { ok: false });
   const dashboard = { mainFrame: {} };
   assert.equal(handlers.size, 6);
   for (const handler of handlers.values()) {
@@ -811,8 +820,8 @@ test('only the main window top frame can access any CLI account handler', async 
 });
 
 test('the sign-in address reaches only the window that asked for it', async () => {
-  const { invoke, sent, event } = cliIpc({ addAccount: async onUrl => { onUrl('first'); event.sender.isDestroyed = () => true; onUrl('late'); return { ok: true }; } });
-  assert.deepEqual(await invoke('addCliAccount'), { ok: true });
+  const { invoke, sent, event } = cliIpc({ addAccount: async onUrl => { onUrl('first'); event.sender.isDestroyed = () => true; onUrl('late'); return { ok: true, accounts: [] }; } });
+  assert.equal((await invoke('addCliAccount')).ok, true);
   assert.deepEqual(sent, [['antigravity:cliLoginUrl', 'first']]);
 });
 
@@ -853,6 +862,72 @@ test('account changes refresh Limits even after an error, but never interrupt li
   for (const write of writes) write.mock.restore();
   for (mode of ['auto', 'oauth']) assert.ok((await invoke('switchCliAccount', mode === 'auto' ? a : b)).ok);
   assert.equal(refreshes, 4);
+});
+
+test('a switch from the tray or a dock updates every surface, even when it starts from an unsaved login', async t => {
+  const { service, tokenFile, add } = quotaFixture(t);
+  const b = await add('b@example.test');
+  const c = await add('c@example.test');
+  await service.setEnabled(c, false);
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  let refreshes = 0;
+  const { accounts, changes } = cliIpc(service, { refreshLimits: async () => { refreshes++; } });
+  assert.deepEqual(accounts.choices(), []);
+  await accounts.state(true);
+  const emails = () => accounts.choices().map(account => account.email).sort();
+  // The paused account is left out, the unsaved login in use is listed.
+  assert.deepEqual(emails(), ['a@example.test', 'b@example.test']);
+  assert.ok((await accounts.switchTo(b)).ok);
+  assert.equal(refreshes, 1);
+  assert.deepEqual(emails(), ['a@example.test', 'b@example.test']);
+  assert.deepEqual(changes.map(state => state.activeEmail), ['a@example.test', 'b@example.test']);
+  assert.equal(accounts.current().activeId, b);
+  await accounts.state(true);
+  assert.equal(changes.length, 2, 'an unchanged login repaints nothing');
+  assert.equal((await accounts.switchTo(c)).errorCode, 'cliAccountMissing');
+  assert.equal(accounts.current().activeId, b);
+  assert.doesNotMatch(JSON.stringify([changes, accounts.choices()]), /token/i);
+});
+
+test('a login read that a switch overtook never restores the old account', async () => {
+  const saved = ['a', 'b'].map(id => ({ id, accountKey: id, accountEmail: `${id}@example.test`, source: 'saved-cli', enabled: true }));
+  const live = id => ({ ok: true, accounts: saved, activeId: id, activeEmail: `${id}@example.test`, activeAccountKey: id });
+  const read = Promise.withResolvers();
+  const { accounts } = cliIpc({ state: () => read.promise, switchTo: async id => live(id) });
+  const stale = accounts.state(true);
+  await accounts.switchTo('b');
+  read.resolve(live('a'));
+  await stale;
+  assert.equal(accounts.current().activeId, 'b');
+});
+
+test('the newest login read wins even when an older one finishes last', async () => {
+  const state = id => ({ ok: true, activeId: id, activeEmail: `${id}@example.test`, activeAccountKey: id,
+    accounts: [{ id: 'a', accountKey: 'a', accountEmail: 'a@example.test', source: 'saved-cli', enabled: true }] });
+  const reads = [];
+  const { accounts, changes } = cliIpc({ state: () => { const read = Promise.withResolvers(); reads.push(read); return read.promise; } });
+  const [older, newer] = [accounts.state(true), accounts.state(true)];
+  reads[1].resolve(state('b'));
+  await newer;
+  reads[0].resolve(state('a'));
+  await older;
+  assert.equal(accounts.current().activeId, 'b');
+  assert.deepEqual(changes.map(change => change.activeId), ['b']);
+});
+
+test('removing the last saved account clears the login other surfaces mark, not the main window result', async t => {
+  const { service, tokenFile, add } = quotaFixture(t);
+  const a = await add('a@example.test');
+  const { accounts, changes } = cliIpc(service);
+  await accounts.state(true);
+  assert.equal(accounts.current().activeEmail, 'a@example.test');
+  assert.equal((await accounts.remove(a)).activeEmail, 'a@example.test');
+  assert.equal(accounts.current().activeAccountKey, null);
+  assert.deepEqual(accounts.choices(), []);
+  writePrivateJsonAtomic(tokenFile, login('b@example.test'));
+  await accounts.state(true);
+  assert.equal(accounts.current().activeAccountKey, null);
+  assert.equal(changes.length, 2);
 });
 
 test('removing the last inactive CLI copy retires only its quota even if the next probe fails', async t => {

@@ -182,7 +182,7 @@ function renderWorkbuddyStatus() {
     readings: () => host.localProviderStatuses('workbuddy'),
     status: { element: () => document.getElementById('workbuddyAccountStatus'), empty: () => t('settings.workbuddy.notConfigured') }
   });
-  accountList.update(accounts, host.localProviderStatuses('workbuddy'));
+  accountList.update(accounts.map(account => ({ ...account, defaultSourceIconKind: 'web' })), host.localProviderStatuses('workbuddy'));
 }
 
 function initWorkbuddyAccountSettings() {

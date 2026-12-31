@@ -470,6 +470,7 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
   let acknowledgedFixedRangeAt = null;
   /** @type {Record<string, any>[] | null} */
   let fixedRangeBaseline = null;
+  const fixedRangeEncodeCache = new Map();
   let projectBaseline = null;
   let generation = 0;
 
@@ -479,6 +480,7 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
     if (!preserveDelta) {
       deltaBaseline = null;
       fixedRangeBaseline = null;
+      fixedRangeEncodeCache.clear();
       projectBaseline = null;
     }
     generation += 1;
@@ -625,7 +627,8 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
         && ack.deviceId === summary?.deviceId && summary.nativeRanges && !fixedRangeConfirmed) {
         try {
           const target = url.replace(/\/api\/ingest$/, '');
-          let committed = await uploadFixedRangeVersion(fetchFn, target, fixedRangeRecord, headers, options,
+          const fixedRangeOptions = { ...options, encodeCache: fixedRangeEncodeCache };
+          let committed = await uploadFixedRangeVersion(fetchFn, target, fixedRangeRecord, headers, fixedRangeOptions,
             ack.fixedRangeDelta === 1 ? fixedRangeBaseline ?? [] : [], ack.fixedRangeBatch === 1, ack.fixedRangeIndexDelta === 1);
           if (!committed && daily) {
             ready = false;

@@ -30,7 +30,7 @@ Source health probes the database file itself. An attachments-only `Data` direct
 
 ```bash
 node --test tests/docs/providerGuidance.test.js tests/shared/cherryStudio.test.js tests/shared/collectorLoadGuards.test.js
-node scripts/verify-vendored-tokscale.js
+npm run ensure:engine && node --test tests/engine/parity.test.js
 ```
 
 The tests cover source health, bounded database watching alongside recursive Agent roots, SHM suppression without suppressing DB/WAL scans, and reasoning totals. The binary contract checks modern chat ledger parsing and exclusion of overlapping Agent and legacy aggregate rows. These fixtures do not establish coverage of every Cherry Studio agent/export format.

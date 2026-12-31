@@ -55,7 +55,7 @@ function exitChild(code, stderr = '') {
 }
 
 // The capability probe also runs one empty scan of the fork-only ids, which
-// never appear in --help (see forkOnlyClientsAccepted in collector.js).
+// never appear in --help (see forkOnlyClientsAccepted in engine/cliAdapter.js).
 function isForkOnlyProbe(args) {
   return args.includes('--home');
 }

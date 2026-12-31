@@ -1,6 +1,6 @@
 # Usage collection
 
-`src/shared/collector.js` owns tokscale scans and binary resolution. `clientSources.js` owns canonical host roots; `clientSourceObservations.js` derives checks and diagnostics from them, and the collector applies watch policy. Source attribution, ignore policy and exporter paths must share those roots, including through symlinks and Windows path aliases.
+`src/shared/collector.js` owns scan policy. [Engine selection](../architecture.md#generated-and-registered-state) and CLI compatibility live in `src/shared/engine/`. `clientSources.js` owns canonical host roots; `clientSourceObservations.js` derives checks and diagnostics from them, and the collector applies watch policy. Source attribution, ignore policy and exporter paths must share those roots, including through symlinks and Windows path aliases.
 
 ## Scans and anchors
 
@@ -40,7 +40,7 @@ Generic settings and account refreshes wait for limits without starting usage co
 
 ## Self-sync
 
-`collector.js` supplies the binary resolver and shares one module-level throttle across provider self-syncs. Replacing a collector in the same process preserves the throttle's rate limits and backoff. Each collector owns its pending event queue and timer. Cancellation during replacement does not count as a provider failure.
+The CLI adapter supplies the executable and environment. `collector.js` shares one module-level throttle across provider self-syncs. Replacing a collector in the same process preserves the throttle's rate limits and backoff. Each collector owns its pending event queue and timer. Cancellation during replacement does not count as a provider failure.
 
 Keep the floor and catch-up deadline centralized in `selfSyncThrottle.js`. `forceSelfSync`, `sourceSelfSync` and `todayOnly` are independent. Forcing a sync must not downgrade a full scan. Source details belong in [Cursor](../providers/cursor.md#self-sync-and-sessions) and [Antigravity](../providers/antigravity.md#source-roots-and-self-sync).
 

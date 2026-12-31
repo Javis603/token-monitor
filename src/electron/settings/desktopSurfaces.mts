@@ -75,7 +75,8 @@ export function normalizeEdgeDockPreferences(current: DockInput, edits?: DockInp
     edgeDockSide: geometry.normalizeEdgeDockSide(current.edgeDockSide),
     edgeDockFloatingX: geometry.normalizeEdgeDockFloatingX(current.edgeDockFloatingX),
     ...(chooseSide && sideChange(allDisplays, patch.edgeDockSide ?? current.edgeDockSide)),
-    edgeDockOffset: geometry.normalizeEdgeDockOffset(patch.edgeDockOffset ?? current.edgeDockOffset),
+    edgeDockOffset: edits ? geometry.normalizeSavedEdgeDockOffset(patch.edgeDockOffset ?? current.edgeDockOffset)
+      : geometry.loadSavedEdgeDockOffset(current.edgeDockOffset, geometry.normalizeEdgeDockSide(current.edgeDockSide)),
     edgeDockDisplayId: geometry.normalizeEdgeDockDisplayId(patch.edgeDockDisplayId ?? current.edgeDockDisplayId),
     edgeDockMode: geometry.normalizeEdgeDockMode(patch.edgeDockMode ?? current.edgeDockMode),
     edgeDockTriggerRange: geometry.normalizeEdgeDockTriggerRange(patch.edgeDockTriggerRange ?? current.edgeDockTriggerRange),

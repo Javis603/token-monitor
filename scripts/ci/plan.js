@@ -29,9 +29,7 @@ const WIDGET_INPUTS = Object.freeze([
   'scripts/verify-macos-widget-app.js',
   'scripts/TokenMonitorWidgetReloader.swift',
   'scripts/electron-builder*.js',
-  'scripts/ensure-vendored-tokscale.js',
-  'scripts/vendoredTokscale.js',
-  'scripts/vendor/**',
+  'scripts/engine/**',
   'assets/**',
   '.github/workflows/ci.yml',
   'scripts/ci/**'
@@ -76,9 +74,18 @@ function legName(leg) {
   return `test (${leg.os}, ${leg['node-version']})`;
 }
 
+function isEngineInput(file) {
+  return file === '.gitattributes' || file.startsWith('engine/') || file.startsWith('scripts/engine/') ||
+    /^\.github\/workflows\/engine-.*\.ya?ml$/.test(file);
+}
+
 function plan({ event, payload: _payload, changes, forceFull, packageJson }) {
   const reasons = [];
   const changed = Array.isArray(changes) ? changes.map(normalizePath) : [];
+  // Main builds once in engine-publish. Reuse the same complete diff there,
+  // avoiding GitHub's path filter limit and duplicate matrices on a main push.
+  const engineChanged = changed.some(isEngineInput);
+  const engineRun = event === 'workflow_dispatch' || (event === 'pull_request' && engineChanged);
   let mode = 'full';
   let triggerReason = null;
 
@@ -112,9 +119,15 @@ function plan({ event, payload: _payload, changes, forceFull, packageJson }) {
   return {
     mode,
     reasons,
+    engineChanged,
     changedCount: changed.length,
     changedPaths: changed,
     jobs: {
+      engine: {
+        run: engineRun,
+        reason: event === 'workflow_dispatch' ? 'manual run' : !engineChanged ? 'no engine input changed'
+          : engineRun ? 'engine input changed' : 'handled by engine-publish'
+      },
       test: { legs: legs.map(legName) },
       timezones: { run: timezonesRun, reason: timezonesRun ? reasons[0] : 'docs-only change' },
       widget: { run: widgetRun, reason: widgetReason }
@@ -143,8 +156,12 @@ function parseNameStatusZ(output) {
   return files;
 }
 
-function changedPaths(base, head, cwd) {
-  const result = spawnSync('git', ['diff', '--name-status', '-z', '-M', '--no-color', `${base}...${head}`], {
+function changedPaths(base, head, cwd, range = '...') {
+  // On branch creation there is no prior tree. Every file is an addition.
+  const newBranch = range === '..' && /^0+$/.test(base);
+  const args = newBranch ? ['ls-tree', '-r', '-z', '--name-only', head]
+    : ['diff', '--name-status', '-z', '-M', '--no-color', `${base}${range}${head}`];
+  const result = spawnSync('git', args, {
     cwd,
     maxBuffer: 1024 * 1024 * 1024
   });
@@ -152,7 +169,7 @@ function changedPaths(base, head, cwd) {
     const detail = result.stderr ? String(result.stderr).trim() : result.error?.message;
     throw new Error(`git diff failed${detail ? `: ${detail}` : ''}`);
   }
-  return parseNameStatusZ(result.stdout);
+  return newBranch ? result.stdout.toString('utf8').split('\0').filter(Boolean) : parseNameStatusZ(result.stdout);
 }
 
 function markdown(value) {
@@ -174,7 +191,7 @@ function writeSummary(summaryPath, result) {
     const name = legName(leg);
     lines.push(`| ${markdown(name)} | ${plannedTests.has(name) ? 'run' : 'skipped'} | ${markdown(result.reasons.join('; '))} |`);
   }
-  for (const job of ['timezones', 'widget']) {
+  for (const job of ['timezones', 'widget', 'engine']) {
     const row = result.jobs[job];
     lines.push(`| ${job} | ${row.run ? 'run' : 'skipped'} | ${markdown(row.reason || '')} |`);
   }
@@ -191,6 +208,7 @@ function writeOutputs(outputPath, result, summaryPath) {
     mode: result.mode,
     reasons: result.reasons,
     changedCount: result.changedCount,
+    engineChanged: result.engineChanged,
     jobs: result.jobs
   };
   const lines = [
@@ -198,6 +216,8 @@ function writeOutputs(outputPath, result, summaryPath) {
     `matrix=${JSON.stringify(matrix)}`,
     `timezones=${result.jobs.timezones.run}`,
     `widget=${result.jobs.widget.run}`,
+    `engineChanged=${result.engineChanged}`,
+    `engine=${result.jobs.engine.run}`,
     `plan=${JSON.stringify(publicPlan)}`
   ];
   fs.appendFileSync(outputPath, `${lines.join('\n')}\n`);
@@ -212,13 +232,16 @@ function readPayload(file) {
 function main(env = process.env, cwd = process.cwd()) {
   try {
     const event = env.GITHUB_EVENT_NAME || '';
-    const payload = event === 'pull_request' ? readPayload(env.GITHUB_EVENT_PATH) : {};
+    const payload = ['pull_request', 'push'].includes(event) ? readPayload(env.GITHUB_EVENT_PATH) : {};
     let changes = [];
     if (event === 'pull_request') {
       const base = payload.pull_request?.base?.sha;
       const head = payload.pull_request?.head?.sha;
       if (!base || !head) throw new Error('pull_request payload is missing base or head sha');
       changes = changedPaths(base, head, cwd);
+    } else if (event === 'push') {
+      if (!payload.before || !payload.after) throw new Error('push payload is missing before or after sha');
+      changes = changedPaths(payload.before, payload.after, cwd, '..');
     }
     const packageJson = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'));
     const result = plan({ event, payload, changes, forceFull: env.CI_FORCE_FULL === 'true', packageJson });

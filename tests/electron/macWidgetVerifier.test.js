@@ -41,19 +41,21 @@ function makeBundle({ appGroup, configAppGroup = appGroup, widgetInfoAppGroup = 
   const extensionContents = path.join(extension, 'Contents');
   const extensionExecutable = path.join(extensionContents, 'MacOS', 'TokenMonitorWidget');
   const reloader = path.join(contents, 'Resources', 'TokenMonitorWidgetReloader');
+  const engine = path.join(contents, 'Resources', 'engine', 'tm-engine');
   const reloadLibrary = path.join(contents, 'Frameworks', 'libTokenMonitorWidgetReload.dylib');
   const configPath = path.join(contents, 'Resources', 'token-monitor-widget.json');
   const helpers = ['', ' (GPU)', ' (Plugin)', ' (Renderer)']
     .map((suffix) => path.join(contents, 'Frameworks', `Token Monitor Helper${suffix}.app`));
   fs.mkdirSync(path.join(contents, 'MacOS'), { recursive: true });
   fs.mkdirSync(path.dirname(extensionExecutable), { recursive: true });
-  fs.mkdirSync(path.dirname(reloader), { recursive: true });
+  fs.mkdirSync(path.dirname(engine), { recursive: true });
   for (const helper of helpers) fs.mkdirSync(helper, { recursive: true });
   fs.writeFileSync(path.join(contents, 'Info.plist'), 'fixture');
   fs.writeFileSync(path.join(extensionContents, 'Info.plist'), 'fixture');
   fs.writeFileSync(path.join(contents, 'MacOS', 'Token Monitor'), 'fixture');
   fs.writeFileSync(extensionExecutable, 'fixture');
   fs.writeFileSync(reloader, 'fixture');
+  fs.writeFileSync(engine, 'fixture');
   fs.writeFileSync(reloadLibrary, 'fixture');
   fs.writeFileSync(configPath, `${JSON.stringify({
     appGroup: configAppGroup,
@@ -66,6 +68,7 @@ function makeBundle({ appGroup, configAppGroup = appGroup, widgetInfoAppGroup = 
     appPath,
     extension,
     helpers,
+    engine,
     reloader,
     reloadLibrary,
     configPath,
@@ -115,6 +118,8 @@ function verifyFixture(bundle, {
   appEntitlementGroup = appGroup,
   widgetEntitlementGroup = appGroup,
   helperLibraryValidation = true,
+  engineSignatureValid = true,
+  engineEntitlements = { status: 0, stdout: '', stderr: `Executable=${bundle.engine}` },
   authority = true,
   includeTeamIdentifier = true,
   includeProvisionedIdentity = true
@@ -125,7 +130,12 @@ function verifyFixture(bundle, {
         ? bundle.appInfo
         : bundle.extensionInfo);
     }
-    if (command === 'codesign' && args[0] === '--verify') return '';
+    if (command === 'codesign' && args[0] === '--verify') {
+      if (args.at(-1) === bundle.engine && args.includes('--strict') && !engineSignatureValid) {
+        throw new Error('invalid engine signature');
+      }
+      return '';
+    }
     if (command === 'codesign' && args[0] === '-dv') {
       return {
         stdout: '',
@@ -141,6 +151,10 @@ function verifyFixture(bundle, {
     if (command === 'lipo') return { status: 0, stdout: 'x86_64\n', stderr: '' };
     if (command === 'codesign') {
       const filePath = args.at(-1);
+      if (filePath === bundle.engine) {
+        assert.deepEqual(args, ['-d', '--entitlements', '-', bundle.engine]);
+        return engineEntitlements;
+      }
       if (filePath === bundle.extension) {
         return { status: 0, stdout: '', stderr: entitlementXml(widgetEntitlementGroup, {
           app: false,
@@ -194,6 +208,26 @@ test('parses codesign metadata emitted on stderr', () => {
       'Developer ID Certification Authority'
     ]
   });
+});
+
+test('packaged engine requires a strict signature and no entitlements in either signing mode', t => {
+  const appGroup = 'group.com.example.tokenmonitor';
+  const bundle = makeBundle({ appGroup });
+  t.after(() => fs.rmSync(bundle.root, { recursive: true, force: true }));
+  for (const localDevelopmentSigning of [false, true]) {
+    const options = { appGroup, localDevelopmentSigning };
+    assert.throws(() => verifyFixture(bundle, { ...options, engineSignatureValid: false }), /codesign verification failed for tm-engine/);
+    assert.throws(() => verifyFixture(bundle, {
+      ...options, engineEntitlements: { status: 1, stdout: '' }
+    }), /cannot read tm-engine entitlements/);
+    for (const stdout of [helperEntitlementXml(), '[Dict]\n  [Key] com.apple.security.network.client']) {
+      assert.throws(() => verifyFixture(bundle, {
+        ...options, engineEntitlements: { status: 0, stdout }
+      }), /tm-engine must have no entitlements/);
+    }
+  }
+  fs.unlinkSync(bundle.engine);
+  assert.throws(() => verifyFixture(bundle, { appGroup }), /tm-engine is missing/);
 });
 
 test('local ad-hoc verification does not require a TeamIdentifier', (t) => {

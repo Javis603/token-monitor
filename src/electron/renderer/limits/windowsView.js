@@ -1096,7 +1096,7 @@
     const provenance = presentationApi.limitProviderProvenance(provider, provenanceContext());
     // The ✓ marks the provider account signed in on THIS device.
     // It only disambiguates rows in the multi-account group, so it's gated on
-    // showActiveBadge. Never re-derive "live" from the row being rendered — in
+    // showActiveBadge. That account never offers a switch, badge or not. Never re-derive "live" from the row being rendered — in
     // sync mode that row can be a remote device's record for a different account,
     // which would move the ✓ onto the wrong one.
     const controlOptions = windowOwners[id]?.accountControlOptions?.(provider, options) || { active: false, switchAccount: null };

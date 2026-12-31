@@ -27,15 +27,15 @@ env:
 
 jobs:
   plan:
-    # Decides which jobs this change needs (scripts/ci/plan.js). Anything other
-    # than a docs-only pull request runs everything; a planner error fails the
-    # run instead of skipping work.
+    # Use the full diff for path-sensitive jobs. A planner error fails CI.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       timezones: ${{ steps.plan.outputs.timezones }}
       widget: ${{ steps.plan.outputs.widget }}
+      engine: ${{ steps.plan.outputs.engine }}
+      engineChanged: ${{ steps.plan.outputs.engineChanged }}
       plan: ${{ steps.plan.outputs.plan }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -178,7 +178,11 @@ jobs:
     # on every push to main.
     if: needs.plan.outputs.widget == 'true'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      # PRs cannot publish, and main's publisher runs independently of this job.
+      TM_WIDGET_BUILD_ENGINE: ${{ needs.plan.outputs.engineChanged }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -196,6 +200,10 @@ jobs:
           node-version: ${{ env.NODE_24_VERSION }}
           cache: npm
       - run: npm ci
+      - name: Install both Mac engine targets for local Widget builds
+        if: needs.plan.outputs.engineChanged == 'true'
+        working-directory: engine
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Package and verify a complete arm64 local Widget app
         env:
           TOKEN_MONITOR_WIDGET_ENABLED: '1'
@@ -207,6 +215,9 @@ jobs:
         run: |
           npm run pack:mac:widget
           npm run verify:mac:widget-app
+          engine="dist/mac-arm64/Token Monitor.app/Contents/Resources/engine/tm-engine"
+          test "$(lipo -archs "$engine")" = "arm64"
+          TM_ENGINE_BIN="$engine" node --test tests/engine/parity.test.js
           test -d build/macos-widget/TokenMonitorWidget.appex
           test -x build/macos-widget/TokenMonitorWidgetReloader
           test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "arm64"
@@ -223,17 +234,23 @@ jobs:
         run: |
           npm run pack:mac:widget:x64
           npm run verify:mac:widget-app -- "dist/mac-x64/mac/Token Monitor.app"
+          test "$(lipo -archs "dist/mac-x64/mac/Token Monitor.app/Contents/Resources/engine/tm-engine")" = "x86_64"
           test -d build/macos-widget/TokenMonitorWidget.appex
           test -x build/macos-widget/TokenMonitorWidgetReloader
           test "$(lipo -archs build/macos-widget/TokenMonitorWidget.appex/Contents/MacOS/TokenMonitorWidget)" = "x86_64"
           test "$(lipo -archs build/macos-widget/TokenMonitorWidgetReloader)" = "x86_64"
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' build/macos-widget/TokenMonitorWidget.entitlements)" = "group.com.example.tokenmonitor"
 
+  engine:
+    needs: plan
+    if: needs.plan.outputs.engine == 'true'
+    uses: ./.github/workflows/engine-build.yml
+
   result:
     # The single check to require: it fails unless every job the plan asked
     # for succeeded and every job it skipped really was skipped.
     name: CI result
-    needs: [plan, test, timezones, widget]
+    needs: [plan, test, timezones, widget, engine]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

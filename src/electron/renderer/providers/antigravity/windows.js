@@ -75,16 +75,15 @@
   }
 
   const rowPolicy = /** @param {any} provider @param {any} color @param {any} options2 @returns {any} */ (provider, color, { grouped }) => ({
-    options: grouped ? { showIcon: false } : {}
+    options: { allowSystemSwitch: true, ...(grouped ? { showActiveBadge: true, showIcon: false } : {}) }
   });
 
   /** @param {any} provider @param {any} options */
   function accountControlOptions(provider, options) {
-    if (!options.accountRow || !deps.antigravityAccounts || !provider.accountKey) return null;
-    const cli = deps.antigravityAccounts.state();
-    const active = provider.accountKey === cli.activeAccountKey;
-    const target = cli.accounts.find(/** @param {any} account */ account => account.enabled && account.accountKey === provider.accountKey);
-    return { control: deps.antigravityAccounts.control, active, switchAccount: active ? null : target };
+    if (!options.allowSystemSwitch || !deps.antigravityAccounts || !provider.accountKey) return null;
+    const { control, matchesActive, switchTarget } = deps.antigravityAccounts;
+    const active = matchesActive(provider);
+    return { control, active: Boolean(options.showActiveBadge && active), switchAccount: active ? null : switchTarget(provider) };
   }
 
   return { renderWindows, antigravityQuotaGroups, rowPolicy, accountControlOptions };

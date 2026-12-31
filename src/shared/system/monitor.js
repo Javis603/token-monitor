@@ -1,5 +1,6 @@
 // @ts-check
 'use strict';
+const storage = require('./storage');
 const { reading } = require('./readings');
 const { createSampler } = require('./sampler');
 
@@ -145,7 +146,8 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     const c = context();
     if (!c.share || !c.secret || !c.url || performance.now()-lastPut < (unwatched ? UNWATCHED_PUBLISH_MS-500 : 9500)) return;
     lastPut = performance.now();
-    const safe = reading(await sample(c, true));
+    const row = await sample(c, true);
+    const safe = row && reading({...row,storage:storage.current()});
     // Settings saved while sampling may have changed the Hub or device.
     if (safe && context() === c && c.share) void exchange(c,'PUT',safe);
   }
