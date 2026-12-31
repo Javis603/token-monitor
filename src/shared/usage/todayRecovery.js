@@ -12,11 +12,12 @@ const RETRY_DELAY_MS = 10 * 60_000;
  * @param {object} options
  * @param {number} [options.commandTimeoutMs]
  * @param {(sources: StaleSource[]) => void} [options.onStaleSources]
+ * @param {(client: string) => void} options.onRetryChanged
  * @param {(message: string) => void} options.log
  * @param {(client: string, budget: number, signal: AbortSignal) => Promise<unknown>} options.scan
  * @param {(client: string, report: unknown, signal: AbortSignal) => Promise<unknown>} options.publish
  */
-function createTodayRecovery({ commandTimeoutMs, onStaleSources, log, scan, publish }) {
+function createTodayRecovery({ commandTimeoutMs, onStaleSources, onRetryChanged, log, scan, publish }) {
   const base = clampTimerDelayMs(commandTimeoutMs, 120_000);
   const budget = Math.max(base, Math.min(base * 3, MAX_BUDGET_MS));
   /** @type {Map<string, string>} */
@@ -51,15 +52,25 @@ function createTodayRecovery({ commandTimeoutMs, onStaleSources, log, scan, publ
     let changed = false;
     for (const client of clients) {
       successes.set(client, capturedAt);
-      if (failures.delete(client)) changed = true;
+      if (failures.delete(client)) {
+        changed = true;
+        onRetryChanged(client);
+      }
     }
     if (changed) notify();
   }
 
   /** @param {string} client */
-  function blocked(client) {
+  function msUntilEligible(client) {
     const failure = failures.get(client);
-    return failure && (failure.scheduled || active?.client === client || Date.now() < failure.retryAt);
+    if (!failure) return 0;
+    if (failure.scheduled || active?.client === client) return Infinity;
+    return Math.max(0, failure.retryAt - Date.now());
+  }
+
+  /** @param {string} client */
+  function blocked(client) {
+    return msUntilEligible(client) > 0;
   }
 
   // A single background child across all sources. Only the raw scan runs
@@ -90,6 +101,7 @@ function createTodayRecovery({ commandTimeoutMs, onStaleSources, log, scan, publ
       active = null;
       if (failures.has(client)) {
         failure.retryAt = signal.aborted ? 0 : Date.now() + RETRY_DELAY_MS;
+        onRetryChanged(client);
         notify();
       }
       if (!signal.aborted) void start();
@@ -99,13 +111,17 @@ function createTodayRecovery({ commandTimeoutMs, onStaleSources, log, scan, publ
   // Full scans supersede the job. Wait only for the child to close, never
   // for publication that may itself be waiting on the current tick.
   function cancel() {
-    for (const failure of failures.values()) failure.scheduled = false;
+    for (const [client, failure] of failures) {
+      if (!failure.scheduled) continue;
+      failure.scheduled = false;
+      onRetryChanged(client);
+    }
     if (!active) return;
     active.controller.abort();
     return active.scan.catch(() => {});
   }
 
-  return { timeout, success, blocked, staleSources, start, cancel };
+  return { timeout, success, blocked, msUntilEligible, staleSources, start, cancel };
 }
 
 module.exports = { createTodayRecovery };

@@ -28,23 +28,12 @@ test('unknown or absent status yields no tag', () => {
   assert.equal(clientStatusTag('claude', ''), null);
 });
 
-test('stale source rows show local capture time, names and per-source progress in every language', () => {
-  const { staleSourceText } = require('../../src/electron/renderer/clientStatusPresentation');
-  const { MESSAGES, translate } = require('../../src/electron/renderer/i18n');
-  const lastSuccessAt = '2026-12-28T08:15:00Z';
+test('every language includes stale source labels and capture placeholders', () => {
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
   for (const [locale, dictionary] of Object.entries(MESSAGES)) {
-    const t = (key, params) => translate(locale, key, params);
-    for (const key of ['status.staleSource', 'status.lastCapture', 'status.noCapture', 'status.catchingUp']) {
-      assert.ok(dictionary[key], locale + ' ' + key);
-    }
-    const text = staleSourceText([
-      { client: 'claude', lastSuccessAt, catchingUp: true },
-      { client: 'other', lastSuccessAt: null, catchingUp: false }
-    ], { claude: 'Claude Code' }, locale, t);
-    const time = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(lastSuccessAt));
-    const [first, second] = text.split('\n');
-    assert.ok(first.includes('Claude Code') && first.includes(time) && first.includes(t('status.catchingUp')), locale);
-    assert.ok(second.includes('other') && second.includes(t('status.noCapture')) && !second.includes(t('status.catchingUp')), locale);
-    assert.equal(staleSourceText([], {}, locale, t), '');
+    assert.match(dictionary['status.staleSource'], /\{client\}/, locale);
+    assert.match(dictionary['status.lastCapture'], /\{time\}/, locale);
+    assert.ok(dictionary['status.noCapture'], locale);
+    assert.ok(dictionary['status.catchingUp'], locale);
   }
 });

@@ -1,29 +1,43 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { installSourceEnvGuard } = require('../helpers/sourceEnv');
+const { installInProcessWatchHost } = require('../helpers/watchHost');
 const { startCollector } = require('../../src/shared/collector');
 
 installSourceEnvGuard(test);
+installInProcessWatchHost(test);
 
 const timeout = () => Object.assign(new Error('scan deadline'), { code: 'ETIMEDOUT' });
 const report = values => ({ entries: Object.entries(values).map(([client, input]) => ({ client, model: 'm', input })) });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-async function fixture(t) {
+async function fixture(t, { clients = 'claude,codex', mode } = {}) {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-catch-up-'));
+  const watcher = Object.assign(new EventEmitter(), { close() {} });
+  if (mode) {
+    for (const dir of ['.claude/projects', '.gemini/antigravity/conversations']) {
+      fs.mkdirSync(path.join(homeDir, dir), { recursive: true });
+    }
+    t.mock.method(require('../../src/shared/fileWatcher'), 'watch', () => watcher);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date('2026-12-28T12:00:00').getTime() });
+  }
+  let syncs = 0;
   const scans = [], updates = [], statuses = [], jobs = [], errors = [];
   const slow = new Set();
-  const values = { claude: 10, codex: 20 };
+  const values = { claude: 10, codex: 20, antigravity: 30 };
   const handle = startCollector({
-    homeDir, env: {}, osInfo: {}, clients: 'claude,codex', deviceId: 'test', agentVersion: 'test', allTimeSince: '2024-01-01',
-    watchEnabled: false, anchorPersistenceEnabled: false, historyEnabled: false,
+    homeDir, env: {}, osInfo: {}, clients, deviceId: 'test', agentVersion: 'test', allTimeSince: '2024-01-01',
+    watchEnabled: Boolean(mode), watchTriggersCollection: mode !== 'smart', intervalRequiresActivity: mode === 'smart',
+    watchUsePolling: false, watchDebounceMs: 10, runAntigravitySync: async () => { syncs++; },
+    anchorPersistenceEnabled: false, historyEnabled: false,
     sessionActivityPolling: false, codexLocalUsageEnabled: false, commandTimeoutMs: 120000,
-    intervalMs: 3600000, projectsEnabled: false,
+    intervalMs: mode === 'smart' ? 60000 : 3600000, projectsEnabled: false,
     onError: error => errors.push(error),
     onUpdate: summary => { updates.push(summary); },
     onStaleSources: sources => statuses.push(sources),
@@ -49,7 +63,8 @@ async function fixture(t) {
   });
   await handle.whenIdle();
   const tick = () => handle.tick('watch:change', { todayOnly: true });
-  return { handle, tick, scans, updates, statuses, jobs, errors, slow, values };
+  const write = file => watcher.emit('all', 'change', path.join(homeDir, file));
+  return { handle, tick, scans, updates, statuses, jobs, errors, slow, values, write, get syncs() { return syncs; } };
 }
 
 test('repeated isolated timeouts recover against the newest healthy partition without overlapping scans', async t => {
@@ -184,3 +199,78 @@ test('recovery that finishes mid-tick waits for the newer healthy publication', 
   assert.deepEqual(f.updates.map(row => row.today.totalTokens), [30, 65, 95]);
   assert.deepEqual(f.statuses.at(-1), []);
 });
+
+test('Smart keeps a write that arrived after the catch-up captured its report', async t => {
+  const f = await fixture(t, { mode: 'smart' });
+  f.slow.add('claude');
+  await f.handle.refreshClient('claude');
+  await f.handle.refreshClient('claude');
+  const captured = report({ claude: 14 });
+  f.values.claude = 18;
+  f.write('.claude/projects/new.jsonl');
+  f.slow.clear();
+  f.jobs[0].resolve(captured);
+  await flush();
+  await f.handle.whenIdle();
+  assert.equal(f.updates.at(-1).today.totalTokens, 34);
+  const offset = f.scans.length;
+  t.mock.timers.tick(60000);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(offset), ['claude']);
+  assert.equal(f.updates.at(-1).today.totalTokens, 38);
+});
+
+test('a drained source request waits through failed recovery and runs once at the cooldown deadline', async t => {
+  const f = await fixture(t, { mode: 'live', clients: 'antigravity' });
+  f.slow.add('antigravity');
+  await f.handle.refreshClient('antigravity');
+  await f.handle.refreshClient('antigravity');
+  const offset = f.scans.length;
+  const syncs = f.syncs;
+  await f.handle.tick('source-sync', {
+    todayOnly: true, targetClients: ['antigravity'], sourceSelfSync: ['antigravity']
+  });
+  f.jobs[0].reject(timeout());
+  await flush();
+  f.slow.clear();
+  const attemptedAt = f.handle.getDiagnostics().lastTickAttemptAt;
+  t.mock.timers.tick(599999);
+  await f.handle.whenIdle();
+  assert.equal(f.handle.getDiagnostics().lastTickAttemptAt, attemptedAt);
+  assert.equal(f.syncs, syncs);
+  t.mock.timers.tick(1);
+  await f.handle.whenIdle();
+  assert.equal(f.syncs, syncs + 1);
+  assert.deepEqual(f.scans.slice(offset), ['antigravity']);
+  assert.deepEqual(f.statuses.at(-1), []);
+});
+
+for (const mixed of [false, true]) {
+  test(`Live defers a blocked sync until recovery ${mixed ? 'with a healthy peer' : 'as the only target'}`, async t => {
+    const f = await fixture(t, { mode: 'live', clients: mixed ? 'claude,antigravity' : 'antigravity' });
+    f.slow.add('antigravity');
+    await f.handle.refreshClient('antigravity');
+    await f.handle.refreshClient('antigravity');
+    const syncs = f.syncs;
+    const offset = f.scans.length;
+    t.mock.timers.tick(11000);
+    f.write('.gemini/antigravity/conversations/session.pb');
+    if (mixed) f.write('.claude/projects/new.jsonl');
+    t.mock.timers.tick(10);
+    await f.handle.whenIdle();
+    assert.deepEqual(f.scans.slice(offset), mixed ? ['claude'] : []);
+    const attemptedAt = f.handle.getDiagnostics().lastTickAttemptAt;
+    t.mock.timers.tick(30000);
+    await f.handle.whenIdle();
+    assert.equal(f.handle.getDiagnostics().lastTickAttemptAt, attemptedAt, 'no retry loop');
+    assert.equal(f.syncs, syncs);
+    f.slow.clear();
+    f.jobs[0].resolve(report({ antigravity: 35 }));
+    await flush();
+    await f.handle.whenIdle();
+    t.mock.timers.tick(10);
+    await f.handle.whenIdle();
+    assert.equal(f.syncs, syncs + 1);
+    assert.deepEqual(f.scans.slice(offset), mixed ? ['claude', 'antigravity'] : ['antigravity']);
+  });
+}

@@ -2022,6 +2022,7 @@ function startCollector(options) {
   let recoveryDrain;
   const recovery = createTodayRecovery({
     commandTimeoutMs, log,
+    onRetryChanged: client => sourceSyncQueue.recheck(client),
     onStaleSources: sources => { if (!stopped) options.onStaleSources?.(sources); },
     async scan(client, budget, signal) {
       const now = collectionDate(options.now);
@@ -2072,6 +2073,7 @@ function startCollector(options) {
   // debounce so a catch-up displaced by an in-flight tick lands just after it.
   const sourceSyncQueue = createSourceSyncQueue({
     throttle: selfSyncThrottle,
+    msUntilEligible: recovery.msUntilEligible,
     retryMs: watchDebounceMs,
     isBusy: () => tickInFlight,
     // The tick that carried this event already scanned against the stale cache,
@@ -2487,7 +2489,9 @@ function startCollector(options) {
     // Smart intervals inspect the same pending clients that manual and queued
     // scans consume. Claim only this pass's scope before the first await, so
     // writes during collection, even to the same client, remain pending.
-    let retryIntervalActivity = intervalRequiresActivity && intervalActivity.claim(anchored && targetAnchorReady ? requestedTargetClients : []);
+    // Publishing a saved catch-up report covers no writes since its scan began.
+    let retryIntervalActivity = intervalRequiresActivity && !(anchored && tickOptions.recovered)
+      && intervalActivity.claim(anchored && targetAnchorReady ? requestedTargetClients : []);
     const refreshWsl = Boolean(tickOptions.refreshWsl || wslRefresh?.ready);
     const hadPreviousFailure = tickHadFailure;
     lastTickAttemptAt = tickStartedAt;
@@ -2530,6 +2534,13 @@ function startCollector(options) {
       const hasBlockedClients = anchored && [...trackedClients].some(recovery.blocked);
       const excluded = hasBlockedClients && !recovered ? requested.filter(recovery.blocked) : [];
       if (excluded.length) {
+        // A coalesced request can become blocked after its source event was
+        // drained. Return it to the same queue before the all-blocked exit.
+        for (const client of excluded) {
+          if (!SELF_SYNCED_CLIENTS.has(client)) continue;
+          if (selfSyncSelected(tickOptions.sourceSelfSync, client)
+            || selfSyncSelected(tickOptions.acknowledgedSourceSync, client)) sourceSyncQueue.schedule(client);
+        }
         targetClients = requested.filter(client => !recovery.blocked(client));
         if (retryIntervalActivity) intervalActivity.record(excluded);
         if (!targetClients.length) {
@@ -2544,7 +2555,7 @@ function startCollector(options) {
         && targetClients.length === 1 && targetClients[0] === 'antigravity');
       const scansAntigravity = !catalogOnly && trackedClients.has('antigravity')
         && (targetClients.length === 0 || targetClients.includes('antigravity'));
-      const antigravityAcknowledged = !skipAntigravitySync
+      const antigravityAcknowledged = !recovered && !skipAntigravitySync
         && scansAntigravity
         && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0
         ? sourceSyncQueue.acknowledge(['antigravity']) : [];
