@@ -10,14 +10,7 @@ const fixtures = require('./fixtures');
 const { KNOWN_CLIENTS } = require('../../src/shared/clientTracking');
 const { tokscaleClientFilter } = require('../../src/shared/collector');
 
-const binary = process.platform === 'win32' ? 'tm-engine.exe' : 'tm-engine';
-const candidate = process.env.TM_ENGINE_BIN ? path.resolve(process.env.TM_ENGINE_BIN) : ['release', 'debug']
-  .map(profile => path.resolve(__dirname, '../../engine/target', profile, binary)).find(file => fs.existsSync(file)) || cachedEngine();
-
-function cachedEngine() {
-  const selected = require('../../scripts/engine/ensure').resolvePrepared();
-  return selected.source === 'missing' ? undefined : selected.path;
-}
+const candidate = fixtures.parityBinary();
 const group = 'client,workspace,session,model';
 const filters = tokscaleClientFilter(KNOWN_CLIENTS);
 

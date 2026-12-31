@@ -6,9 +6,11 @@ The desktop and headless Agent use the same `tm-engine` executable built from th
 
 Run `npm run ensure:engine` to prepare the host target. A clean checkout and the installed CLI verify the cached signature, H and binary digest before use. On a cache miss they request an anonymous pull token for GHCR and download only the signed manifest, signature and target binary. Each download must match its OCI descriptor. The engine must also match the digest in the signed manifest. An install lock serializes writers, and each file is renamed into place with the executable last. Cache entries live under `<sharedDataDir>/engine/<H>/<target>/`. Use `--check-only` to inspect without writing, compiling or downloading.
 
-Staged, unstaged or untracked changes in `engine/` select a local `cargo build --locked -p tm-cli`. A clean checkout also builds locally for a confirmed unpublished H. A registry failure or verification error never triggers this fallback. Set `TM_ENGINE_BIN` to select an explicit trusted executable in development or in the installed CLI. The installed CLI has a frozen H and target list and never invokes Git or Cargo.
+Staged, unstaged or untracked changes in `engine/` select a local `cargo build --locked -p tm-cli`. The resolver selects the host triple explicitly and checks the executable Cargo reports. A clean checkout also builds locally for a confirmed unpublished H. With no published binary in the cache, it can reuse that local build offline if both H and its recorded binary digest still match. A registry failure or verification error never triggers this fallback. Set `TM_ENGINE_BIN` to select an explicit trusted executable in development or in the installed CLI. The installed CLI has a frozen H and target list and never invokes Git or Cargo.
 
-Desktop builds use `npm run ensure:engine -- --stage --platform=darwin-x64` (or `darwin-arm64`, `win32-x64`, `linux-x64`). Staging accepts only a verified published build. Electron Builder includes the matching executable, manifest, version and notices under `resources/engine/`. macOS signs the nested executable before sealing the app, which changes its on-disk digest. The packaged resolver uses only this embedded copy, even when an override is present.
+Desktop builds use `npm run ensure:engine -- --stage --platform=darwin-x64` (or `darwin-arm64`, `win32-x64`, `linux-x64`). `--stage` accepts only a verified published build. Electron Builder includes the matching executable, manifest, version and notices under `resources/engine/`. macOS signs the nested executable before sealing the app, which changes its on-disk digest. The packaged resolver uses only this embedded copy, even when an override is present.
+
+The read-only Widget CI job uses `--stage-widget` for both Mac architectures. When the planner detects engine changes on a pull request or main push, this job builds each target locally and marks the staged manifest as `widget-ci`. This avoids waiting for publication. The binaries stay in the job and never enter the signed cache. Other Widget builds use the published engine. Distribution scripts always use `--stage`.
 
 ## Local checks
 
@@ -22,7 +24,7 @@ From the repository root, with Node dependencies installed, run the following co
 node --test 'tests/engine/*.test.js'
 ```
 
-The executable suite runs the accounting fixtures, client catalog and auxiliary commands against `TM_ENGINE_BIN`, a local release or debug build, or the prepared cache. Without a candidate it skips. Node checks never build or download an engine. Set `TM_ENGINE_REFERENCE_BIN` to the previous Tokscale executable for an optional differential comparison of timestamps, durations, prices and token counts. The comparison allows for elapsed scan time, graph generation time and unordered row iteration.
+The executable suite runs the accounting fixtures, client catalog and auxiliary commands against `TM_ENGINE_BIN`, the prepared engine, or a raw Cargo release or debug build, in that order. Without a candidate it skips. Node checks never build or download an engine. Set `TM_ENGINE_REFERENCE_BIN` to the previous Tokscale executable for an optional differential comparison of timestamps, durations, prices and token counts. The comparison allows for elapsed scan time, graph generation time and unordered row iteration.
 
 ## Identity and build
 

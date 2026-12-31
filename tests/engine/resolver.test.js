@@ -114,38 +114,124 @@ test('collector import needs no binary and packaged resolution ignores overrides
   assert.equal(run(), file);
 });
 
-test('development builds only for local edits or confirmed absence, never on failed verification', async t => {
+function setEnv(t, values) {
+  for (const [name, value] of Object.entries(values)) {
+    const previous = process.env[name];
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+    process.env[name] = value;
+  }
+}
+
+function checkout(t) {
   const { dir } = fixture(t);
   const root = path.resolve(__dirname, '../..');
-  for (const file of ['scripts/engine', 'src/shared/config.js', 'package.json', 'engine/build-recipe.json']) {
+  for (const file of ['scripts/engine', 'src/shared/config.js', 'package.json', 'engine/build-recipe.json', 'engine/Cargo.toml']) {
     fs.cpSync(path.join(root, file), path.join(dir, file), { recursive: true });
   }
-  let edited = true;
-  const commands = [];
+  const state = { edited: false, builds: [], emit: true };
+  const workspace = fs.realpathSync(path.join(dir, 'engine'));
+  const name = process.platform === 'win32' ? 'tm-engine.exe' : 'tm-engine';
+  const stale = path.join(workspace, 'target/debug', name);
+  fs.mkdirSync(path.dirname(stale), { recursive: true });
+  fs.writeFileSync(stale, 'stale', { mode: 0o755 });
   t.mock.method(require('node:child_process'), 'spawnSync', (program, args, options) => {
-    commands.push(program);
     if (program === 'git') {
       assert.deepEqual(args, ['status', '--porcelain', '--untracked-files=all', '--', 'engine/']);
-      return { status: 0, stdout: edited ? '?? engine/new.rs' : '' };
+      return { status: 0, stdout: state.edited ? '?? engine/new.rs' : '' };
     }
     assert.equal(program, 'cargo');
-    assert.deepEqual(args, ['build', '--locked', '-p', 'tm-cli']);
-    assert.equal(options.cwd, fs.realpathSync(path.join(dir, 'engine')));
-    const debug = path.join(dir, 'engine/target/debug');
-    fs.mkdirSync(debug, { recursive: true });
-    fs.writeFileSync(path.join(debug, process.platform === 'win32' ? 'tm-engine.exe' : 'tm-engine'), 'local', { mode: 0o755 });
-    return { status: 0 };
+    assert.equal(options.cwd, workspace);
+    assert.deepEqual(args.slice(0, 4), ['build', '--locked', '-p', 'tm-cli']);
+    assert.ok(args.includes('--target'));
+    assert.ok(args.includes('--message-format=json-render-diagnostics'));
+    const triple = args[args.indexOf('--target') + 1];
+    state.builds.push(triple);
+    const file = path.join(workspace, 'target', triple, 'debug', triple.includes('windows') ? 'tm-engine.exe' : 'tm-engine');
+    if (state.emit) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, triple, { mode: 0o755 });
+    }
+    const artifact = { reason: 'compiler-artifact', target: { name: 'tm-engine', kind: ['bin'] }, executable: file };
+    return { status: 0, stdout: state.emit ? JSON.stringify(artifact) + '\n' : '{"reason":"build-finished"}\n' };
   });
   const dev = require(path.join(dir, 'scripts/engine/ensure'));
   const options = { cacheDir: path.join(dir, 'cache'), override: '', registry: {
     async pullTarget() { throw new Error('Invalid signature'); }
   } };
-  assert.equal((await dev.ensureEngine(options)).source, 'local');
-  assert.equal(dev.resolvePrepared(options).source, 'local');
-  edited = false;
+  return { dev, options, state, stale, workspace };
+}
+
+test('local edits use the Cargo target artifact and never stamp a stale debug executable', async t => {
+  const { dev, options, state, stale, workspace } = checkout(t);
+  state.edited = true;
+  const { triple } = require('../../engine/build-recipe.json').targets[selectTarget()];
+  setEnv(t, { CARGO_BUILD_TARGET: triple });
+  const result = await dev.ensureEngine(options);
+  assert.equal(result.path, path.join(workspace, 'target', triple, 'debug', path.basename(stale)));
+  assert.equal(dev.resolvePrepared(options).path, result.path);
+  assert.equal(fs.existsSync(stale + '.hash'), false);
+  state.emit = false;
+  await assert.rejects(dev.ensureEngine(options), /Cargo.*tm-engine.*artifact/);
+});
+
+test('an unpublished clean checkout reuses its prepared local engine offline without masking integrity failures', async t => {
+  const { dev, options, state } = checkout(t);
   await assert.rejects(dev.ensureEngine(options), /Invalid signature/);
-  assert.equal(commands.filter(program => program === 'cargo').length, 1);
+  assert.equal(state.builds.length, 0);
   options.registry.pullTarget = async () => null;
-  assert.equal((await dev.ensureEngine(options)).source, 'local');
-  assert.equal(commands.filter(program => program === 'cargo').length, 2);
+  const first = await dev.ensureEngine(options);
+  assert.equal(first.source, 'local');
+  options.registry.pullTarget = async () => { throw new Error('offline'); };
+  assert.equal((await dev.ensureEngine(options)).path, first.path);
+  assert.equal(dev.resolvePrepared(options).path, first.path);
+  fs.appendFileSync(first.path, 'different build');
+  await assert.rejects(dev.ensureEngine(options), /offline/);
+  assert.equal(state.builds.length, 1);
+});
+
+test('only Widget CI stages local Mac builds, without trusting overrides or populating the release cache', async t => {
+  const { dev, options, state } = checkout(t);
+  setEnv(t, { GITHUB_ACTIONS: 'true', GITHUB_JOB: 'widget', TM_WIDGET_BUILD_ENGINE: 'true' });
+  options.override = process.execPath;
+  options.registry.pullTarget = async () => null;
+  for (const target of ['darwin-arm64', 'darwin-x64']) {
+    const result = await dev.stageWidget({ ...options, target });
+    const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(result.path), 'manifest.json')));
+    assert.equal(manifest.engineHash, result.hash);
+    assert.equal(manifest.source, 'widget-ci');
+    assert.equal(manifest.target, target);
+    assert.equal(fs.readFileSync(result.path, 'utf8'), require('../../engine/build-recipe.json').targets[target].triple);
+  }
+  assert.equal(fs.existsSync(options.cacheDir), false);
+  const target = 'darwin-arm64';
+  await assert.rejects(dev.ensureEngine({ ...options, target, stage: true }), /No published/);
+  await assert.rejects(dev.stageWidget({ ...options, target, stage: true }), /cannot be combined/);
+  await assert.rejects(dev.stageWidget({ ...options, target: 'linux-x64' }), /Mac target/);
+  process.env.GITHUB_JOB = 'build';
+  await assert.rejects(dev.stageWidget({ ...options, target }), /No published/);
+  process.env.GITHUB_JOB = 'widget';
+  process.env.TM_WIDGET_BUILD_ENGINE = 'false';
+  await assert.rejects(dev.stageWidget({ ...options, target }), /No published/);
+  assert.deepEqual(state.builds, ['aarch64-apple-darwin', 'x86_64-apple-darwin']);
+});
+
+test('parity prefers the override and prepared engine before falling back to unprepared Cargo profiles', t => {
+  const { dir } = fixture(t);
+  const { parityBinary } = require('./fixtures');
+  const release = path.join(dir, 'release', process.platform === 'win32' ? 'tm-engine.exe' : 'tm-engine');
+  fs.mkdirSync(path.dirname(release));
+  fs.writeFileSync(release, 'stale');
+  const dev = require('../../scripts/engine/ensure');
+  const prepared = path.join(dir, 'prepared');
+  setEnv(t, { TM_ENGINE_BIN: process.execPath });
+  assert.equal(parityBinary(dir), process.execPath);
+  process.env.TM_ENGINE_BIN = '';
+  let selected = { source: 'local', path: prepared };
+  t.mock.method(dev, 'resolvePrepared', () => selected);
+  assert.equal(parityBinary(dir), prepared);
+  selected = { source: 'missing' };
+  assert.equal(parityBinary(dir), release);
 });

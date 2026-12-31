@@ -47,8 +47,9 @@ test('ordinary install-adjacent scripts do not pull the engine', () => {
   assert.equal(packageJson.scripts.prepack, undefined);
 });
 
-test('every packaging build stages a verified target including cross-arch builds', () => {
+test('only the two local Widget commands opt in to the Widget CI staging path', () => {
   for (const name of runtimeScripts.filter(name => /^(pack|dist)/.test(name))) {
-    assert.match(packageJson.scripts[name], /ensure:engine -- --stage/);
+    const mode = name.startsWith('pack:mac:widget') ? '--stage-widget' : '--stage';
+    assert.ok(packageJson.scripts[name].startsWith(`npm run ensure:engine -- ${mode} `), name);
   }
 });

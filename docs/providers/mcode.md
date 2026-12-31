@@ -44,6 +44,8 @@ The store layout was read from the open-source CLI and the shared `local-runtime
 
 ```bash
 node --test tests/shared/clientHealth.test.js tests/shared/wslUsage.test.js tests/shared/usage.test.js
+npm run ensure:engine
+node --test tests/engine/parity.test.js
 ```
 
-`tests/engine/fixtures.js` runs a compacted Session plus a headless capture of one of its turns through the pinned binary, so a store turn counted again fails the gate. From `engine/`, run `cargo test -p tm-core token_monitor::mcode` and `cargo test -p tm-core --test token_monitor_mcode`.
+The parity suite runs the compacted Session and overlapping headless capture defined in `tests/engine/fixtures.js` through the prepared engine. It fails if a store turn counts twice. From `engine/`, run `cargo test -p tm-core token_monitor::mcode` and `cargo test -p tm-core --test token_monitor_mcode`.

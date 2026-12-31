@@ -12,6 +12,9 @@ const { MANIFEST, SIGNATURE, sha256, verifyManifest } = require('./verify-releas
 
 const root = path.resolve(__dirname, '../..');
 const workspace = path.join(root, 'engine');
+const recipe = require('../../engine/build-recipe.json');
+/** @type {Record<string, {triple: string}>} */
+const targets = recipe.targets;
 const installed = require('../../package.json').name === 'token-monitor-cli';
 const desktopTargets = ['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64'];
 
@@ -65,15 +68,49 @@ function edited() {
   return result.status === 0 && Boolean(result.stdout.trim());
 }
 
-/** @param {string} file @param {string} hash */
-function build(file, hash) {
-  const result = spawnSync('cargo', ['build', '--locked', '-p', 'tm-cli'], {
-    cwd: workspace, stdio: ['ignore', 2, 2], env: { ...process.env, CARGO_TARGET_DIR: path.join(workspace, 'target') }
+/** @param {string} target */
+function cargoPath(target) {
+  return path.join(workspace, 'target', targets[target].triple, 'debug', binaryName(target));
+}
+
+// Specify the target even on the host so Cargo config cannot redirect the build.
+// A previous executable at the expected path is not proof this build emitted it.
+/** @param {string} target */
+function cargoBuild(target) {
+  const args = ['build', '--locked', '-p', recipe.package, '--bin', recipe.binary,
+    '--target', targets[target].triple, '--message-format=json-render-diagnostics'];
+  const result = spawnSync('cargo', args, {
+    cwd: workspace, stdio: ['ignore', 'pipe', 2], encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+    env: { ...process.env, CARGO_TARGET_DIR: path.join(workspace, 'target') }
   });
-  if (result.status !== 0) throw new Error('Local engine changes or unpublished hash ' + hash +
-    ' require cargo build --locked -p tm-cli in engine/. ' + (result.error?.message || 'Build failed.'));
+  if (result.status !== 0) throw new Error('Local engine build requires cargo ' + args.join(' ') +
+    ' in engine/. ' + (result.error?.message || 'Build failed.'));
+  const file = cargoPath(target);
+  const emitted = result.stdout.split('\n').some(line => {
+    if (!line.trim()) return false;
+    const message = JSON.parse(line);
+    return message.reason === 'compiler-artifact' && message.target?.name === recipe.binary &&
+      message.target.kind.includes('bin') && message.executable === file;
+  });
+  if (!emitted || !fs.existsSync(file)) throw new Error('Cargo did not emit the expected tm-engine artifact at ' + file);
   executable(file);
-  install(file + '.hash', hash, 0o600);
+  return file;
+}
+
+/** @param {string} target @param {string} hash */
+function buildLocal(target, hash) {
+  const file = cargoBuild(target);
+  install(file + '.hash', hash + '\n' + sha256(fs.readFileSync(file)), 0o600);
+  return { path: file, source: 'local', hash };
+}
+
+/** @param {string} target @param {string} hash */
+function preparedLocal(target, hash) {
+  const file = cargoPath(target);
+  if (!fs.existsSync(file + '.hash') || !fs.existsSync(file)) return;
+  const [sourceHash, digest] = fs.readFileSync(file + '.hash', 'utf8').split('\n');
+  if (sourceHash !== hash || digest !== sha256(fs.readFileSync(file))) return;
+  executable(file);
   return { path: file, source: 'local', hash };
 }
 
@@ -88,9 +125,8 @@ function selection({ target, cacheDir = sharedDataDir(), stage, override = proce
   assetName(target);
   const hash = pinnedHash();
   const name = binaryName(target);
-  const local = path.join(workspace, 'target/debug', name);
   const file = path.resolve(cacheDir, 'engine', hash, target, name);
-  return { path: file, source: 'cache', hash, local, target };
+  return { path: file, source: 'cache', hash, target };
 }
 
 /** @param {ReturnType<typeof selection>} selected @param {PublicKey} [key] */
@@ -108,11 +144,9 @@ function inspect(selected, key) {
 /** @param {Options} [options] */
 function resolvePrepared(options = {}) {
   const selected = selection(options);
-  if (!installed && selected.local && selected.target === selectTarget() && fs.existsSync(selected.local + '.hash') &&
-      fs.readFileSync(selected.local + '.hash', 'utf8') === selected.hash &&
-      (edited() || !fs.existsSync(selected.path))) {
-    executable(selected.local);
-    return { ...selected, path: selected.local, source: 'local' };
+  if (!installed && !options.stage && selected.hash && selected.target === selectTarget()) {
+    const local = preparedLocal(selected.target, selected.hash);
+    if (local && (!fs.existsSync(selected.path) || edited())) return local;
   }
   return inspect(selected, options.key);
 }
@@ -146,11 +180,17 @@ async function ensureEngine(options = {}) {
   if (stage && (installed || checkOnly)) throw new Error('Staging requires a checkout and cannot use --check-only');
   if (checkOnly) return resolvePrepared(options);
   const selected = selection(options);
-  const { path: file, hash, target, local } = selected;
+  const { path: file, hash, target } = selected;
   if (!hash || !target) return inspect(selected);
   if (stage && !desktopTargets.includes(target)) throw new Error('Unsupported desktop target: ' + target);
   const canBuild = !installed && !stage && target === selectTarget();
-  if (canBuild && edited()) return build(local, hash);
+  if (canBuild) {
+    if (edited()) return buildLocal(target, hash);
+    if (!fs.existsSync(file)) {
+      const local = preparedLocal(target, hash);
+      if (local) return local;
+    }
+  }
   const valid = () => {
     try { return inspect(selected, key).source === 'cache'; }
     catch { return false; }
@@ -174,36 +214,60 @@ async function ensureEngine(options = {}) {
       install(file, result.binary, 0o755);
     });
     if (unpublished) {
-      if (canBuild) return build(local, hash);
+      if (canBuild) return buildLocal(target, hash);
       throw new Error('No published tm-engine for ' + hash + ' on GHCR');
     }
   }
   if (stage) {
     const { bytes, binary } = readVerified(file, hash, target, key);
-    // electron-builder's os macro follows the target. platform follows the host.
-    const builderTarget = target.replace(/^darwin-/, 'mac-').replace(/^win32-/, 'win-');
-    const dir = path.join(options.stageRoot ?? path.join(root, 'build/engine'), builderTarget);
-    fs.mkdirSync(dir, { recursive: true });
-    const version = fs.readFileSync(path.join(workspace, 'Cargo.toml'), 'utf8').match(/^version = "([^"]+)"/m)?.[1];
-    if (!version) throw new Error('Missing engine workspace version');
-    install(path.join(dir, 'version.json'), JSON.stringify(version), 0o644);
-    install(path.join(dir, MANIFEST), bytes, 0o644);
-    const staged = path.join(dir, binaryName(target));
-    install(staged, binary, 0o755);
-    return { path: staged, source: 'staged', hash };
+    return stageFiles(target, hash, bytes, binary, options.stageRoot);
   }
   return selected;
 }
 
+/** @param {string} target @param {string} hash @param {Buffer} bytes @param {Buffer} binary @param {string} [stageRoot] */
+function stageFiles(target, hash, bytes, binary, stageRoot) {
+  // electron-builder's os macro follows the target. platform follows the host.
+  const builderTarget = target.replace(/^darwin-/, 'mac-').replace(/^win32-/, 'win-');
+  const dir = path.join(stageRoot ?? path.join(root, 'build/engine'), builderTarget);
+  fs.mkdirSync(dir, { recursive: true });
+  const version = fs.readFileSync(path.join(workspace, 'Cargo.toml'), 'utf8').match(/^version = "([^"]+)"/m)?.[1];
+  if (!version) throw new Error('Missing engine workspace version');
+  install(path.join(dir, 'version.json'), JSON.stringify(version), 0o644);
+  install(path.join(dir, MANIFEST), bytes, 0o644);
+  const staged = path.join(dir, binaryName(target));
+  install(staged, binary, 0o755);
+  return { path: staged, source: 'staged', hash };
+}
+
+// Only the read-only Widget CI job builds unpublished inputs. Never put these
+// bytes in the verified cache or let release --stage enter this branch.
+/** @param {Options} options */
+async function stageWidget(options) {
+  const { target } = options;
+  if (installed || options.stage || options.checkOnly || !target || !['darwin-arm64', 'darwin-x64'].includes(target)) {
+    throw new Error('--stage-widget requires a Mac target in a checkout and cannot be combined with other modes');
+  }
+  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_JOB !== 'widget' ||
+      process.env.TM_WIDGET_BUILD_ENGINE !== 'true') {
+    return ensureEngine({ ...options, stage: true });
+  }
+  const hash = pinnedHash();
+  const binary = fs.readFileSync(cargoBuild(target));
+  const manifest = Buffer.from(JSON.stringify({ engineHash: hash, source: 'widget-ci', target, sha256: sha256(binary) }));
+  return stageFiles(target, hash, manifest, binary, options.stageRoot);
+}
+
 if (require.main === module) {
   const { values } = require('node:util').parseArgs({ options: {
-    platform: { type: 'string' }, stage: { type: 'boolean' }, 'check-only': { type: 'boolean' }
+    platform: { type: 'string' }, stage: { type: 'boolean' }, 'stage-widget': { type: 'boolean' }, 'check-only': { type: 'boolean' }
   } });
-  if (!installed && !values.stage && fs.existsSync(path.join(root, '.env'))) require('../../src/shared/config').loadDotEnv();
-  ensureEngine({ target: values.platform, stage: values.stage, checkOnly: values['check-only'] })
+  const prepare = values['stage-widget'] ? stageWidget : ensureEngine;
+  if (!installed && !values.stage && !values['stage-widget'] && fs.existsSync(path.join(root, '.env'))) require('../../src/shared/config').loadDotEnv();
+  prepare({ target: values.platform, stage: values.stage, checkOnly: values['check-only'] })
     .then(result => {
       console.log(result.source, result.path);
       if (result.source === 'missing') process.exitCode = 1;
     }).catch(error => { console.error(error.message); process.exitCode = 1; });
 }
-module.exports = { ensureEngine, resolvePrepared };
+module.exports = { ensureEngine, resolvePrepared, stageWidget };

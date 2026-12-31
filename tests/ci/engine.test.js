@@ -52,3 +52,23 @@ test('required result verifies both planned engine success and intentional skip'
     assert.equal(evaluate(result, { ...needs, engine: { result: 'skipped' } }).ok, false);
   }
 });
+
+test('mixed engine and packaged changes select local Widget staging on both fork PRs and main', () => {
+  const packageJson = require('../../package.json');
+  const changes = ['engine/crates/tm-cli/src/main.rs', 'src/shared/collector.js'];
+  const payload = { pull_request: { head: { repo: { fork: true } } } };
+  for (const event of ['pull_request', 'push']) {
+    const result = plan({ event, changes, payload, packageJson });
+    assert.equal(result.jobs.widget.run, true);
+    assert.equal(result.engineChanged, true);
+    assert.equal(result.jobs.engine.run, event === 'pull_request');
+  }
+  const ci = require('node:fs').readFileSync(require.resolve('../../.github/workflows/ci.yml'), 'utf8');
+  assert.ok(ci.includes('\npermissions:\n  contents: read\n\n'));
+  assert.match(ci, /engineChanged: \$\{\{ steps\.plan\.outputs\.engineChanged \}\}/);
+  const widget = ci.slice(ci.indexOf('\n  widget:\n'), ci.indexOf('\n  engine:\n'));
+  assert.match(widget, /TM_WIDGET_BUILD_ENGINE: \$\{\{ needs\.plan\.outputs\.engineChanged \}\}/);
+  assert.match(widget, /if: needs\.plan\.outputs\.engineChanged == 'true'\s+working-directory: engine\s+run: rustup target add aarch64-apple-darwin x86_64-apple-darwin/);
+  assert.match(widget, /persist-credentials: false/);
+  assert.doesNotMatch(widget, /permissions:|secrets\.|upload-artifact/);
+});

@@ -27,6 +27,14 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { extractUsageFromTokscale } = require('../../src/shared/usage');
 
+function parityBinary(targetDir = path.resolve(__dirname, '../../engine/target')) {
+  // resolvePrepared also honors TM_ENGINE_BIN before considering any cache.
+  const selected = require('../../scripts/engine/ensure').resolvePrepared();
+  if (selected.source !== 'missing') return selected.path;
+  const binary = process.platform === 'win32' ? 'tm-engine.exe' : 'tm-engine';
+  return ['release', 'debug'].map(profile => path.join(targetDir, profile, binary)).find(file => fs.existsSync(file));
+}
+
 const FIXTURE_CLIENT = 'dsh';
 const FIXTURE_SESSION_ID = '96cf59c9-b347-48b9-b234-a5200913ad05';
 const FIXTURE_WORKSPACE_DIR = '-tmp-dsh-workspace';
@@ -1337,4 +1345,4 @@ function verifyAdditionalContracts(binPath) {
   }
 }
 
-module.exports = { verifyAdditionalContracts, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract, verifyClaudeCompressedTranscript };
+module.exports = { parityBinary, verifyAdditionalContracts, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract, verifyClaudeCompressedTranscript };
