@@ -1079,6 +1079,30 @@ test('Kettu Codex pre-token discovery follows changed live roots and excludes ar
   assert.equal(manual.sessions[f.key], undefined);
 });
 
+test('Codex activity prefers a completed primary rollout over a waiting Kettu copy regardless of catalog order', async t => {
+  const f = fixture(t);
+  const clock = new Date(2026, 9, 8, 12);
+  const options = { ...f.options, now: clock.getTime(), t3DbPaths: [] };
+  const copy = path.join(f.home, '.kettu', 'agents', 'codex~one', 'sessions', '2026', '10', '08', path.basename(f.file));
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  f.write([started, question]);
+  fs.copyFileSync(f.file, copy);
+  fs.utimesSync(copy, clock, clock);
+  f.write([started, question, answer, entry('event_msg', { type: 'task_complete' })]);
+  fs.utimesSync(f.file, clock, clock);
+
+  for (const catalogFile of [f.file, copy]) {
+    f.catalog.prepare('UPDATE threads SET rollout_path = ?, updated_at = ?').run(catalogFile, Math.floor(clock.getTime() / 1000));
+    const summary = f.summary();
+    summary.today = usage.emptyPeriod();
+    const result = await activity.readSessionActivity(summary, options);
+    assert.equal(result.readings.get(f.id)?.state, 'idle');
+    assert.equal(result.sessions[f.key], undefined);
+  }
+  fs.unlinkSync(f.file);
+  assert.equal((await activity.readSessionActivity({}, options)).sessions[f.key]?.waitingForInput, true);
+});
+
 test('a historical rollout absent from the catalog is located on demand and clears its lease', async t => {
   t.mock.method(Date, 'now', () => now + 60_000);
   const f = fixture(t); f.write([started]);

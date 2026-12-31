@@ -43,17 +43,57 @@ function resolveSessionMetadata(sessionIds, context) {
   // A migrated profile can leave its old, still readable file behind. Rebuild
   // the index on a root change without retaining one cache per configuration.
   const sources = JSON.stringify(roots);
-  const cacheKey = (id) => `${roots[0]}\u0000${id}`;
+  const prefix = `${roots[0]}\u0000`;
+  const cacheKey = (id) => prefix + id;
   const cached = (key) => {
     const entry = fileCache.get(key);
     return entry?.sources === sources ? entry : undefined;
   };
-  if ([...sessionIds].some(id => !cached(cacheKey(id)))) {
+  // A higher-priority root can acquire a copy under a different opaque
+  // project bucket. Check each earlier root once across all fallback hits.
+  function parentFingerprint(dir) {
+    if (directoryFingerprintsReliable) return directoryStatFingerprint(dir);
+    // On Windows compare shallow membership, without opening transcripts or
+    // descending into the already populated session directories.
+    try { return JSON.stringify(fs.readdirSync(dir)); }
+    catch { return ''; }
+  }
+  const checked = new Set();
+  function needsIndex(id) {
+    const entry = cached(cacheKey(id));
+    if (!entry) return true;
+    if (roots.length === 1) return false;
+    if (!fs.existsSync(entry.filePath)) return true;
+    for (const [root, directories] of entry.parents) {
+      if (root === entry.root) break;
+      if (checked.has(root)) continue;
+      checked.add(root);
+      for (const [dir, fingerprint] of directories) {
+        const current = fingerprint === null ? preferredDshSessionFileInDirectory(dir) : parentFingerprint(dir);
+        if (current !== fingerprint) return true;
+      }
+    }
+    return false;
+  }
+  if ([...sessionIds].some(needsIndex)) {
     const buildIndex = deps.indexDshSessionHeaders || indexDshSessionHeaders;
-    const index = buildIndex({ sessionsRoots: roots });
+    const parents = new Map(roots.slice(0, -1).map(root => [root, new Map()]));
+    const index = buildIndex({
+      sessionsRoots: roots,
+      observeDirectory(root, dir, emptySession) {
+        parents.get(root)?.set(dir, emptySession ? null : parentFingerprint(dir));
+      }
+    });
+    for (const key of fileCache.keys()) {
+      if (key.startsWith(prefix) && !index.has(key.slice(prefix.length))) fileCache.delete(key);
+    }
     for (const [sessionId, indexedEntry] of index) {
       const key = cacheKey(sessionId);
-      if (cached(key)) continue;
+      const previous = cached(key);
+      if (previous?.filePath === indexedEntry.filePath) {
+        previous.parents = parents;
+        continue;
+      }
       const directory = path.dirname(indexedEntry.filePath);
       // Capture this before the final per-directory selection. A generation
       // created during the whole-tree index is selected now; one landing after
@@ -64,7 +104,7 @@ function resolveSessionMetadata(sessionIds, context) {
       if (preferredPath && preferredPath !== indexedEntry.filePath) {
         const preferredHeader = readDshSessionHeader(preferredPath);
         if (preferredHeader?.id === sessionId) {
-          entry = { filePath: preferredPath, createdAt: preferredHeader.createdAt, cwd: preferredHeader.cwd };
+          entry = { ...indexedEntry, filePath: preferredPath, createdAt: preferredHeader.createdAt, cwd: preferredHeader.cwd };
         }
       }
       let statFingerprint = '';
@@ -72,7 +112,7 @@ function resolveSessionMetadata(sessionIds, context) {
         const stat = fs.statSync(entry.filePath);
         statFingerprint = `${stat.size}:${stat.mtimeMs}`;
       } catch (_) { /* file vanished mid-scan */ }
-      fileCache.set(key, { ...entry, sources, statFingerprint, directoryFingerprint });
+      fileCache.set(key, { ...entry, sources, parents, statFingerprint, directoryFingerprint });
     }
   }
 
@@ -90,7 +130,7 @@ function resolveSessionMetadata(sessionIds, context) {
         const preferredHeader = readDshSessionHeader(preferredPath);
         if (preferredHeader?.id === sessionId) {
           entry = {
-            sources,
+            ...entry,
             filePath: preferredPath,
             createdAt: preferredHeader.createdAt,
             cwd: preferredHeader.cwd,

@@ -54,16 +54,20 @@ function discoverFilesUncached(options, activity, summary, roots, catalogs) {
   const accepted = new Set();
   const now = Number(new Date(options.now ?? Date.now()));
   const accept = (file, catalogActive = false) => {
-    if (files.size >= MAX_SESSIONS || !/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
+    if (!/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
+    const id = path.basename(file).replace(/\.jsonl(?:\.zst)?$/, '');
+    const existing = files.get(id);
+    if (files.size >= MAX_SESSIONS && !existing) return;
     file = preferredCodexSessionFile(file);
     if (!file) return;
-    const id = path.basename(file).replace(/\.jsonl(?:\.zst)?$/, '');
     // Today's usage rows get native metadata through the normal collector.
     // A historical session resumed without new tokens still needs a Today row.
     if (!activity.size && hasKnownSession(summary, 'codex', id, 'today', false)) return;
     try {
       const real = fs.realpathSync(file);
-      if (!realRoots.some((root) => isPathInside(root, real))) return;
+      // Catalog and date-folder discovery can encounter copies in either order.
+      const rootRank = realRoots.findIndex((root) => isPathInside(root, real));
+      if (rootRank < 0 || (existing && existing.rootRank <= rootRank)) return;
       if (accepted.has(real)) return;
       accepted.add(real);
       const stat = fs.statSync(real);
@@ -73,7 +77,7 @@ function discoverFilesUncached(options, activity, summary, roots, catalogs) {
       const nativeId = nativeIdForFile(real);
       const reading = activity.get(nativeId);
       if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !['running', 'waiting'].includes(reading?.state)) return;
-      files.set(id, { file: real, sourcePath: file,
+      files.set(id, { file: real, sourcePath: file, rootRank,
         sourceSignature: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`,
         nativeId, lastUsedAt: new Date(stat.mtimeMs).toISOString() });
     } catch (_) { /* Removed, unreadable and out-of-scope files are ignored. */ }

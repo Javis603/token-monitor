@@ -214,6 +214,18 @@ test('Kettu Antigravity details ignore agent homes on scoped lookups', (t) => {
   assert.equal(readSessionDetail({ ...args, useEnvRoots: false }).found, false);
 });
 
+test('an Antigravity whole-profile alias does not expose unscanned Kettu databases', (t) => {
+  const home = tempHome(t);
+  const profile = path.join(home, '.kettu', 'agents', 'antigravity~one');
+  sample(path.join(profile, 'stale'));
+  const alias = path.join(home, 'alias');
+  fs.symlinkSync(profile, alias, 'junction');
+  const args = { client: 'antigravity', sessionId, home, env: {}, period: 'allTime', customScanPaths: { antigravity: [alias] } };
+  assert.equal(readSessionDetail(args).found, false);
+  sample(path.join(profile, '.gemini', 'antigravity-cli', 'conversations'));
+  assert.equal(readSessionDetail(args).totals.totalTokens, 292);
+});
+
 test('Antigravity archive reconciliation matches a native parent to a live Kettu fork', (t) => {
   const { resolveAntigravityForkParents } = require('../../src/shared/providers/antigravity/archiveReconciliation');
   const homeDir = tempHome(t);

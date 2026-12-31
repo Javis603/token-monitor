@@ -128,10 +128,16 @@ function resolveDshSessionsRoot(options = {}) {
 
 function resolveDshSessionsRoots(options = {}) {
   if (options.sessionsRoot) return [options.sessionsRoot];
-  return [...new Set([resolveDshSessionsRoot(options), ...kettuPathsFor('dsh', options)])];
+  // A profile can retarget a sessions link without changing its logical path.
+  const roots = new Set([resolveDshSessionsRoot(options)]);
+  for (const dir of kettuPathsFor('dsh', options)) {
+    try { roots.add(fs.realpathSync.native(dir)); }
+    catch { /* The session tree disappeared during discovery. */ }
+  }
+  return [...roots];
 }
 
-function dshSessionFiles(root) {
+function dshSessionFiles(root, observeDirectory) {
   // Collected per directory so a session holding several transcripts yields its
   // live one first: every caller that stops at the first match (session detail,
   // the header index) then reads the same file, while callers that aggregate
@@ -140,11 +146,14 @@ function dshSessionFiles(root) {
   const stack = [{ dir: root, depth: 0 }];
   while (stack.length > 0) {
     const { dir, depth } = stack.pop();
+    // Capture parent state before enumeration so a concurrent addition
+    // missed by this walk invalidates a fallback hit on the next tick.
+    if (depth < DSH_SESSION_DIR_DEPTH) observeDirectory?.(root, dir);
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (_) {
-      continue;
+      entries = [];
     }
     for (const entry of entries) {
       if (entry.isDirectory()) {
@@ -155,6 +164,8 @@ function dshSessionFiles(root) {
         else byDir.set(dir, [entry.name]);
       }
     }
+    // A session directory may exist before its first transcript is flushed.
+    if (depth === DSH_SESSION_DIR_DEPTH && !byDir.has(dir)) observeDirectory?.(root, dir, true);
   }
   const files = [];
   for (const [dir, names] of byDir) {
@@ -565,11 +576,11 @@ function readDshSessionHeader(filePath) {
 function indexDshSessionHeaders(options = {}) {
   const roots = options.sessionsRoots || resolveDshSessionsRoots(options);
   const index = new Map();
-  for (const root of roots) for (const filePath of dshSessionFiles(root)) {
+  for (const root of roots) for (const filePath of dshSessionFiles(root, options.observeDirectory)) {
     const header = readDshSessionHeader(filePath);
     // First wins: dshSessionFiles() lists a session's live transcript first, and a
     // v3 upgrade leaves an older re-encode of the same id right beside it.
-    if (header && !index.has(header.id)) index.set(header.id, { filePath, createdAt: header.createdAt, cwd: header.cwd });
+    if (header && !index.has(header.id)) index.set(header.id, { root, filePath, createdAt: header.createdAt, cwd: header.cwd });
   }
   return index;
 }

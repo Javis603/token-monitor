@@ -16,7 +16,8 @@ const layouts = [
   { harness: 'deepseek', client: 'dsh', trees: ['sessions'] }
 ];
 
-/** @typedef {Record<string, {profile: string, dirs: string[]}[]>} KettuPaths */
+/** @typedef {{profile: string, dirs: string[], links?: Record<string, string>}} KettuProfile */
+/** @typedef {Record<string, KettuProfile[]>} KettuPaths */
 /** @typedef {{homeDir?: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform, useEnvRoot?: boolean, useEnvRoots?: boolean, kettuPaths?: KettuPaths}} Options */
 /** @typedef {{dir: string, kind: 'settings' | 'agents' | 'pending'}} KettuWatch */
 
@@ -119,9 +120,9 @@ function discoverKettuSources(clientsCsv, options = {}) {
       seenProfiles.add(profileKey);
       // A registered but empty profile can already contain a usage probe.
       // Keep it out of recursive manual scans until the first real session.
-      /** @type {string[]} */
-      const dirs = [];
-      (paths[client] ||= []).push({ profile: canonical, dirs });
+      /** @type {KettuProfile} */
+      const entry = { profile: canonical, dirs: [] };
+      (paths[client] ||= []).push(entry);
       for (const tree of trees) {
         const dir = path.join(canonical, tree);
         if (!isDirectory(dir)) {
@@ -133,7 +134,10 @@ function discoverKettuSources(clientsCsv, options = {}) {
           const key = process.platform === 'win32' ? real.toLowerCase() : real;
           if (!usablePath(real) || seenTrees.has(key)) continue;
           seenTrees.add(key);
-          dirs.push(dir);
+          // Keep the logical tree for sibling catalogs, and fingerprint the
+          // target so a retargeted junction cannot reuse the previous anchor.
+          entry.dirs.push(dir);
+          if (path.relative(dir, real)) (entry.links ||= {})[tree] = real;
         } catch { /* The agent can move during discovery. */ }
       }
     }

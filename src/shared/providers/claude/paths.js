@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
-const { kettuPathsFor } = require('../../kettuPaths');
+const { discoverKettuSources, isKettuProfile, kettuPathsFor } = require('../../kettuPaths');
 
 function nonBlank(value) {
   const text = String(value ?? '').trim();
@@ -40,8 +40,10 @@ function claudeExtraSessionRoots(options = {}) {
     return separator !== -1 && entry.slice(0, separator).trim() === 'claude'
       ? entry.slice(separator + 1).trim() : '';
   });
-  const extra = [...configured, ...inherited, ...kettuPathsFor('claude', options)];
-  return [...new Set(extra.filter(Boolean).map((dir) => path.resolve(dir)))];
+  const kettuPaths = options.kettuPaths ?? discoverKettuSources('claude', options).paths;
+  const extra = [...configured, ...inherited].filter(dir => dir && !isKettuProfile('claude', dir, kettuPaths));
+  extra.push(...kettuPathsFor('claude', { kettuPaths }));
+  return [...new Set(extra.map((dir) => path.resolve(dir)))];
 }
 
 module.exports = { claudeExtraSessionRoots, claudeSessionRoots, resolveClaudeConfigDir };

@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
-const { kettuPathsFor } = require('../../kettuPaths');
+const { discoverKettuSources, isKettuProfile, kettuPathsFor } = require('../../kettuPaths');
 const { openDb, resolveSqlite } = require('../../sqliteReadOnly');
 const { discoverAntigravityAcpPaths } = require('./acpPaths');
 const { antigravityDataRoots } = require('./selfSync');
@@ -352,8 +352,10 @@ function readEvents(db, file) {
 function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = process.env, useEnvRoots, customScanPaths }) {
   if (!SESSION_ID.test(sessionId)) return { found: false, events: [] };
   const configured = /** @type {Record<string, string[]>} */ (normalizeCustomScanPaths(customScanPaths));
-  const customRoots = useEnvRoots === false ? [] : configured.antigravity ?? [];
-  const roots = conversationRoots(home, useEnvRoots === false ? {} : env, { useEnvRoots });
+  const kettuPaths = discoverKettuSources('antigravity', { homeDir: home, env, useEnvRoots }).paths;
+  const customRoots = useEnvRoots === false ? [] : (configured.antigravity ?? [])
+    .filter(dir => !isKettuProfile('antigravity', dir, kettuPaths));
+  const roots = conversationRoots(home, useEnvRoots === false ? {} : env, { useEnvRoots, kettuPaths });
   const file = resolveConversationDb(sessionId, roots, customRoots);
   if (!file) return { found: false, events: [] };
   const sqlite = resolveSqlite({});

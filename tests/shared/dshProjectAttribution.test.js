@@ -8,6 +8,8 @@ const test = require('node:test');
 const zlib = require('node:zlib');
 
 const { collectUsageOnce } = require('../../src/shared/collector');
+const { findDshSessionFile } = require('../../src/shared/providers/dsh/sessionDetail');
+const { indexDshSessionHeaders } = require('../../src/shared/providers/dsh/sessionFiles');
 const { applySessionMetadata, projectIdentity } = require('../../src/shared/sessionMetadata');
 const { projectRowsForPeriod } = require('../../src/electron/renderer/projectRows');
 
@@ -86,28 +88,41 @@ test('DSH project metadata survives cached reads and a Projects opt-out', (t) =>
   }
 });
 
-test('DSH metadata follows Kettu profile changes across ticks and keeps scoped homes separate', (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-dsh-kettu-'));
+function kettuMetadataFixture(t) {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-dsh-kettu-')));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const agents = path.join(home, '.kettu', 'agents');
+  const primary = path.join(home, '.dsh');
+  const profile = path.join(home, '.kettu', 'agents', 'deepseek~one');
   const dshSessionFileCache = new Map();
-  function write(profile, name) {
-    const dir = path.join(profile, 'sessions', 'project', 'shared');
+  let walks = 0;
+  function write(root, name, id = 'shared', bucket = name) {
+    const dir = path.join(root, 'sessions', bucket, id);
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'session.v4.jsonl'), [
-      { type: 'session', id: 'shared', cwd: `/work/${name}`, createdAt: 1750000000000 },
+    const file = path.join(dir, 'session.v4.jsonl');
+    fs.writeFileSync(file, [
+      { type: 'session', id, cwd: `/work/${name}`, createdAt: 1750000000000 },
       { type: 'session/title', data: { title: name } }
     ].map(row => JSON.stringify(row)).join('\n') + '\n');
+    return file;
   }
-  function read(options = {}) {
+  function read(options = {}, extra = {}) {
     const row = { client: 'dsh', sessionId: 'shared' };
-    applySessionMetadata({ today: { sessions: { 'dsh:shared': row } } }, home, {
-      env: {}, dshSessionFileCache, ...options
+    applySessionMetadata({ today: { sessions: { 'dsh:shared': row, ...extra } } }, home, {
+      env: {}, dshSessionFileCache,
+      indexDshSessionHeaders(opts) {
+        walks += 1;
+        return indexDshSessionHeaders(opts);
+      },
+      ...options
     });
     return row;
   }
-  const old = path.join(agents, 'deepseek~one');
-  write(old, 'first');
+  return { home, primary, profile, write, read, walks: () => walks };
+}
+
+test('DSH metadata follows Kettu profile changes across ticks and keeps scoped homes separate', (t) => {
+  const { home, profile, write, read } = kettuMetadataFixture(t);
+  write(profile, 'first');
   assert.equal(read().title, 'first');
   assert.equal(read({ scopedHome: true }).title, undefined);
   const moved = path.join(home, 'relocated');
@@ -117,6 +132,71 @@ test('DSH metadata follows Kettu profile changes across ticks and keeps scoped h
   assert.equal(read({ kettuPaths }).title, 'second');
   assert.equal(read({ kettuPaths, scopedHome: true }).title, undefined);
   assert.equal(read({ kettuPaths: {} }).title, undefined);
+});
+
+test('DSH metadata follows Session Detail when a primary copy appears or disappears', async (t) => {
+  const { home, primary, profile, write, read, walks } = kettuMetadataFixture(t);
+  const fallback = write(profile, 'kettu');
+  write(primary, 'native', 'other');
+  async function check(file, name) {
+    assert.equal(await findDshSessionFile('shared', { homeDir: home, env: {} }), file);
+    const row = read();
+    assert.equal(row.projectLabel, name);
+    assert.equal(row.title, name);
+    if (!file) return;
+    const count = walks();
+    assert.equal(read().title, name);
+    assert.equal(walks(), count, 'stable roots reuse the header index');
+  }
+  await check(fallback, 'kettu');
+  const native = write(primary, 'native');
+  await check(native, 'native');
+  fs.unlinkSync(native);
+  await check(fallback, 'kettu');
+  write(primary, 'native');
+  await check(native, 'native');
+  fs.unlinkSync(native);
+  fs.unlinkSync(fallback);
+  await check(null, undefined);
+});
+
+test('DSH reselects cached ids when another session triggers a new header index', (t) => {
+  const { primary, profile, write, read, walks } = kettuMetadataFixture(t);
+  write(profile, 'kettu');
+  assert.equal(read().title, 'kettu');
+  write(primary, 'native');
+  write(primary, 'native', 'new');
+  const row = read({}, { 'dsh:new': { client: 'dsh', sessionId: 'new' } });
+  assert.equal(row.title, 'native');
+  assert.equal(walks(), 2, 'one index for both sessions per tick');
+});
+
+test('DSH retries a higher-priority root created while indexing a Kettu session', (t) => {
+  const { primary, profile, write, read } = kettuMetadataFixture(t);
+  write(profile, 'kettu');
+  const options = { dshDirectoryFingerprintsReliable: false };
+  assert.equal(read({
+    ...options,
+    indexDshSessionHeaders(opts) {
+      const index = indexDshSessionHeaders(opts);
+      write(primary, 'native');
+      return index;
+    }
+  }).title, 'kettu');
+  assert.equal(read(options).title, 'native');
+});
+
+test('DSH refreshes the project after a Kettu sessions link is retargeted', (t) => {
+  const { home, profile, write, read } = kettuMetadataFixture(t);
+  fs.mkdirSync(profile, { recursive: true });
+  const link = path.join(profile, 'sessions');
+  for (const target of ['first', 'second']) {
+    const root = path.join(home, target);
+    write(root, target, 'shared', 'same');
+    fs.symlinkSync(path.join(root, 'sessions'), link, 'junction');
+    assert.equal(read().projectLabel, target);
+    fs.unlinkSync(link);
+  }
 });
 
 test('DSH project metadata uses the preferred generation when it replaces a cached legacy log', (t) => {

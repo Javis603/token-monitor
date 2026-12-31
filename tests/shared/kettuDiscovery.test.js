@@ -227,6 +227,68 @@ test('Kettu settings and first session events replace watches, all windows and H
   assert.equal(graphs.length, 5);
 });
 
+test('a failed Today scan keeps the pending Kettu watcher replacement due', async t => {
+  const { options, save } = fixture(t);
+  save([]);
+  let watched;
+  t.mock.method(require('../../src/shared/fileWatcher'), 'watch', dirs => {
+    watched = dirs;
+    return Object.assign(new EventEmitter(), { close: async () => {} });
+  });
+  let fail = false;
+  const errors = [];
+  const handle = startCollector({ ...options, clients: 'codex', allTimeSince: '2024-01-01',
+    anchorPersistenceEnabled: false, historyEnabled: false, sessionActivityPolling: false,
+    watchEnabled: true, intervalMs: 3600000,
+    runTokscale: async () => {
+      if (fail) throw new Error('scan failed');
+      return { entries: [] };
+    },
+    onUpdate: () => {}, onError: error => errors.push(error.message)
+  });
+  t.after(async () => { handle.stop(); await handle.whenIdle(); });
+  await handle.whenIdle();
+  const configDir = path.join(options.homeDir, 'pending');
+  const sessions = path.join(configDir, 'sessions');
+  save([{ id: 'codex~work', configDir }]);
+  fail = true;
+  assert.equal(await handle.tick('watch:kettu', { todayOnly: true }), false);
+  assert.deepEqual(errors, ['scan failed']);
+  assert.ok(!watched.includes(sessions));
+  fail = false;
+  assert.equal(await handle.tick('watch:kettu', { todayOnly: true }), true);
+  assert.ok(watched.includes(sessions));
+});
+
+test('retargeting a Kettu session tree invalidates the anchor and refreshes History', async t => {
+  const { options, roots, mkdir } = fixture(t);
+  const sessions = path.join(roots('codex~work'), 'sessions');
+  const first = mkdir('first');
+  const second = mkdir('second');
+  fs.symlinkSync(first, sessions, 'junction');
+  const scans = [];
+  const graphs = [];
+  const key = () => configFingerprint('codex', '', true, null, 'fixed', options);
+  const original = key();
+  const handle = startCollector({ ...options, clients: 'codex', allTimeSince: '2024-01-01',
+    anchorPersistenceEnabled: false, dailyHistoryArchiveEnabled: false, sessionActivityPolling: false,
+    watchEnabled: false, intervalMs: 3600000,
+    runTokscale: async ({ flags }) => { scans.push(flags); return { entries: [] }; },
+    runGraph: async () => { graphs.push(fs.realpathSync.native(sessions)); return { contributions: [] }; },
+    onUpdate: () => {}, onError: assert.fail
+  });
+  t.after(async () => { handle.stop(); await handle.whenIdle(); });
+  await handle.whenIdle();
+  fs.unlinkSync(sessions);
+  fs.symlinkSync(second, sessions, 'junction');
+  assert.deepEqual(kettuPathsFor('codex', options), [sessions]);
+  assert.notEqual(key(), original);
+  assert.equal(await handle.tick('watch:codex', { todayOnly: true }), true);
+  const periods = [['--today'], ['--month'], ['--since', '2024-01-01']];
+  assert.deepEqual(scans, [...periods, ...periods]);
+  assert.deepEqual(graphs, [first, second]);
+});
+
 test('a Kettu move mid-scan discards the old snapshot and retries every period together', async t => {
   const { options, roots, mkdir, save } = fixture(t);
   const old = roots('codex~work', 'sessions');
