@@ -4,6 +4,8 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveHead {
     pub epoch: String,
@@ -65,7 +67,7 @@ impl ArchiveStore {
     /// VACUUM reads a consistent snapshot including committed WAL frames.
     /// Publish a verified standalone file without overwriting any target.
     pub fn backup(&self, target: &ArchivePath) -> Result<ArchiveHead> {
-        for suffix in ["-wal", "-shm", "-journal"] {
+        for suffix in SIDECARS {
             if with_suffix(&target.0, suffix).try_exists()? {
                 return Err(ArchiveError::Verification(
                     "backup target has SQLite sidecars".into(),
@@ -134,17 +136,38 @@ impl ArchiveStore {
         }
 
         let preserved = sibling(&path.0, "corrupt");
-        fs::rename(&path.0, &preserved)?;
-        // A stale WAL or hot rollback journal must never replay on the restored file.
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let old = with_suffix(&path.0, suffix);
-            if old.try_exists()? {
-                fs::rename(old, with_suffix(&preserved, suffix))?;
-            }
-        }
-        fs::rename(&staged.0, &path.0)?;
+        install_recovery(&path.0, &staged.0, &preserved)?;
         Ok(preserved)
     }
+}
+
+fn install_recovery(live: &Path, staged: &Path, preserved: &Path) -> std::io::Result<()> {
+    // Keep the live name in place until the atomic replacement succeeds.
+    // Under the owner's lock the damaged inode cannot change through either name.
+    fs::hard_link(live, preserved)?;
+    let mut moved = Vec::new();
+    let mut install = || {
+        // A stale WAL or hot rollback journal must never replay on the restored file.
+        for suffix in SIDECARS {
+            let old = with_suffix(live, suffix);
+            if old.try_exists()? {
+                let saved = with_suffix(preserved, suffix);
+                fs::rename(&old, &saved)?;
+                moved.push((old, saved));
+            }
+        }
+        crate::fs_atomic::replace_file(staged, live)
+    };
+    if let Err(error) = install() {
+        let mut rollback = Ok(());
+        for (old, saved) in moved.into_iter().rev() {
+            rollback = rollback.and(fs::rename(saved, old));
+        }
+        rollback?;
+        fs::remove_file(preserved)?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn inspect(path: &Path, expected_epoch: Option<&str>) -> Result<ArchiveHead> {
@@ -167,7 +190,14 @@ fn verify(conn: &Connection, expected_epoch: Option<&str>) -> Result<ArchiveHead
         Ok(())
     };
     require("table", "head")?;
-    let head = ArchiveHead::read(conn)?;
+    let head = match ArchiveHead::read(conn) {
+        Err(ArchiveError::Sql(rusqlite::Error::QueryReturnedNoRows)) => {
+            return Err(ArchiveError::Verification(
+                "missing archive head row".into(),
+            ));
+        }
+        result => result?,
+    };
     if expected_epoch.is_some_and(|epoch| epoch != head.epoch) {
         return Err(ArchiveError::StaleRevision {
             epoch: head.epoch,
@@ -222,7 +252,7 @@ impl Staged {
 impl Drop for Staged {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
-        for suffix in ["-wal", "-shm", "-journal"] {
+        for suffix in SIDECARS {
             let _ = fs::remove_file(with_suffix(&self.0, suffix));
         }
     }
@@ -231,6 +261,38 @@ impl Drop for Staged {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_recovery_install_restores_sidecars_and_can_be_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = ArchivePath(dir.path().join("live.db"));
+        let backup = ArchivePath(dir.path().join("backup.db"));
+        let store = ArchiveStore::open(&live).unwrap();
+        let head = store.backup(&backup).unwrap();
+        drop(store);
+        fs::write(&live.0, b"damaged database").unwrap();
+        // A zeroed journal header keeps SQLite from attempting a rollback
+        // on the read-only inspection connection.
+        let sidecars = [("-wal", "wal"), ("-shm", "shm"), ("-journal", "\0journal")];
+        for (suffix, contents) in sidecars {
+            fs::write(with_suffix(&live.0, suffix), contents).unwrap();
+        }
+
+        // A missing staging file fails the final rename, after all sidecars moved.
+        let missing = dir.path().join("missing.tmp");
+        let saved = dir.path().join("saved.corrupt");
+        assert!(install_recovery(&live.0, &missing, &saved).is_err());
+        assert_eq!(fs::read(&live.0).unwrap(), b"damaged database");
+        for (suffix, contents) in sidecars {
+            assert_eq!(
+                fs::read_to_string(with_suffix(&live.0, suffix)).unwrap(),
+                contents
+            );
+        }
+        let preserved = ArchiveStore::recover(&live, &backup, &head.epoch).unwrap();
+        assert_eq!(fs::read(preserved).unwrap(), b"damaged database");
+        assert_eq!(ArchiveStore::open(&live).unwrap().head().unwrap(), head);
+    }
 
     #[test]
     fn connection_settings_and_dropped_write_transaction() {

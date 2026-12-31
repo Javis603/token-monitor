@@ -145,6 +145,31 @@ fn assert_equal_groups(s: &ArchiveSnapshot) {
 }
 
 #[test]
+fn archive_excluded_units_cannot_relabel_an_active_session() {
+    let mut db = Db::new();
+    db.complete(vec![unit(1, vec![fact(100, MON)])]);
+    let mut other = fact(50, TUE);
+    let session = other.session.as_mut().unwrap();
+    session.label = Some("other".into());
+    session.project = Some("/other".into());
+    session.metadata = "excluded".into();
+    for state in [UnitState::Held, UnitState::Covered] {
+        db.complete(vec![Unit {
+            state,
+            ..unit(2, vec![other.clone()])
+        }]);
+        let snapshot = db.snapshot();
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects["work"].tokens, 100);
+        assert_eq!(db.sql::<String>("SELECT project FROM session"), "/work");
+        assert_eq!(db.sql::<String>("SELECT metadata FROM session"), "{}");
+        assert_eq!(db.sql::<i64>("SELECT rev FROM session"), 1);
+    }
+    db.complete(vec![unit(2, vec![other])]);
+    assert_eq!(db.snapshot().projects["other"].tokens, 150);
+}
+
+#[test]
 fn archive_moves_whole_events_across_days_models_providers_and_projects() {
     let mut db = Db::new();
     db.complete(vec![
@@ -542,16 +567,17 @@ fn archive_backup_and_recovery_preserve_corruption_and_verify_before_replacing()
 }
 
 #[test]
-fn archive_recovers_missing_schema_objects_and_preserves_the_damaged_file() {
-    for object in [
-        "TABLE legacy",
-        "TABLE head",
-        "TABLE source",
-        "TABLE unit",
-        "TABLE witness",
-        "TABLE session",
-        "TABLE fact",
-        "VIEW counted",
+fn archive_recovers_missing_head_or_schema_objects_and_preserves_the_damaged_file() {
+    for damage in [
+        "DELETE FROM head",
+        "DROP TABLE legacy",
+        "DROP TABLE head",
+        "DROP TABLE source",
+        "DROP TABLE unit",
+        "DROP TABLE witness",
+        "DROP TABLE session",
+        "DROP TABLE fact",
+        "DROP VIEW counted",
     ] {
         let mut db = Db::new();
         db.complete(vec![unit(1, vec![fact(40, MON)])]);
@@ -559,11 +585,11 @@ fn archive_recovers_missing_schema_objects_and_preserves_the_damaged_file() {
         let head = db.store.backup(&backup).unwrap();
         Connection::open(&db.path.0)
             .unwrap()
-            .execute_batch(&format!("PRAGMA foreign_keys=OFF; DROP {object}"))
+            .execute_batch(&format!("PRAGMA foreign_keys=OFF; {damage}"))
             .unwrap();
         assert!(
             matches!(db.store.verify(), Err(ArchiveError::Verification(_))),
-            "{object}"
+            "{damage}"
         );
         drop(db.store);
         let damaged = fs::read(&db.path.0).unwrap();

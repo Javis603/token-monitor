@@ -180,29 +180,43 @@ fn replace_unit(tx: &Transaction<'_>, realm: &str, unit: &Unit, rev: i64) -> Res
     tx.prepare_cached("DELETE FROM fact WHERE u=?1")?
         .execute([id])?;
     for (part, fact) in unit.facts.iter().enumerate() {
-        insert_fact(tx, id, part, fact, rev)?;
+        insert_fact(tx, id, unit.state, part, fact, rev)?;
     }
     Ok(id)
 }
 
-fn insert_fact(tx: &Transaction<'_>, id: i64, part: usize, f: &Fact, rev: i64) -> Result<()> {
+fn insert_fact(
+    tx: &Transaction<'_>,
+    id: i64,
+    state: UnitState,
+    part: usize,
+    f: &Fact,
+    rev: i64,
+) -> Result<()> {
     f.validate()?;
     let session: Option<i64> = if let Some(s) = &f.session {
-        Some(
+        let values = params![f.client, s.sid, s.project, s.label, s.metadata, rev];
+        Some(if state == UnitState::Active {
             tx.prepare_cached(
-                "
-            INSERT INTO session(client,sid,project,label,metadata,rev)
-            VALUES (?1,?2,?3,?4,?5,?6)
-            ON CONFLICT(client,sid) DO UPDATE SET project=excluded.project,
-                label=excluded.label, metadata=excluded.metadata, rev=excluded.rev
-            RETURNING id
-        ",
+                "INSERT INTO session(client,sid,project,label,metadata,rev)
+                 VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(client,sid) DO UPDATE SET project=excluded.project,
+                     label=excluded.label, metadata=excluded.metadata, rev=excluded.rev
+                 RETURNING id",
             )?
-            .query_row(
-                params![f.client, s.sid, s.project, s.label, s.metadata, rev],
-                |row| row.get(0),
-            )?,
-        )
+            .query_row(values, |row| row.get(0))?
+        } else {
+            // Held and covered facts need a foreign key, but their metadata
+            // must never move counted facts between projects.
+            tx.prepare_cached(
+                "INSERT INTO session(client,sid,project,label,metadata,rev)
+                 VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(client,sid) DO NOTHING",
+            )?
+            .execute(values)?;
+            tx.prepare_cached("SELECT id FROM session WHERE client=?1 AND sid=?2")?
+                .query_row(params![f.client, s.sid], |row| row.get(0))?
+        })
     } else {
         None
     };

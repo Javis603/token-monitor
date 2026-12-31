@@ -57,14 +57,35 @@ impl ExactCost {
 
     /// Round only for display, never before combining groups.
     pub fn as_f64(&self) -> f64 {
-        self.0
-            .iter()
-            .map(|(&index, &digit)| match index {
-                0 => f64::from_bits(digit),
-                1..=40 => digit as f64 * f64::from_bits((u64::from(index) * 52 - 51) << 52),
-                _ => f64::INFINITY,
-            })
-            .sum()
+        let Some((&index, &top)) = self.0.last_key_value() else {
+            return 0.0;
+        };
+        if index == 0 {
+            return f64::from_bits(top); // Exact subnormal.
+        }
+
+        // Retain the top 53 bits, including the implicit leading one. The
+        // number of discarded bits equals the biased exponent minus one.
+        let shift = u32::from(index - 1) * 52 + top.ilog2();
+        if shift >= 2046 {
+            return f64::INFINITY;
+        }
+        let digit = |i: u16| self.0.get(&i).copied().unwrap_or_default();
+        let offset = shift % 52;
+        let significand = (top << (52 - offset)) | (digit(index - 1) >> offset);
+        let mut bits = (u64::from(shift) << 52) + significand;
+        if shift != 0 {
+            let guard_index = ((shift - 1) / 52) as u16;
+            let guard = 1 << ((shift - 1) % 52);
+            let low = digit(guard_index);
+            let sticky = low & (guard - 1) != 0 || self.0.range(..guard_index).next().is_some();
+            // Round to nearest, ties to even. Incrementing the encoding
+            // also carries across exponent boundaries, up to infinity.
+            if low & guard != 0 && (sticky || bits & 1 != 0) {
+                bits += 1;
+            }
+        }
+        f64::from_bits(bits)
     }
 }
 
@@ -215,6 +236,23 @@ fn project(tx: &Transaction<'_>, head: ArchiveHead, filter: DateFilter) -> Resul
 mod tests {
     use super::*;
     use crate::archive::ArchivePath;
+
+    #[test]
+    fn costs_round_once_with_ties_to_even() {
+        let half = ExactCost::new(2.0_f64.powi(-53)).unwrap();
+        let mut cost = ExactCost::new(1.0).unwrap();
+        cost.merge(&half);
+        assert_eq!(cost.as_f64(), 1.0);
+        cost.merge(&ExactCost::new(2.0_f64.powi(-106)).unwrap());
+        assert_eq!(cost.as_f64(), 1.0_f64.next_up());
+
+        let mut odd = ExactCost::new(1.0_f64.next_up()).unwrap();
+        odd.merge(&half);
+        assert_eq!(odd.as_f64(), 1.0_f64.next_up().next_up());
+        let mut overflow = ExactCost::new(f64::MAX).unwrap();
+        overflow.merge(&ExactCost::new(2.0_f64.powi(970)).unwrap());
+        assert_eq!(overflow.as_f64(), f64::INFINITY);
+    }
 
     #[test]
     fn costs_merge_exactly_at_exponent_boundaries() {
