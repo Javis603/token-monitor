@@ -260,6 +260,12 @@ function tokscaleCommand(options = {}) {
   // Even an offline/local report can otherwise trigger CLI desktop discovery.
   const env = { ...tokscaleEnvWithBlanksDropped(extraDirsEnv, options.platform || process.platform),
     TOKSCALE_CURSOR_SKIP_DESKTOP_IMPORT: '1' };
+  // A compressed Codex rollout over the scanner's 1 GiB decoded limit
+  // drops out of totals entirely, even on a successful scan. Keep a bounded
+  // per-file budget and honor explicit limits, including smaller ones.
+  if (!Object.keys(env).some(key => key.toUpperCase() === 'TOKSCALE_CODEX_MAX_DECODED_BYTES')) {
+    env.TOKSCALE_CODEX_MAX_DECODED_BYTES = String(2 ** 31);
+  }
   const command = useDirect
     ? { bin: resolved.path, prefixArgs: [], env }
     : { bin: process.execPath, prefixArgs: [TOKSCALE_BIN_JS], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
