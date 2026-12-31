@@ -157,27 +157,32 @@ test('configFingerprint and startCollector force full reconciliation when an Orc
   const home = makeTempHome(t, 'orca-codex-fingerprint-');
   const now = new Date();
   const sourceOptions = { homeDir: home, env: {}, platform: process.platform };
+  const trustOptions = {
+    clients: 'codex', allTimeSince: '2024-01-01', projectsEnabled: false,
+    pricingRevision: 'rev1', homeDir: home, env: {}, platform: process.platform, now
+  };
   const beforeFp = configFingerprint('codex', '2024-01-01', false, null, 'rev1', sourceOptions);
-
-  const orcaDir = path.join(home, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
-  fs.mkdirSync(orcaDir, { recursive: true });
-  const afterFp = configFingerprint('codex', '2024-01-01', false, null, 'rev1', sourceOptions);
-  assert.notEqual(afterFp, beforeFp, 'discovering an Orca Codex home must change configFingerprint');
-
   const preUpgradeAnchor = {
     dateKey: localTodayKey(now),
-    calendarKey: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    calendarKey: `${Intl.DateTimeFormat().resolvedOptions().timeZone}|${now.getTimezoneOffset()}`,
     today: { totalTokens: 10, sessions: {} },
     month: { totalTokens: 10, sessions: {} },
     allTime: { totalTokens: 10, sessions: {} },
     configFingerprint: beforeFp,
     fullScanAt: now.toISOString()
   };
+  assert.ok(
+    collectorAnchorTrust(preUpgradeAnchor, trustOptions),
+    'an anchor with a matching calendarKey and configFingerprint must be trusted'
+  );
+
+  const orcaDir = path.join(home, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
+  fs.mkdirSync(orcaDir, { recursive: true });
+  const afterFp = configFingerprint('codex', '2024-01-01', false, null, 'rev1', sourceOptions);
+  assert.notEqual(afterFp, beforeFp, 'discovering an Orca Codex home must change configFingerprint');
+
   assert.equal(
-    collectorAnchorTrust(preUpgradeAnchor, {
-      clients: 'codex', allTimeSince: '2024-01-01', projectsEnabled: false,
-      pricingRevision: 'rev1', homeDir: home, env: {}, platform: process.platform, now
-    }),
+    collectorAnchorTrust(preUpgradeAnchor, trustOptions),
     null,
     'a saved anchor captured before an Orca Codex home existed must be invalidated'
   );
@@ -282,4 +287,50 @@ test('readSessionActivity discovers pre-token Orca Codex rollouts automatically'
   assert.equal(nativeRow.native, true);
   assert.equal(nativeRow.waitingForInput, true);
   assert.equal(nativeRow.title, 'Orca pre-token session');
+});
+
+test('readSessionActivity keeps the newer copy when primary and Orca share a session ID', async (t) => {
+  const now = new Date();
+  const older = new Date(now.getTime() - 60_000);
+  const yyyy = String(now.getFullYear());
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const nativeId = '019b7a11-0000-7000-8000-000000000100';
+  const sessionId = `rollout-${yyyy}-${mm}-${dd}T12-00-00-${nativeId}`;
+  const writeRollout = (root, eventType, mtime, workspace) => {
+    const dir = path.join(root, 'sessions', yyyy, mm, dd);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${sessionId}.jsonl`);
+    const ts = mtime.toISOString();
+    fs.writeFileSync(file, [
+      JSON.stringify({ timestamp: ts, type: 'session_meta', payload: { id: nativeId, cwd: workspace } }),
+      JSON.stringify({ timestamp: ts, type: 'event_msg', payload: { type: eventType } })
+    ].join('\n') + '\n');
+    fs.utimesSync(file, mtime, mtime);
+  };
+  const summary = { today: { sessions: {} }, month: { sessions: {} }, allTime: { sessions: {} } };
+
+  // Case 1: Primary is newer and running; older Orca copy must not hide it.
+  const home1 = makeTempHome(t, 'orca-codex-dup-primary-');
+  const primary1 = path.join(home1, '.codex');
+  const orca1 = path.join(home1, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
+  writeRollout(primary1, 'task_started', now, path.join(home1, 'primary-ws'));
+  writeRollout(orca1, 'task_complete', older, path.join(home1, 'orca-ws'));
+  const res1 = await readSessionActivity(summary, {
+    homeDir: home1, env: {}, platform: process.platform, now, sqlite: null
+  });
+  assert.ok(res1.sessions[`codex:${sessionId}`], 'older Orca copy must not replace newer primary running rollout');
+  assert.equal(res1.sessions[`codex:${sessionId}`].turnEnded, false);
+
+  // Case 2: Orca is newer and running; older primary copy must not hide it.
+  const home2 = makeTempHome(t, 'orca-codex-dup-orca-');
+  const primary2 = path.join(home2, '.codex');
+  const orca2 = path.join(home2, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
+  writeRollout(primary2, 'task_complete', older, path.join(home2, 'primary-ws'));
+  writeRollout(orca2, 'task_started', now, path.join(home2, 'orca-ws'));
+  const res2 = await readSessionActivity(summary, {
+    homeDir: home2, env: {}, platform: process.platform, now, sqlite: null
+  });
+  assert.ok(res2.sessions[`codex:${sessionId}`], 'newer Orca running rollout must replace older primary ended copy');
+  assert.equal(res2.sessions[`codex:${sessionId}`].turnEnded, false);
 });

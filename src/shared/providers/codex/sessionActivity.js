@@ -54,12 +54,14 @@ function discoverFilesUncached(options, activity, summary) {
     try { return [fs.realpathSync(root)]; } catch (_) { return []; }
   });
   const accepted = new Set();
+  const mtimes = new Map();
   const now = Number(new Date(options.now ?? Date.now()));
   const accept = (file, catalogActive = false) => {
-    if (files.size >= MAX_SESSIONS || !/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
+    if (!/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
     file = preferredCodexSessionFile(file);
     if (!file) return;
     const id = path.basename(file).replace(/\.jsonl(?:\.zst)?$/, '');
+    if (!files.has(id) && files.size >= MAX_SESSIONS) return;
     // Today's usage rows get native metadata through the normal collector.
     // A historical session resumed without new tokens still needs a Today row.
     if (!activity.size && hasKnownSession(summary, 'codex', id, 'today', false)) return;
@@ -72,9 +74,12 @@ function discoverFilesUncached(options, activity, summary) {
       if (!stat.isFile() || stat.mtimeMs > now + 1000) return;
       if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !catalogActive
         && ![...activity.keys()].some((nativeId) => id.includes(nativeId))) return;
+      const existingMtime = mtimes.get(id);
+      if (existingMtime !== undefined && stat.mtimeMs <= existingMtime) return;
       const nativeId = nativeIdForFile(real);
       const reading = activity.get(nativeId);
       if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !['running', 'waiting'].includes(reading?.state)) return;
+      mtimes.set(id, stat.mtimeMs);
       files.set(id, { file: real, sourcePath: file,
         sourceSignature: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`,
         nativeId, lastUsedAt: new Date(stat.mtimeMs).toISOString() });
