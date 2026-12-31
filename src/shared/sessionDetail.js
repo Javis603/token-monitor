@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { isCompressedCodexTranscript, readCompressedCodexTranscript } = require('./providers/codex/transcript');
 const { resolveSessionFile } = require('./sessionFiles');
 const {
@@ -176,52 +177,176 @@ function parseClaudeTranscript(text) {
   return parseClaudeTranscriptLines(String(text || '').split(/\r?\n/));
 }
 
-function parseClaudeTranscriptLines(lines) {
-  const events = [];
-  // Claude Code inflates a transcript two ways, both of which would otherwise multiply token counts:
-  //   1. Resume replay — on resume it re-appends prior transcript entries verbatim, copying their
-  //      line `uuid`. Skip any entry whose uuid we've already seen.
-  //   2. Content-block split — one assistant API response is written as one line per content block
-  //      (thinking, text, tool_use…), each repeating the SAME message.id. Earlier lines can hold
-  //      partial usage, so merge usage and tool names into one turn instead of counting N.
-  const seenLineUuids = new Set();
-  const turnByMessageId = new Map();
+// Tokscale assigns a sidechain file to the session on its first parsed
+// record. An independent session under the same directory stays independent.
+function* claudeRecords(lines, parentId) {
+  let first = true;
   for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let obj;
-    try { obj = JSON.parse(trimmed); } catch (_) { continue; }
-    if (obj.uuid) {
-      if (seenLineUuids.has(obj.uuid)) continue;
-      seenLineUuids.add(obj.uuid);
-    }
-    const message = obj.message || {};
-    const timestamp = obj.timestamp || '';
-    if (obj.type === 'assistant' && message.usage) {
-      const tools = Array.isArray(message.content)
-        ? message.content.filter((part) => part && part.type === 'tool_use').map((part) => part.name)
-        : [];
-      const id = message.id;
-      if (id && turnByMessageId.has(id)) {
-        const reply = turnByMessageId.get(id);
-        reply.usage = mergeClaudeUsage(reply.usage, message.usage);
-        reply.event.tokens = claudeTokens(reply.usage);
-        reply.event.tools = uniqueTools(reply.event.tools.concat(tools)); // merge tool_use from a later block of the same reply
+    if (!line.trim()) continue;
+    let record;
+    try { record = JSON.parse(line); } catch (_) { continue; }
+    if (!record || typeof record.type !== 'string') continue;
+    if (first && parentId && (record.isSidechain !== true || record.sessionId !== parentId)) return;
+    first = false;
+    yield record;
+  }
+}
+
+function claudeAgentFiles(filePath, transcriptFs) {
+  const { dir, name } = path.parse(filePath);
+  const folder = path.join(dir, name, 'subagents');
+  let entries;
+  try {
+    entries = transcriptFs.readdirSync(folder, { withFileTypes: true, recursive: true });
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
+    throw error;
+  }
+  return entries.filter(entry => entry.isFile() && /^agent-.+\.jsonl(?:\.zst)?$/.test(entry.name))
+    .map(entry => path.join(entry.parentPath, entry.name));
+}
+
+function claudeAgentToolId(file, transcriptFs) {
+  // A running or nested agent can have a sidecar before its result arrives.
+  try {
+    const meta = file.replace(/\.jsonl(?:\.zst)?$/, '.meta.json');
+    return JSON.parse(transcriptFs.readFileSync(meta, 'utf8')).toolUseId;
+  } catch (_) { return null; }
+}
+
+function parseClaudeTranscriptLines(lines, filePath, sessionId, transcriptFs = fs) {
+  const seenLineUuids = new Set();
+  const replies = new Map();
+  const calls = new Map();
+  const agentTools = new Map();
+  const groups = [];
+
+  // Keep one owner per real prompt. A child is a stream of replies, never
+  // another user prompt. Resolve its owner after reading all sibling files.
+  function readStream(records, child) {
+    let group = { turns: [] };
+    if (!child) groups.push(group);
+    for (const record of records) {
+      if (record.uuid) {
+        if (seenLineUuids.has(record.uuid)) continue;
+        seenLineUuids.add(record.uuid);
+      }
+      const message = record.message || {};
+      const timestamp = record.timestamp || '';
+      const parts = Array.isArray(message.content) ? message.content : [];
+      if (record.type === 'user') {
+        const agentId = record.toolUseResult?.agentId;
+        if (agentId) {
+          const results = parts.filter(part => part?.type === 'tool_result');
+          const tool = results.length === 1 && results[0].tool_use_id;
+          // Resuming an agent can link the same file to multiple requests.
+          // A single sidecar cannot apportion that history between them.
+          if (tool) {
+            const ambiguous = agentTools.has(agentId) && agentTools.get(agentId) !== tool;
+            agentTools.set(agentId, ambiguous ? null : tool);
+          }
+        }
+        if (child) continue;
+        // A background completion can arrive after a later prompt.
+        // Route its follow-up to the launch, without displaying the internal XML.
+        if (record.origin?.kind === 'task-notification' && typeof message.content === 'string') {
+          const tool = message.content.match(/<tool-use-id>([^<]+)<\/tool-use-id>/)?.[1];
+          if (tool) {
+            group = { turns: [], tool };
+            groups.push(group);
+            continue;
+          }
+        }
+        const text = claudePromptText(message.content);
+        if (text === null) continue;
+        group = { prompt: { kind: 'prompt', timestamp, text }, turns: [] };
+        groups.push(group);
         continue;
       }
-      const event = {
-        kind: 'turn',
-        timestamp,
-        tokens: claudeTokens(message.usage),
-        tools: uniqueTools(tools)
-      };
-      if (id) turnByMessageId.set(id, { event, usage: message.usage });
-      events.push(event);
-    } else if (obj.type === 'user') {
-      const promptText = claudePromptText(message.content);
-      if (promptText === null) continue; // tool_result or unsupported shape — not a boundary
-      events.push({ kind: 'prompt', timestamp, text: promptText });
+      if (record.type !== 'assistant') continue;
+      const tools = parts.filter(part => part?.type === 'tool_use');
+      for (const tool of tools) {
+        if (tool.id && !calls.has(tool.id) && (tool.name === 'Agent' || tool.name === 'Task')) {
+          calls.set(tool.id, group);
+          group.launchedAgent = true;
+        }
+      }
+      if (!message.usage) continue;
+      // One API reply can be split over several blocks or replayed across
+      // transcripts. Match Tokscale's message/request pair across the session.
+      const key = message.id && JSON.stringify([message.id, record.requestId]);
+      const reply = key && replies.get(key);
+      const names = tools.map(tool => tool.name);
+      if (reply) {
+        reply.usage = mergeClaudeUsage(reply.usage, message.usage);
+        reply.event.tokens = claudeTokens(reply.usage);
+        reply.event.tools = uniqueTools(reply.event.tools.concat(names));
+        continue;
+      }
+      const event = { kind: 'turn', timestamp, tokens: claudeTokens(message.usage), tools: uniqueTools(names) };
+      if (key) replies.set(key, { event, usage: message.usage });
+      group.turns.push(event);
     }
+    return group;
+  }
+
+  readStream(claudeRecords(lines), false);
+  for (const file of filePath ? claudeAgentFiles(filePath, transcriptFs) : []) {
+    try {
+      const child = readStream(claudeRecords(readTranscriptLines(file, transcriptFs), sessionId), true);
+      if (child.turns.length || child.launchedAgent) {
+        child.file = file;
+        groups.push(child);
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+
+  // Resolve all links before folding: a nested agent can sort before its
+  // parent, and a completion can name a call found only in that parent.
+  for (const group of groups) {
+    if (group.file) {
+      const agentId = path.basename(group.file).slice('agent-'.length).replace(/\.jsonl(?:\.zst)?$/, '');
+      group.tool = agentTools.has(agentId) ? agentTools.get(agentId) : claudeAgentToolId(group.file, transcriptFs);
+    }
+  }
+  return foldClaudeAgents(groups, calls);
+}
+
+function claudePromptOwner(group, calls) {
+  if (!group.tool) return group;
+  const visited = new Set();
+  let owner = group;
+  while (calls.has(owner.tool)) {
+    if (visited.has(owner)) return group;
+    visited.add(owner);
+    owner = calls.get(owner.tool);
+  }
+  return owner;
+}
+
+function foldClaudeAgents(groups, calls) {
+  const roots = [];
+  for (const group of groups) {
+    const owner = claudePromptOwner(group, calls);
+    if (owner !== group) {
+      for (const turn of group.turns) owner.turns.push(turn);
+      owner.merged = true;
+      continue;
+    }
+    if (group.file || group.tool) {
+      // Without a reliable link, keep usage separate from unrelated prompts.
+      group.prompt = { kind: 'prompt', timestamp: group.turns[0]?.timestamp || '', text: group.file ? '[Agent]' : '[Task]' };
+    }
+    roots.push(group);
+  }
+
+  const events = [];
+  for (const group of roots) {
+    if (group.prompt) events.push(group.prompt);
+    if (group.merged) group.turns.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    for (const turn of group.turns) events.push(turn);
   }
   return events;
 }
@@ -780,7 +905,7 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
         ? parseCodebuddyTranscriptLines(lines)
       : PI_FORMAT_CLIENTS.has(client)
         ? parsePiTranscriptLines(lines)
-        : parseClaudeTranscriptLines(lines);
+        : parseClaudeTranscriptLines(lines, client === 'claude' ? filePath : null, sessionId, deps.fs);
   } catch (error) {
     if (error.code === 'ENOENT') return { found: false, client, sessionId, period, exchanges: [], totals: totalsOf([], sessionCost) };
     return {
