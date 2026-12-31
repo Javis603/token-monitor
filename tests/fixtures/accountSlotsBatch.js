@@ -65,6 +65,11 @@ const fixtures = {
     key: n => hashKey('opendesign', `workspace-${n}`),
     body: (n, url) => url.endsWith('/current') ? { workspaceId: `workspace-${n}` } : { workspaceId: `workspace-${n}`, eligible: true, windows: [{ durationSeconds: 18000, usedCredits: 1, limitCredits: 20 }] }
   },
+  trustedrouter: {
+    values: n => ({ trustedrouterApiKey: `sk-tr-${n}` }),
+    key: n => hashKey('trustedrouter', `sk-tr-${n}`),
+    body: (_n, url) => url.endsWith('/key') ? { data: { management: true, usage: 1 } } : { data: { total_credits: 10, total_usage: 1, available: 9 } }
+  },
   vercel: {
     values: n => ({ vercelApiKey: `vck-${n}` }),
     key: n => hashKey('vercel', `vck-${n}`),
@@ -98,6 +103,8 @@ function assertHeaders(id, values, headers) {
   } else if (id === 'trae') {
     assert.equal(headers.Cookie, values.traeCookie);
     if (headers.Authorization) assert.equal(headers.Authorization, `Cloud-IDE-JWT jwt-${headers.Cookie.slice(-1)}`);
+  } else if (id === 'trustedrouter') {
+    assert.equal(headers.Authorization, `Bearer ${values.trustedrouterApiKey}`);
   } else if (id === 'zaiteam') {
     assert.equal(headers.Authorization, `Bearer ${values.zaiTeamApiKey}`);
     assert.equal(headers['bigmodel-organization'], values.zaiTeamOrganizationId);

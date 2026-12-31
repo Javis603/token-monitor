@@ -83,6 +83,7 @@
     owners.zaiteam = owners.zai;
     owners.trae = { renderWindows: owners.workbuddy.renderWindows };
     owners.stepfun = owners.alibaba;
+    owners.trustedrouter = { renderWindows: owners.openrouter.renderWindows };
     return owners;
   }
   return { createOwners };

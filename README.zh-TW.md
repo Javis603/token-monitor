@@ -34,7 +34,7 @@
 
 ## 什麼是 Token Monitor？
 
-一款桌面應用程式，即時顯示 Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio 等 60+ 種 AI 編程工具的 Token 用量與 AI 工具額度，具備即時多裝置同步與歷史使用趨勢功能，並支援依工具、裝置、模型、會話或專案分項顯示。它會出現在你目光所及之處：主視窗、MacBook 瀏海、選單列或系統匣、螢幕邊緣、懸浮小窗，以及原生 macOS 小工具。
+一款桌面應用程式，即時顯示 Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio 等 61+ 種 AI 編程工具的 Token 用量與 AI 工具額度，具備即時多裝置同步與歷史使用趨勢功能，並支援依工具、裝置、模型、會話或專案分項顯示。它會出現在你目光所及之處：主視窗、MacBook 瀏海、選單列或系統匣、螢幕邊緣、懸浮小窗，以及原生 macOS 小工具。
 
 ## 支援的工具
 
@@ -90,6 +90,7 @@
     <img src=".github/assets/tools-icon/gemini.png" width="40" alt="Gemini" title="Gemini" />
     <img src=".github/assets/tools-icon/typesafe.png" width="40" alt="TypeSafe" title="TypeSafe" />
     <img src=".github/assets/tools-icon/openrouter.png" width="40" alt="OpenRouter" title="OpenRouter" />
+    <img src=".github/assets/tools-icon/trustedrouter.png" width="40" alt="TrustedRouter" title="TrustedRouter" />
     <img src=".github/assets/tools-icon/volcengine.png" width="40" alt="Volcengine" title="Volcengine" />
     <img src=".github/assets/tools-icon/ollama.png" width="40" alt="Ollama" title="Ollama" />
     <img src=".github/assets/tools-icon/trae.png" width="40" alt="Trae CN" title="Trae CN" />
@@ -201,7 +202,7 @@ brew install --cask token-monitor
 
 ### 額度、趨勢與匯出
 
-- **AI 工具額度偵測**：涵蓋 Claude Code、Codex、Cursor、OpenRouter、第三方 API、GLM、Kimi 等 37+ 家供應商的會話、每日、每週、帳單與 credits 視窗，支援多個 OpenRouter／第三方 profile，以及餘額型帳戶（Claude credits、DeepSeek 預付餘額與消費歷史、第三方餘額）
+- **AI 工具額度偵測**：涵蓋 Claude Code、Codex、Cursor、OpenRouter、第三方 API、GLM、Kimi 等 38+ 家供應商的會話、每日、每週、帳單與 credits 視窗，支援多個 OpenRouter／第三方 profile，以及餘額型帳戶（Claude credits、DeepSeek 預付餘額與消費歷史、第三方餘額）
 - **多帳號與本機帳號切換**：同一供應商可追蹤多個帳號、各自顯示額度；已加入追蹤的 Codex 或 Antigravity CLI 帳號還能一鍵切換為本機使用帳號，免重新登入授權
 - **額度歷史**：在額度檢視或側邊欄懸停或點擊帳號，即可查看本週期的趨勢與最近 14 天的實測用量；歷史只存於本機、絕不上傳
 - **網路代理**：在「設定 → 一般」設定代理，讓 AI 工具額度、帳號請求與桌面版 Hub 同步經代理送出
@@ -300,6 +301,7 @@ Token Monitor 對 Token 用量、帳戶額度與會話明細分別支援：
 | <img src=".github/assets/tools-icon/gemini.png" width="28" alt="Gemini" /> | Gemini | Gemini app 的 5 小時／每週額度；手動 Cookie | — | ✅ | — |
 | <img src=".github/assets/tools-icon/typesafe.png" width="28" alt="TypeSafe" /> | TypeSafe | TypeSafe Console Cookie（帳單餘額及根據 token 用量估算花費） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/openrouter.png" width="28" alt="OpenRouter" /> | OpenRouter | OpenRouter API 金鑰（查詢用量／金鑰上限；獲授權存取 credits 時顯示餘額，官方文件指定 Management 金鑰） | — | ✅ | — |
+| <img src=".github/assets/tools-icon/trustedrouter.png" width="28" alt="TrustedRouter" /> | TrustedRouter | TrustedRouter API 金鑰（查詢用量／金鑰上限；管理金鑰另顯示帳號餘額） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/volcengine.png" width="28" alt="Volcengine" /> | Volcengine | Ark API key 或火山引擎 AK/SK（透過火山引擎 API 查詢火山方舟 Coding Plan / Agent Plan 額度） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/ollama.png" width="28" alt="Ollama" /> | Ollama | Ollama Cloud API key 或 Cookie（每月內含用量、舊方案 session／每週額度及 credits 餘額） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/trae.png" width="28" alt="Trae CN" /> | Trae CN | Trae CN access token（透過 trae.cn 查詢 Trae CN／SOLO credits） | — | ✅ | — |

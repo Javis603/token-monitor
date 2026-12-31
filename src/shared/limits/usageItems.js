@@ -124,7 +124,7 @@
   // The item a window's row belongs to. `providerId` covers the rows the card
   // draws from a window under another item: Cline folds its spend into the
   // credits row, and older hubs send Claude's spend window and OpenRouter's
-  // balance window without a metric.
+  // balance window without a metric. TrustedRouter's card is OpenRouter's.
   function limitUsageItemId(window, providerId = '') {
     const provider = normalizedId(providerId);
     const metric = normalizedId(window?.metric);
@@ -132,7 +132,9 @@
     if (provider === 'claude' && !metric && window?.kind === 'billing' && window?.label === 'Usage credits') {
       return 'spend';
     }
-    if (provider === 'openrouter' && !metric && window?.label === 'Credits') return 'credits';
+    if ((provider === 'openrouter' || provider === 'trustedrouter') && !metric && window?.label === 'Credits') {
+      return 'credits';
+    }
     if (provider === 'vercel' && metric === 'credits') return limitWindowKey(window);
     if (metric === 'credits' || metric === 'spend') return metric;
     return limitWindowKey(window);

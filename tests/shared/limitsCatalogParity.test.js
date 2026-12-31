@@ -12,7 +12,7 @@ const expectedCounts = {
   cline: 2, factory: 2, kimi: 1, grok: 1, copilot: 2, zed: 1,
   commandcode: 1, mimo: 2, muse: 2, zai: 1, zaiteam: 2, kiro: 1,
   workbuddy: 2, qoder: 2, deepseek: 2, devin: 1, minimax: 2,
-  mistral: 1, typesafe: 1, openrouter: 2, volcengine: 2, ollama: 1,
+  mistral: 1, typesafe: 1, openrouter: 2, trustedrouter: 2, volcengine: 2, ollama: 1,
   trae: 1, alibaba: 2, stepfun: 1, notion: 2, manus: 2, hark: 2,
   opendesign: 2, vercel: 2, thirdparty: 2
 };

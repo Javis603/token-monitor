@@ -3089,6 +3089,16 @@ test('OpenRouter uses API-key setup copy and pay-as-you-go capability tags', () 
   );
 });
 
+test('TrustedRouter uses the same API-key setup copy as OpenRouter', () => {
+  assert.deepEqual(presentation.limitProviderCapabilityTags('trustedrouter'), ['API key']);
+  for (const status of ['notConfigured', 'unauthorized']) {
+    assert.deepEqual(
+      presentation.limitProviderStatusLabel({ provider: 'trustedrouter', status }),
+      presentation.limitProviderStatusLabel({ provider: 'openrouter', status })
+    );
+  }
+});
+
 test('third-party API uses credential setup copy and relay capability tags', () => {
   assert.equal(presentation.limitProviderSourceLabel({ provider: 'thirdparty', source: 'api' }), 'API');
   assert.deepEqual(presentation.limitProviderCapabilityTags('thirdparty'), ["API key"]);

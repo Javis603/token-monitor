@@ -53,6 +53,7 @@ module.exports = {
   'stepfun': require('../providers/stepfun/presentation'),
   'thirdparty': require('../providers/thirdparty/presentation'),
   'trae': require('../providers/trae/presentation'),
+  'trustedrouter': require('../providers/trustedrouter/presentation'),
   'typesafe': require('../providers/typesafe/presentation'),
   'vercel': require('../providers/vercel/presentation'),
   'volcengine': require('../providers/volcengine/presentation'),

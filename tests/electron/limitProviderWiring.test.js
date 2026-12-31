@@ -186,6 +186,9 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
     openrouterApiKey: ['providers', 'openrouter', 'apiKey'],
     openrouterAccountSlots: ['providers', 'openrouter', 'accountSlots'],
     openrouterDefaultAccountIdentity: ['providers', 'openrouter', 'defaultAccountIdentity'],
+    trustedrouterApiKey: ['providers', 'trustedrouter', 'apiKey'],
+    trustedrouterAccountSlots: ['providers', 'trustedrouter', 'accountSlots'],
+    trustedrouterDefaultAccountIdentity: ['providers', 'trustedrouter', 'defaultAccountIdentity'],
     minimaxApiProfiles: ['providers', 'minimax', 'profiles'],
     minimaxApiKey: ['providers', 'minimax', 'apiKey'],
     volcengineApiKey: ['providers', 'volcengine', 'apiKey'],
@@ -259,6 +262,7 @@ test('LIMIT_PROVIDER_SETTING_KEYS is exactly this set (drives per-provider refre
     hark: ['harkCookie', 'harkAccountSlots'],
     muse: ['museWebCookie', 'museAccountSlots'],
     openrouter: ['openrouterApiKey', 'openrouterAccountSlots'],
+    trustedrouter: ['trustedrouterApiKey', 'trustedrouterAccountSlots'],
     minimax: ['minimaxApiProfiles', 'minimaxApiKey', 'minimaxApiRegion', 'minimaxBillingMode', 'minimaxAccountSlots'],
     volcengine: [
       'volcengineApiKey', 'volcengineAccessKeyId', 'volcengineSecretAccessKey', 'volcengineRegion',
@@ -367,7 +371,7 @@ test('settings:update normalizes provider fields and strips separately managed a
   const fields = LIMIT_PROVIDER_REGISTRY.flatMap(({ fields }) => fields);
   const normalizedKeys = fields.filter(({ normalize, persist }) => normalize && persist !== 'never').map(({ key }) => key);
   assert.deepEqual(normalizedKeys.sort(), [
-    'openrouterApiKey', 'claudeWebCookie', 'claudeWebOrganizationId', 'deepseekApiKey', 'deepseekWebToken', 'minimaxApiKey', 'minimaxApiRegion', 'minimaxBillingMode', 'copilotApiToken', 'copilotEnterpriseHost',
+    'openrouterApiKey', 'trustedrouterApiKey', 'claudeWebCookie', 'claudeWebOrganizationId', 'deepseekApiKey', 'deepseekWebToken', 'minimaxApiKey', 'minimaxApiRegion', 'minimaxBillingMode', 'copilotApiToken', 'copilotEnterpriseHost',
     'factoryApiKey', 'clineApiKey', 'zaiApiKey', 'zaiApiRegion', 'zaiTeamApiKey',
     'zaiTeamOrganizationId', 'zaiTeamProjectId', 'volcengineApiKey', 'volcengineAccessKeyId',
     'volcengineSecretAccessKey', 'volcengineRegion', 'volcengineAgentAccessKeyId',
@@ -456,6 +460,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://opencode.ai/',
     'https://www.opencode.ai/auth',
     'https://openrouter.ai/settings/keys',
+    'https://trustedrouter.com/console/api-keys',
     'https://platform.deepseek.com/api_keys',
     'https://app.devin.ai/settings/usage',
     'https://platform.minimaxi.com/',
@@ -531,6 +536,8 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'http://cursor.com/dashboard',
     'https://openrouter.ai/',
     'https://openrouter.ai/settings',
+    'https://trustedrouter.com/',
+    'https://trustedrouter.com/console',
     'https://platform.deepseek.com/',
     'https://app.devin.ai/',
     'https://app.devin.ai/settings',

@@ -190,6 +190,7 @@ const LIMIT_PROVIDER_ACCOUNTS = Object.freeze([
   registerProvider(require('../providers/gemini/account'), () => require('../providers/gemini/limits')),
   registerProvider(require('../providers/typesafe/account'), () => require('../providers/typesafe/limits')),
   registerProvider(require('../providers/openrouter/account'), () => require('../providers/openrouter/limits')),
+  registerProvider(require('../providers/trustedrouter/account'), () => require('../providers/trustedrouter/limits')),
   registerProvider(require('../providers/volcengine/account'), () => require('../providers/volcengine/limits')),
   registerProvider(require('../providers/ollama/account'), () => require('../providers/ollama/limits')),
   registerProvider(require('../providers/trae/account'), () => require('../providers/trae/limits')),
