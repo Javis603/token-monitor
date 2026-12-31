@@ -75,17 +75,3 @@ test('signature bytes must remain intact', t => {
   signature[0] ^= 1;
   assert.throws(() => verifyManifest(bytes, signature, hash, publicKey), /signature/);
 });
-
-test('only exact non-draft prereleases qualify for remote verification', () => {
-  const { validateRelease } = require('../../scripts/engine/check-published');
-  const tag = 'engine-' + hash;
-  const release = {
-    tag_name: tag, draft: false, prerelease: true,
-    assets: [...TARGETS.map(assetName), MANIFEST, SIGNATURE].map(name => ({ name }))
-  };
-  validateRelease(release, tag);
-  for (const change of [{ tag_name: 'v1.0.0' }, { draft: true }, { prerelease: false },
-    { assets: release.assets.slice(1) }, { assets: [...release.assets, { name: 'latest.yml' }] }]) {
-    assert.throws(() => validateRelease({ ...release, ...change }, tag), /incomplete engine release/);
-  }
-});

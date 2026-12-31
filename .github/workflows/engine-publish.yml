@@ -1,4 +1,4 @@
-name: Publish engine prerelease
+name: Publish engine package
 
 on:
   push:
@@ -17,9 +17,12 @@ jobs:
     if: github.repository == 'Javis603/token-monitor' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
     outputs:
-      hash: ${{ steps.release.outputs.hash }}
-      exists: ${{ steps.release.outputs.exists }}
+      hash: ${{ steps.package.outputs.hash }}
+      exists: ${{ steps.package.outputs.exists }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -28,16 +31,16 @@ jobs:
       # GitHub paths filters consider only the first 300 changed files.
       - id: plan
         run: node scripts/ci/plan.js
-      - name: Verify any existing release before skipping it
+      - name: Verify the package before skipping a build
         if: github.event_name == 'workflow_dispatch' || steps.plan.outputs.engineChanged == 'true'
-        id: release
+        id: package
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/engine/check-published.js
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/engine/check-published.js --defer-denied
 
   build:
     needs: resolve
-    if: needs.resolve.outputs.exists == 'false'
+    if: needs.resolve.outputs.exists == 'false' || needs.resolve.outputs.exists == 'unknown'
     uses: ./.github/workflows/engine-build.yml
     with:
       upload: true
@@ -89,7 +92,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
+      packages: write
     concurrency:
       group: engine-${{ needs.resolve.outputs.hash }}
       cancel-in-progress: false
@@ -98,36 +102,27 @@ jobs:
         with:
           persist-credentials: false
       - name: Recheck under the per-hash lock
-        id: release
+        id: package
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/engine/check-published.js
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/engine/check-published.js --push-scope
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: steps.release.outputs.exists == 'false'
+        if: steps.package.outputs.exists == 'false'
         with:
           pattern: tm-engine-*
           merge-multiple: true
           path: dist
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: steps.release.outputs.exists == 'false'
+        if: steps.package.outputs.exists == 'false'
         with:
           name: engine-manifest
           path: dist
-      - name: Publish a new non-latest prerelease without updating existing assets
-        if: steps.release.outputs.exists == 'false'
+      - name: Publish and verify the signed OCI artifact
+        if: steps.package.outputs.exists == 'false'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           HASH: ${{ needs.resolve.outputs.hash }}
         run: |
           test "$(node scripts/engine/identity.js)" = "$HASH"
-          node scripts/engine/verify-release.js dist
-          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          cat > "$RUNNER_TEMP/engine-notes.md" <<EOF
-          Token Monitor collection engine $HASH
-
-          Includes tokscale (© 2025 Junho Yeo, MIT) and code adapted from blob-decoder 0.2.2 (Apache-2.0). See [third-party notices]($repo/blob/$GITHUB_SHA/engine/THIRD_PARTY_NOTICES.md) and [licenses]($repo/tree/$GITHUB_SHA/engine/licenses/).
-          EOF
-          gh release create "engine-$HASH" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "engine-$HASH" --notes-file "$RUNNER_TEMP/engine-notes.md" \
-            --prerelease --latest=false dist/*
+          node scripts/engine/publish-oci.js dist
           node scripts/engine/check-published.js --require-existing

@@ -3,6 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { generateKeyPairSync } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { configureWindowsUpdateProvider } = require('../../src/electron/windowsUpdateProvider');
 const { signWindowsUpdateManifest } = require('../../src/electron/windowsUpdateManifest');
 const { parseTag, parseLatestReleasePayload, latestFromUpdaterInfo, extractUpdaterReleaseHistory } = require('../../src/shared/appUpdater');
@@ -10,6 +12,14 @@ const { parseTag, parseLatestReleasePayload, latestFromUpdaterInfo, extractUpdat
 const engine = 'engine-' + 'a1'.repeat(32);
 const version = '0.120.0';
 const desktop = 'v' + version;
+
+test('engine publication only writes to Packages and leaves desktop releases and Git tags alone', () => {
+  const workflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/engine-publish.yml'), 'utf8');
+  assert.match(workflow, /packages: write/);
+  assert.match(workflow, /node scripts\/engine\/publish-oci\.js dist/);
+  assert.match(workflow, /node scripts\/engine\/check-published\.js --require-existing/);
+  assert.doesNotMatch(workflow, /contents: write|gh release|git (?:tag|push)|\/releases\//);
+});
 
 test('desktop tag, latest and changelog parsers ignore engine prereleases', () => {
   assert.equal(parseTag(engine), null);

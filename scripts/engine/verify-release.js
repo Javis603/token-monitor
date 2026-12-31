@@ -30,17 +30,19 @@ function exactSet(actual, expected) {
   }
 }
 
-/** @param {string} dir @param {string} target */
-function describeAsset(dir, target) {
-  const asset = assetName(target);
-  return { asset, sha256: createHash('sha256').update(readAsset(dir, asset)).digest('hex') };
+/** @param {Buffer} bytes */
+function sha256(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 /** @param {string} dir @param {string} expectedHash */
 function createManifest(dir, expectedHash) {
   if (!HASH.test(expectedHash)) throw new Error('Invalid engine hash');
   exactSet(fs.readdirSync(dir), TARGETS.map(assetName));
-  const targets = Object.fromEntries(TARGETS.map(target => [target, describeAsset(dir, target)]));
+  const targets = Object.fromEntries(TARGETS.map(target => {
+    const asset = assetName(target);
+    return [target, { asset, sha256: sha256(readAsset(dir, asset)) }];
+  }));
   return Buffer.from(JSON.stringify({ schemaVersion: 1, engineHash: expectedHash, targets }, null, 2) + '\n');
 }
 
@@ -67,14 +69,23 @@ function verifyManifest(bytes, signature, expectedHash, key) {
   return manifest;
 }
 
-/** @param {string} dir @param {string} expectedHash @param {import('node:crypto').KeyObject} [key] */
-function verifyRelease(dir, expectedHash, key = createPublicKey(fs.readFileSync(PUBLIC_KEY_PATH))) {
+/**
+ * A publisher can retain the verified bytes so a later file change cannot affect an upload.
+ * @param {string} dir @param {string} expectedHash @param {import('node:crypto').KeyObject} [key]
+ * @param {Map<string, Buffer>} [snapshot]
+ */
+function verifyRelease(dir, expectedHash, key = createPublicKey(fs.readFileSync(PUBLIC_KEY_PATH)), snapshot) {
   exactSet(fs.readdirSync(dir), [...TARGETS.map(assetName), MANIFEST, SIGNATURE]);
-  const manifest = verifyManifest(readAsset(dir, MANIFEST), readAsset(dir, SIGNATURE), expectedHash, key);
+  const bytes = readAsset(dir, MANIFEST);
+  const signature = readAsset(dir, SIGNATURE);
+  const manifest = verifyManifest(bytes, signature, expectedHash, key);
+  snapshot?.set(MANIFEST, bytes);
+  snapshot?.set(SIGNATURE, signature);
   for (const target of TARGETS) {
-    if (describeAsset(dir, target).sha256 !== manifest.targets[target].sha256) {
-      throw new Error('SHA-256 mismatch for ' + target);
-    }
+    const asset = assetName(target);
+    const binary = readAsset(dir, asset);
+    if (sha256(binary) !== manifest.targets[target].sha256) throw new Error('SHA-256 mismatch for ' + target);
+    snapshot?.set(asset, binary);
   }
   return manifest;
 }

@@ -2,51 +2,42 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 const { engineHash } = require('./identity');
-const { TARGETS, assetName } = require('./targets');
-const { MANIFEST, SIGNATURE, verifyRelease } = require('./verify-release');
+const { createRegistry, LookupDenied } = require('./oci');
 
 /**
- * Only absence permits publication. A partial or invalid release requires
- * investigation, never an automatic overwrite of a content-addressed tag.
- * @param {{tag_name: string, draft: boolean, prerelease: boolean, assets: {name: string}[]}} release
- * @param {string} tag
+ * @param {ReturnType<typeof createRegistry>} registry
+ * @param {string} hash
+ * @param {{requireExisting?: boolean, deferDenied?: boolean, key?: import('node:crypto').KeyObject}} [options]
  */
-function validateRelease(release, tag) {
-  const expected = [...TARGETS.map(assetName), MANIFEST, SIGNATURE];
-  const assets = release.assets.map(asset => asset.name);
-  if (release.tag_name !== tag || release.draft !== false || release.prerelease !== true ||
-      assets.length !== expected.length || !expected.every(name => assets.includes(name))) {
-    throw new Error('Unexpected or incomplete engine release: ' + tag);
+async function checkPublished(registry, hash, { requireExisting, deferDenied, key } = {}) {
+  try {
+    const exists = await registry.checkPublished(hash, key);
+    if (!exists && requireExisting) throw new Error('Missing GHCR package for engine-' + hash);
+    return String(exists);
+  } catch (error) {
+    if (!requireExisting && deferDenied && error instanceof LookupDenied) {
+      console.warn('Read-only lookup denied. The publisher must recheck with package write access.');
+      return 'unknown';
+    }
+    throw error;
   }
 }
 
 async function main() {
-  const { GH_TOKEN, GITHUB_OUTPUT, GITHUB_REPOSITORY } = process.env;
-  if (!GH_TOKEN || !GITHUB_OUTPUT || !GITHUB_REPOSITORY) throw new Error('Missing release workflow environment');
+  const { GITHUB_TOKEN: token, GITHUB_ACTOR, GITHUB_OUTPUT, GITHUB_REPOSITORY: repository } = process.env;
+  if (!repository || (process.env.GITHUB_ACTIONS && !token)) throw new Error('Missing engine workflow environment');
+  const registry = createRegistry({ repository, token, actor: token ? GITHUB_ACTOR : undefined,
+    push: process.argv.includes('--push-scope') });
   const hash = engineHash();
-  const tag = 'engine-' + hash;
-  const response = await fetch(`https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${tag}`, {
-    headers: { Authorization: 'Bearer ' + GH_TOKEN, Accept: 'application/vnd.github+json' },
-    signal: AbortSignal.timeout(30000)
+  const exists = await checkPublished(registry, hash, {
+    requireExisting: process.argv.includes('--require-existing'),
+    deferDenied: process.argv.includes('--defer-denied')
   });
-  if (response.ok) {
-    validateRelease(await response.json(), tag);
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-release-'));
-    try {
-      execFileSync('gh', ['release', 'download', tag, '--repo', GITHUB_REPOSITORY, '--dir', dir]);
-      verifyRelease(dir, hash);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  } else if (response.status !== 404 || process.argv.includes('--require-existing')) {
-    throw new Error('Release lookup failed with HTTP ' + response.status);
-  }
-  fs.appendFileSync(GITHUB_OUTPUT, `hash=${hash}\nexists=${response.ok}\n`);
+  const result = `hash=${hash}\nexists=${exists}\n`;
+  if (GITHUB_OUTPUT) fs.appendFileSync(GITHUB_OUTPUT, result);
+  else process.stdout.write(result);
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { validateRelease };
+module.exports = { checkPublished };
