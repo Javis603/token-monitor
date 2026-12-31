@@ -15,6 +15,7 @@ const {
   includeCustomTools
 } = require('../../src/shared/customTools');
 const { collectUsageOnce } = require('../../src/shared/collector');
+const { localDayKey } = require('../../src/shared/history');
 const { usageConfigFromSettings } = require('../../src/electron/runtimeConfig');
 
 const SAMPLE_ID = 'custom-0123456789abcdef0123456789abcdef';
@@ -193,7 +194,7 @@ test('scanTool and previewTool read JSON, JSONL directory, SQLite, and localhost
 test('collectUsageOnce merges custom tools into periods and history without double-counting on refresh', async () => {
   await withTempDir(async (dir) => {
     const filePath = path.join(dir, 'usage.json');
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDayKey(new Date());
     fs.writeFileSync(filePath, JSON.stringify({
       records: [
         { occurred_at: `${today}T01:00:00`, model: 'custom-model', tokens: 1200, cost: 0.12 },
