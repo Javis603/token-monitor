@@ -2201,6 +2201,26 @@ test('the single dock returns to its saved display without a display event', (t)
   assert.equal(fixture.placements.length, 0, 'temporary fallback is not saved');
 });
 
+test('choosing another display in Settings moves the single dock there and keeps its edge', (t) => {
+  const tick = mockDockClock(t);
+  const [primary, secondary] = dualDisplays();
+  const fixture = createFixture({
+    displays: [primary, secondary],
+    settings: { edgeDockMode: 'always', edgeDockSide: 'left', edgeDockDisplayId: String(primary.id) }
+  });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  assert.equal(rail.bounds.x, primary.workArea.x);
+
+  fixture.settings.edgeDockDisplayId = String(secondary.id);
+  fixture.controller.sync();
+  tick(48);
+  assert.equal(fixture.windowFor('rail').bounds.x, secondary.workArea.x);
+  assert.equal(fixture.windowFor('rail').opacity, 1);
+  assert.equal(fixture.settings.edgeDockSide, 'left');
+  assert.equal(FakeBrowserWindow.instances.filter((win) => win.surface === 'rail' && !win.isDestroyed()).length, 1);
+});
+
 test('a content update does not skip the full-screen check when the saved display returns', (t) => {
   const tick = mockDockClock(t);
   const [primary, secondary] = dualDisplays();

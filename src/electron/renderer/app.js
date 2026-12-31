@@ -521,6 +521,8 @@ Object.assign(els, {
   edgeDockFeature: document.getElementById('edgeDockFeature'),
   edgeDockInput: document.getElementById('edgeDockInput'),
   edgeDockAllDisplaysInput: document.getElementById('edgeDockAllDisplaysInput'),
+  edgeDockDisplayRow: document.getElementById('edgeDockDisplayRow'),
+  edgeDockDisplayInput: document.getElementById('edgeDockDisplayInput'),
   edgeDockOptions: document.getElementById('edgeDockOptions'),
   edgeDockMoreOptionsGroup: document.getElementById('edgeDockMoreOptionsGroup'),
   edgeDockMoreOptionsToggle: document.getElementById('edgeDockMoreOptionsToggle'),
@@ -17018,6 +17020,8 @@ function syncDockControls() {
   const side = sides.includes(state.settings?.edgeDockSide) ? state.settings.edgeDockSide : 'right';
   const allDisplays = state.settings?.edgeDockAllDisplays === true;
   if (els.edgeDockAllDisplaysInput) els.edgeDockAllDisplaysInput.checked = allDisplays;
+  syncEdgeDockDisplayInput();
+  void refreshEdgeDockDisplays();
   const floating = !allDisplays && Number.isFinite(state.settings?.edgeDockFloatingX);
   for (const input of els.edgeDockSideInputs || []) input.checked = !floating && input.value === side;
   const modes = (els.edgeDockModeInputs || []).map((input) => input.value);
@@ -17059,6 +17063,42 @@ function syncDockControls() {
   els.edgeDockComposerRow?.classList.toggle('hidden', !enabled);
   if (available) edgeDockComposer?.render();
   if (notchAvailable) notchItemsComposer?.render();
+}
+
+function syncEdgeDockDisplayInput() {
+  const select = els.edgeDockDisplayInput;
+  if (!select) return;
+  const displays = state.edgeDockDisplays || [];
+  els.edgeDockDisplayRow?.classList.toggle('hidden',
+    state.settings?.edgeDockAllDisplays === true || displays.length < 2);
+  const options = displays.map(({ id, label, primary }, index) => {
+    const name = label ? `${index + 1}. ${label}` : t('settings.display.edgeDockDisplayUnnamed', { number: index + 1 });
+    return { id, text: primary ? t('settings.display.edgeDockDisplayPrimary', { name }) : name };
+  });
+  // Replacing the options would close an open list, so only do it for a real change.
+  const current = Array.from(select.options);
+  if (current.length !== options.length || options.some(({ id, text }, index) => current[index].value !== id || current[index].textContent !== text)) {
+    select.replaceChildren(...options.map(({ id, text }) => {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = text;
+      return option;
+    }));
+  }
+  // The Dock waits on the primary display while the saved one is disconnected.
+  const shown = displays.find(({ id }) => id === state.settings?.edgeDockDisplayId)
+    || displays.find(({ primary }) => primary);
+  if (shown) select.value = shown.id;
+}
+
+async function refreshEdgeDockDisplays() {
+  if (!els.edgeDockDisplayInput || !edgeDockAvailable() || state.settings?.edgeDockEnabled !== true) return;
+  try {
+    state.edgeDockDisplays = await window.tokenMonitor.getEdgeDockDisplays();
+  } catch (_) {
+    return;
+  }
+  syncEdgeDockDisplayInput();
 }
 
 function syncNotchSummaryMode() {
@@ -17184,6 +17224,13 @@ els.edgeDockInput?.addEventListener('change', () => {
 });
 els.edgeDockAllDisplaysInput?.addEventListener('change', () => {
   void saveSettings({ edgeDockAllDisplays: els.edgeDockAllDisplaysInput.checked });
+});
+els.edgeDockDisplayInput?.addEventListener('change', () => {
+  void saveSettings({ edgeDockDisplayId: els.edgeDockDisplayInput.value });
+});
+// A monitor can be plugged in while Settings is open.
+window.addEventListener('focus', () => {
+  if (isSettingsSurfaceVisible()) void refreshEdgeDockDisplays();
 });
 for (const input of els.edgeDockSideInputs || []) {
   input.addEventListener('change', () => {
