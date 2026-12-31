@@ -1,6 +1,7 @@
 'use strict';
 
 const { scheduledRefreshScope } = require('./accountScope');
+const { providerPolicies } = require('./providerPolicies');
 
 const LIMITS_RESET_BOUNDARY_DELAY_MS = 30 * 1000;
 const LIMITS_RESET_BOUNDARY_MIN_TIMER_MS = 5 * 1000;
@@ -16,12 +17,15 @@ function limitResetBoundaryEntries(limits) {
       provider?.accountLabel
     ].map((value) => String(value || '').trim()).join(':');
     const scope = scheduledRefreshScope(provider);
+    const policy = providerPolicies[provider?.provider];
     for (const window of provider?.windows || []) {
       const resetAt = Date.parse(window?.resetsAt || '');
-      if (!Number.isFinite(resetAt)) continue;
+      if (!Number.isFinite(resetAt)
+        || (window.boundaryKind === 'expiry' && policy?.windowExpiry?.(window) === resetAt)) continue;
+      const kind = policy?.resetBoundaryKind?.(window) || String(window?.kind || '').trim();
       entries.push({
         resetAt,
-        key: `${providerKey}:${String(window?.kind || '').trim()}:${new Date(resetAt).toISOString()}`,
+        key: `${providerKey}:${kind}:${new Date(resetAt).toISOString()}`,
         scope
       });
     }

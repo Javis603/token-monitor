@@ -16,8 +16,10 @@ const {
   probeLimitProvider,
   providerPhysicalBoundMs
 } = require('./collector');
-const { normalizeLimitProvider: builtinNormalizeProvider, normalizeLimitsSummary: builtinNormalizeSummary } = require('./core');
+const { normalizeLimitProvider: builtinNormalizeProvider, normalizeLimitsSummary: builtinNormalizeSummary, nextLimitGrantExpiry, projectLimitProviderAt } = require('./core');
+const { isZcodeGrantWindow } = require('../providers/zai/corePolicy');
 const {
+  LIMITS_RESET_BOUNDARY_MAX_TIMER_MS,
   nextLimitsResetBoundary,
   pruneAttemptedResetBoundaries
 } = require('./resetBoundary');
@@ -367,7 +369,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
             updatedAt: attempt.at,
             windows: []
           });
-      if (row) rows.push(row);
+      if (row) rows.push(projectLimitProviderAt(row, now()));
     }
     const entry = LIMIT_PROVIDER_REGISTRY.find(entry => entry.id === provider && entry.accountSlots);
     if (entry) {
@@ -471,7 +473,18 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       resetTimer = null;
     }
     if (!started || stopped || !enabled) return;
-    const next = resetBoundary(snapshot, now(), attemptedResetBoundaries);
+    const at = now();
+    const next = resetBoundary(snapshot, at, attemptedResetBoundaries);
+    const expiry = nextLimitGrantExpiry(snapshot);
+    if (Number.isFinite(expiry) && (!next || expiry - at <= next.delayMs)) {
+      // Expiring a cached grant only changes the published view.
+      resetTimer = setTimer(() => {
+        resetTimer = null;
+        if (now() >= expiry) rebuildSnapshot();
+        else scheduleResetTimer();
+      }, Math.min(LIMITS_RESET_BOUNDARY_MAX_TIMER_MS, Math.max(0, expiry - at)));
+      return;
+    }
     if (!next) return;
     resetTimer = setTimer(() => {
       resetTimer = null;
@@ -624,7 +637,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return keys.every(key => (lane.accountRevisions.get(key) || 0) === (dispatch.accountRevisions.get(key) || 0));
   }
 
-  function applyAttempt(lane, identityKey, row, status, at, invalidatedWindowLabels, oauthReading) {
+  function applyAttempt(lane, identityKey, row, status, at, invalidatedWindowLabels, oauthReading, zcodeBillingUnavailable) {
     const existing = lane.identities.get(identityKey) || {
       identityKey,
       lastGood: null,
@@ -655,10 +668,15 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       if (status === 'ok' && row.accountKey) existing.alibabaCliLastGood = row;
     }
     if (status === 'ok') {
-      const retainedWindows = existing.lastGood && invalidatedWindowLabels
-        ? existing.lastGood.windows.filter((window) => !invalidatedWindowLabels.has(window.label)
-          && !row.windows.some((current) => current.label === window.label))
-        : [];
+      const lastGood = existing.lastGood;
+      // A scoped probe can report a different account. Retain grants only
+      // for the account whose billing request actually failed.
+      const retainedWindows = zcodeBillingUnavailable && row.accountKey && lastGood?.accountKey === row.accountKey
+        ? projectLimitProviderAt(lastGood, Date.parse(at)).windows.filter(isZcodeGrantWindow)
+        : lastGood && invalidatedWindowLabels
+          ? lastGood.windows.filter(window => !invalidatedWindowLabels.has(window.label)
+            && !row.windows.some(current => current.label === window.label))
+          : [];
       if (retainedWindows.length) {
         // The wire has row-level freshness only. Update independently reported
         // windows, but keep cached windows visibly stale and eligible for retry.
@@ -728,7 +746,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     // This optional hook runs synchronously after a healthy row commits under
     // its own identity, with its original probe input kept out of the snapshot.
     const commitAcceptedReading = limitProviderEntry(lane.provider)?.limits.commitAcceptedReading;
-    const rawRowsByReading = commitAcceptedReading && new WeakMap();
+    const rawRowsByReading = commitAcceptedReading || lane.provider === 'zai' ? new WeakMap() : null;
     const normalizedRows = inputRows
       .filter((row) => row?.removed !== true)
       .map((input) => {
@@ -856,9 +874,11 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       }
 
       represented.add(identityKey);
-      const oauthReading = lane.provider === 'antigravity' ? rawRowsByReading?.get(row)?.oauthReading : undefined;
+      const raw = rawRowsByReading?.get(row);
+      const oauthReading = lane.provider === 'antigravity' ? raw?.oauthReading : undefined;
       const committedRow = applyAttempt(lane, identityKey, row, row.status, attemptAt,
-        cacheInvalidations.get(rowIdentityKey(row)), oauthReading && normalizeLimitProvider(oauthReading));
+        cacheInvalidations.get(rowIdentityKey(row)), oauthReading && normalizeLimitProvider(oauthReading),
+        lane.provider === 'zai' && raw?.zcodeBillingUnavailable === true);
       committedRows.push(committedRow);
       // An answer that dropped windows still on screen is published as stale
       // `unavailable`; say so, or the report reads it as a failed request.
@@ -868,7 +888,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       if (committedRow.status === 'ok') {
         markLimitsProbeSuccess(burnState, committedRow);
         if (commitAcceptedReading && rowIdentityKey(committedRow) === identityKey) {
-          commitAcceptedReading(rawRowsByReading.get(row), committedRow, providerRuntimeState, deps);
+          commitAcceptedReading(raw, committedRow, providerRuntimeState, deps);
         }
       }
     }

@@ -1,6 +1,6 @@
 'use strict';
 
-const { aggregateLimits, projectLimitPlanLabels } = require('../../shared/limits/core');
+const { aggregateLimits, mapLimitProviders, nextLimitGrantExpiry, projectLimitPlanLabels, projectLimitProviderAt } = require('../../shared/limits/core');
 const { DEFAULT_STALE_AFTER_MS } = require('../../shared/syncUploadInterval');
 const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../../shared/providers/antigravity/quotaSource');
 
@@ -201,13 +201,21 @@ function projectQuotaSources(stats, options) {
   };
 }
 
+function nextLimitPresentationExpiry(stats) {
+  return (stats?.devices || []).reduce((earliest, device) =>
+    Math.min(earliest, nextLimitGrantExpiry(device.limits)), nextLimitGrantExpiry(stats?.limits));
+}
+
 function projectLimitStatsForDisplay(stats, options = {}) {
-  return projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation);
+  const now = options.expiryNowMs ?? Date.now();
+  const projected = mapLimitProviders(projectQuotaSources(stats, options), row => projectLimitProviderAt(row, now));
+  return projectLimitPlanLabels(projected, options.accountPresentation);
 }
 
 module.exports = {
   hasLocalQuotaEstimate,
   isLocalDeviceProvider,
+  nextLimitPresentationExpiry,
   projectLimitProviderForDisplay,
   projectLimitStatsForDisplay
 };

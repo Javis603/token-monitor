@@ -4,11 +4,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const {
+  nextLimitPresentationExpiry,
   projectLimitProviderForDisplay,
   projectLimitStatsForDisplay
 } = require('../../src/electron/limits/statsPresentation');
+const { composeLocalSyncStats } = require('../../src/electron/syncDisplayStats');
+const { createStatsPresentationCache } = require('../../src/electron/statsPublisher');
 const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
 const { collectLimitsOnce: collectLimitsOnceRaw } = require('../../src/shared/limits/collector');
 const { aggregateLimits } = require('../../src/shared/limits/core');
@@ -668,6 +672,102 @@ test('enabled fallback returns the original stats object without cloning', () =>
     syncActive: true,
     opencodeLocalLimitsEnabled: true
   }), stats);
+});
+
+test('the same cached remote quota is reprojected at expiry without a new device update', () => {
+  const expiry = Date.parse(updatedAt) + 60_000;
+  const resetsAt = new Date(expiry).toISOString();
+  const dailyReset = new Date(expiry + 86_400_000).toISOString();
+  const grants = [{
+    period: 'one_time', resetsAt, limit: 100, used: 48, remaining: 52
+  }, {
+    period: 'daily', resetsAt: dailyReset, limit: 10, used: 6, remaining: 4
+  }];
+  const remote = deviceWithProviders('remote', [{
+    provider: 'zai', accountKey: 'remote-zcode', source: 'oauth', status: 'ok', updatedAt,
+    windows: [
+      { kind: 'billing', label: 'Weekend only', limitId: 'weekend', limit: 100, used: 48, remaining: 52, boundaryKind: 'expiry', resetsAt },
+      { kind: 'billing', label: 'GLM', limitId: 'zcode-model:glm', limit: 110, used: 54, remaining: 56, boundaryKind: 'expiry', resetsAt, zcodeGrants: grants }
+    ]
+  }]);
+  const stats = { devices: [remote], limits: aggregateLimits([remote], 0, expiry - 1) };
+  const options = { syncActive: true, localDeviceId: 'local' };
+  const before = projectLimitStatsForDisplay(stats, { ...options, expiryNowMs: expiry - 1 });
+  assert.equal(nextLimitPresentationExpiry(before), expiry);
+  const after = projectLimitStatsForDisplay(stats, { ...options, expiryNowMs: expiry });
+  for (const limits of [after.limits, after.devices[0].limits]) {
+    assert.deepEqual(limits.providers[0].windows.map(window => [window.label, window.kind, window.remaining]), [
+      ['GLM', 'daily', 4]
+    ]);
+    assert.equal(limits.providers[0].updatedAt, updatedAt);
+  }
+  assert.equal(nextLimitPresentationExpiry(after), Infinity);
+  assert.equal(stats.limits.providers[0].windows.length, 2);
+});
+
+for (const localAccount of ['hub-zcode', 'other-zcode']) {
+  test(`expiry preserves the legacy Hub account when the local account is ${localAccount}`, () => {
+    const expiry = Date.parse(updatedAt) + 60_000;
+    const daily = { kind: 'daily', label: 'GLM', limitId: 'daily', limit: 10, remaining: 4 };
+    const weekend = {
+      kind: 'billing', label: 'Weekend', limitId: 'weekend', limit: 100, remaining: 52,
+      boundaryKind: 'expiry', resetsAt: new Date(expiry).toISOString()
+    };
+    const hubRow = { provider: 'zai', accountKey: 'hub-zcode', source: 'oauth', status: 'ok', updatedAt, windows: [daily, weekend] };
+    const hubDevice = deviceWithProviders('local', [hubRow]);
+    const local = deviceWithProviders('local', [
+      { ...hubRow, accountKey: localAccount, windows: [{ ...daily, remaining: 8 }] }
+    ]);
+    const hub = { devices: [hubDevice], limits: { updatedAt, providers: [hubRow] } };
+    const stats = composeLocalSyncStats(hub, local, { nowMs: expiry });
+    const display = projectLimitStatsForDisplay(stats, { localDeviceId: 'local', syncActive: true, expiryNowMs: expiry });
+    assert.deepEqual(display.limits.providers.map(row => [row.accountKey, row.windows.map(window => [window.label, window.remaining])]), [
+      ['hub-zcode', [['GLM', 4]]]
+    ]);
+    const [localRow] = display.devices[0].limits.providers;
+    assert.equal(localRow.accountKey, localAccount);
+    assert.equal(localRow.windows[0].remaining, 8);
+  });
+}
+
+test('a dock-only manual reading schedules its own expiry and repaints without a published snapshot', () => {
+  const expiry = Date.parse(updatedAt) + 60_000;
+  const limits = { providers: [{ provider: 'zai', source: 'oauth', windows: [
+    { kind: 'billing', label: 'Weekend only', limitId: 'weekend', boundaryKind: 'expiry', resetsAt: new Date(expiry).toISOString() },
+    { kind: 'daily', label: 'Daily', limitId: 'daily', remaining: 4, boundaryKind: 'reset', resetsAt: new Date(expiry + 86_400_000).toISOString() }
+  ] }] };
+  const main = fs.readFileSync(path.join(projectRoot, 'src', 'electron', 'main.js'), 'utf8');
+  const start = main.indexOf('function cancelLimitPresentationExpiry()');
+  const end = main.indexOf('const allTimeSessionsCache', start);
+  let now = expiry - 10;
+  let pending;
+  let repainted;
+  let historyChanges = 0;
+  const context = {
+    Date: { now: () => now },
+    setTimeout(callback, delay) { pending = { callback, delay, unref() {} }; return pending; },
+    clearTimeout() { pending = null; },
+    nextLimitPresentationExpiry,
+    electronPresentationStats: stats => context.presentationCache.get(stats, null, () => projectLimitStatsForDisplay(stats, { expiryNowMs: now })),
+    latestStatsMatchCurrentSource: () => false,
+    createStatsPresentationCache,
+    presentationCache: createStatsPresentationCache(),
+    limitPresentationExpiryTimer: null,
+    edgeDockHasCurrentManualStats: () => true,
+    edgeDockManualStats: { stats: { limits } },
+    repaintDockSurfaces() { repainted = context.electronPresentationStats(context.edgeDockManualStats.stats); },
+    limitsHistoryController: { refresh() { historyChanges += 1; } },
+    edgeDockController: { notifyHistoryChanged() { historyChanges += 1; } }
+  };
+  vm.runInNewContext(`${main.slice(start, end)}\nscheduleLimitPresentationExpiry();`, context);
+  assert.equal(pending.delay, 10);
+  const callback = pending.callback;
+  pending = null;
+  now = expiry;
+  callback();
+  assert.deepEqual(repainted.limits.providers[0].windows.map(window => window.label), ['Daily']);
+  assert.equal(historyChanges, 2);
+  assert.equal(pending, null);
 });
 
 test('Electron routes cached stats through the presentation projection', () => {

@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const test = require('node:test');
 
@@ -11,7 +12,7 @@ const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
 // app's own data directory; a test must never write there. The same isolation
 // the archive tests make with this variable, for the whole file (node runs each
 // test file in its own process).
-const testDataDir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'mimo-ledger-tests-'));
+const testDataDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mimo-ledger-tests-'));
 process.env.TOKEN_MONITOR_SHARED_DIR = testDataDir;
 test.after(() => fs.rmSync(testDataDir, { recursive: true, force: true }));
 
@@ -1481,6 +1482,221 @@ test('reset boundaries enqueue the exact provider/account scope only once', asyn
     assert.deepEqual(calls[1].scope, { provider: 'mimo', accountKey: 'A' });
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(calls.length, 2);
+  } finally {
+    runtime.stop();
+  }
+});
+
+test('ZCode hides expired Weekend grants during an outage and reads the next grant', async () => {
+  const expires = Date.parse('2026-12-28T01:00:00Z');
+  const clock = fakeClock(expires - 1000);
+  const promo = (showName, remaining, expiry) => ({
+    show_name: showName, plan_id: 'promo', period: 'one_time', total_units: 100, remaining_units: remaining, expires_at: expiry / 1000
+  });
+  const promos = (remaining, expiry) => [
+    promo('Weekend only', remaining, expiry), promo('Mixed model', remaining, expiry)
+  ];
+  const first = promos(52, expires);
+  const files = {
+    'setting.json': { providerFamilyDomain: 'zai', providerFamilyConnectionSelections: { zai: { kind: 'start-plan' } } },
+    'config.json': { provider: { 'builtin:zai-start-plan': { enabled: true, options: { apiKey: 'test-billing-token' } } } }
+  };
+  let balances = first;
+  let billingCalls = 0;
+  let billingFailed = false;
+  const runtime = createLimitsRuntime({ limitProviders: ['zai'] }, runtimeDeps({
+    ...clock, autoStart: true, autoRetry: false, env: {},
+    readFileSync: file => JSON.stringify(files[path.basename(file)] || {}),
+    fetch: async () => {
+      billingCalls += 1;
+      return billingFailed ? new Response(null, { status: 503 }) : Response.json({ data: { balances: [
+        ...balances,
+        { show_name: 'Mixed model', plan_id: 'daily', period: 'daily', total_units: 10, remaining_units: 4,
+          expires_at: (clock.now() + 86_400_000) / 1000 }
+      ] } });
+    }
+  }));
+  const reading = () => runtime.getSnapshot().providers.find(row => row.source === 'oauth');
+  const quota = () => reading().windows.map(window => [window.label, window.kind, window.limit, window.remaining]);
+  const dailyOnly = [['Mixed model', 'daily', 10, 4]];
+  const withPromo = remaining => [
+    ['Mixed model', 'billing', 110, remaining + 4], ['Weekend only', 'billing', 100, remaining]
+  ];
+  try {
+    await waitFor(() => reading()?.status === 'ok', 'the initial ZCode grant');
+    const firstReading = reading();
+    clock.advance(999);
+    assert.deepEqual(quota(), withPromo(52));
+    billingFailed = true;
+    clock.advance(1);
+    assert.deepEqual(quota(), dailyOnly);
+    assert.equal(billingCalls, 1);
+    await runtime.refresh({ provider: 'zai' }, 'account-state');
+    assert.equal(reading().status, 'unavailable');
+    assert.deepEqual(quota(), dailyOnly);
+    assert.equal(reading().updatedAt, firstReading.updatedAt);
+
+    const week = 7 * 86_400_000;
+    const nextExpiry = expires + week + 3_600_000;
+    // The gateway may return the old and new buckets under the same plan ID.
+    balances = [...first, ...promos(75, nextExpiry)];
+    billingFailed = false;
+    clock.advance(week);
+    await runtime.refresh({ provider: 'zai' }, 'account-state');
+    assert.equal(reading().status, 'ok');
+    assert.equal(reading().accountKey, firstReading.accountKey);
+    assert.deepEqual(quota(), withPromo(75));
+    const nextWeekend = reading().windows.at(-1);
+    assert.equal(nextWeekend.limitId, firstReading.windows.at(-1).limitId);
+    assert.equal(Date.parse(nextWeekend.resetsAt), nextExpiry);
+    clock.advance(nextExpiry - clock.now());
+    assert.deepEqual(quota(), dailyOnly);
+  } finally {
+    runtime.stop();
+  }
+});
+
+test('a corrected Weekend expiry replaces a cached grant while an empty bill retains it', async () => {
+  const { fetchZaiLimits } = require('../../src/shared/providers/zai/limits');
+  const now = Date.parse('2026-12-28T01:00:00Z');
+  const clock = fakeClock(now);
+  const grant = { show_name: 'Weekend', plan_id: 'promo', period: 'one_time',
+    total_units: 100, remaining_units: 52, expires_at: (now + 60_000) / 1000 };
+  let balances = [grant];
+  const runtime = createLimitsRuntime({ limitProviders: ['zai'] }, runtimeDeps({
+    ...clock, autoRetry: false,
+    probeProvider: async (_id, options) => [await fetchZaiLimits(options, {
+      now: clock.now, env: {}, accountSlotDiscovered: true, readFileSync: () => '{}',
+      accountSlotDiscovery: { kind: 'start-billing', credential: { token: 'test-billing-token' } },
+      fetch: async () => Response.json({ data: { balances, plans: [{ plan_id: 'promo', name: 'Weekend Build', status: 'active' }] } })
+    })]
+  }));
+  const refresh = async () => {
+    await runtime.refresh({ provider: 'zai' }, 'account-state');
+    return runtime.getSnapshot().providers[0];
+  };
+  try {
+    const initial = await refresh();
+    assert.equal(initial.status, 'ok');
+    assert.equal(initial.windows[0].remaining, 52);
+    balances = [];
+    const empty = await refresh();
+    assert.equal(empty.status, 'unavailable');
+    assert.deepEqual(empty.windows, initial.windows);
+
+    balances = [{ ...grant, expires_at: now / 1000 - 1 }];
+    const corrected = await refresh();
+    assert.equal(corrected.status, 'ok');
+    assert.equal(corrected.accountKey, initial.accountKey);
+    assert.equal(corrected.accountLabel, '');
+    assert.deepEqual(corrected.windows, []);
+  } finally {
+    runtime.stop();
+  }
+});
+
+for (const refreshQuota of [false, true]) test(`unavailable ZCode billing retains daily grants when same-name quotas are ${refreshQuota ? 'refreshed' : 'removed'}`, async () => {
+  const { fetchZaiLimits } = require('../../src/shared/providers/zai/limits');
+  const expiry = Date.parse('2026-12-28T01:00:00Z');
+  const clock = fakeClock(expiry - 1000);
+  const models = ['5-hour', 'Balance', 'GLM', 'MCP'];
+  const quotaGate = deferred();
+  let quotaStarted = false;
+  let billing = 'available';
+  let billingCalls = 0;
+  const probe = options => fetchZaiLimits({ ...options, zaiApiKey: 'test-coding-key', zaiApiRegion: 'global' }, {
+    now: clock.now, env: {}, readFileSync: () => '{}',
+    accountSlotDiscovery: {
+      kind: 'coding-quota', entitled: true, credential: { token: 'test-coding-key' },
+      ...(billing === 'missing' ? {} : { billing: { credential: { token: 'test-billing-token' } } })
+    },
+    fetch: async url => {
+      if (url.includes('/billing/balance')) {
+        billingCalls += 1;
+        if (billing === 'failed') return new Response(null, { status: 503 });
+        return Response.json({ data: { balances: billing === 'empty' ? [] : [
+          { show_name: 'Weekend', plan_id: 'promo', period: 'one_time', total_units: 100, remaining_units: 52, expires_at: expiry / 1000 },
+          ...models.map(show_name => ({ show_name, plan_id: 'daily', period: 'daily', total_units: 10, remaining_units: 4, expires_at: expiry / 1000 + 3600 }))
+        ] } });
+      }
+      const initial = billing === 'available';
+      if (url.includes('/quota/limit')) {
+        if (refreshQuota && billing === 'failed') {
+          quotaStarted = true;
+          await quotaGate.promise;
+        }
+        return Response.json({ data: { limits: [
+          { type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: initial ? 25 : 35 },
+          ...(initial || refreshQuota ? [{ type: 'TIME_LIMIT', percentage: initial ? 10 : 20 }] : [])
+        ] } });
+      }
+      if (url.endsWith('/query-customer-account-report')) {
+        return Response.json({ data: initial || refreshQuota ? { availableBalance: initial ? 12 : 7 } : {} });
+      }
+      return Response.json({ data: {} });
+    }
+  });
+  const initial = await probe({});
+  const runtime = createLimitsRuntime({ limitProviders: ['zai'], previousLimits: { providers: [initial] } }, runtimeDeps({
+    ...clock, autoRetry: false, probeProvider: async (_id, options) => [await probe(options)]
+  }));
+  try {
+    if (!refreshQuota) clock.advance(1000);
+    for (billing of (refreshQuota ? ['failed'] : ['failed', 'missing'])) {
+      if (refreshQuota) {
+        runtime.start();
+        await waitFor(() => quotaStarted, 'the in-flight quota request');
+        clock.advance(1000);
+        const grants = runtime.getSnapshot().providers[0].windows.filter(window => window.limitId);
+        assert.deepEqual(grants.map(window => window.label).sort(), models);
+        assert.equal(billingCalls, 2);
+        quotaGate.resolve();
+        await waitFor(() => runtime.getSnapshot().providers[0].status === 'unavailable', 'the partial reading');
+      } else await runtime.refresh({ provider: 'zai' }, billing === 'failed' ? 'manual' : 'account-state');
+      assert.equal(billingCalls, 2);
+      const [row] = runtime.getSnapshot().providers;
+      assert.equal(row.status, 'unavailable');
+      assert.equal(row.updatedAt, initial.updatedAt);
+      assert.equal(row.balance?.amount ?? null, refreshQuota ? 7 : null);
+      assert.deepEqual(row.windows.filter(window => window.limitId).map(window =>
+        [window.label, window.limitId, window.kind, window.usedPercent, window.remaining]).sort(),
+      models.map(model => [model, 'daily', 'daily', 60, 4]));
+      assert.deepEqual(row.windows.filter(window => !window.limitId).map(window =>
+        [window.label, window.metric, window.usedPercent, window.remaining]).sort(), [
+        ['5-hour', undefined, 35, null],
+        ...(refreshQuota ? [['Balance', 'credits', null, 7], ['MCP', undefined, 20, null]] : [])
+      ]);
+      assert.equal(Object.hasOwn(row, 'zcodeBillingUnavailable'), false);
+    }
+    if (!refreshQuota) {
+      billing = 'empty';
+      await runtime.refresh({ provider: 'zai' }, 'account-state');
+      assert.equal(billingCalls, 3);
+      const [recovered] = runtime.getSnapshot().providers;
+      assert.equal(recovered.status, 'ok');
+      assert.equal(recovered.windows.some(window => window.limitId), false);
+    }
+  } finally {
+    quotaGate.resolve();
+    runtime.stop();
+  }
+});
+
+test('a mismatched returned account cannot retain grants under the requested account identity', async () => {
+  const grant = { kind: 'daily', label: 'MCP', limitId: 'shared-plan', limit: 10, used: 6, remaining: 4 };
+  const a = providerRow('zai', 'account-A', 'Account A', { windows: [grant] });
+  const b = providerRow('zai', 'account-B', 'Account B', { windows: [{ ...grant, used: 1, remaining: 9 }] });
+  const runtime = createLimitsRuntime({ limitProviders: ['zai'], previousLimits: { providers: [a, b] } }, runtimeDeps({
+    autoRetry: false,
+    probeProvider: async () => [{
+      ...providerRow('zai', b.accountKey, b.accountLabel, { windows: [{ kind: 'session', label: '5-hour', usedPercent: 35 }] }),
+      zcodeBillingUnavailable: true
+    }]
+  }));
+  try {
+    await runtime.refresh({ provider: 'zai', accountKey: a.accountKey }, 'manual');
+    const grants = runtime.getSnapshot().providers.flatMap(row => row.windows.filter(window => window.limitId));
+    assert.equal(grants.some(window => window.remaining === 4), false);
   } finally {
     runtime.stop();
   }

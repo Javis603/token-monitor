@@ -58,6 +58,7 @@ function recoveryFixture() {
     rendererSnapshots: snapshots,
     ...require('../../src/electron/statsDelivery.mts'),
     electronPresentationStats: value => value,
+    scheduleLimitPresentationExpiry: noop,
     fingerprintStats,
     ipcMain: { handle: (_name, handler) => { getStats = handler; } },
     fetchStats: () => assert.fail('recovery must not read the offline Hub')

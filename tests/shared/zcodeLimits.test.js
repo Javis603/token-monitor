@@ -8,6 +8,8 @@ const test = require('node:test');
 
 const { discoverZcodeConnection } = require('../../src/shared/providers/zai/zcodeDiscovery');
 const { parseZaiUsage, parseZcodeStartPlanBalances } = require('../../src/shared/providers/zai/limits');
+const { aggregateLimits, normalizeLimitProvider, publicLimits, syncLimits } = require('../../src/shared/limits/core');
+const { nextLimitsResetBoundary } = require('../../src/shared/limits/resetBoundary');
 
 // Fixtures mirror the live billing/balance payload shape: plan entitlements
 // carry the grant period, balance buckets carry the usage numbers. The ZCode
@@ -353,7 +355,8 @@ const BILLING_PAYLOAD = {
 };
 
 test('parseZcodeStartPlanBalances aggregates model capacity across plans with weighted usage', () => {
-  const { plan, windows } = parseZcodeStartPlanBalances(BILLING_PAYLOAD);
+  const now = BILLING_PAYLOAD.data.server_time * 1000;
+  const { plan, windows } = parseZcodeStartPlanBalances(BILLING_PAYLOAD, now);
   assert.equal(plan, 'ZCode Start Plan');
   assert.equal(windows.length, 4);
   const byLabel = new Map(windows.map(window => [window.label, window]));
@@ -379,7 +382,33 @@ test('parseZcodeStartPlanBalances aggregates model capacity across plans with we
   const reversed = structuredClone(BILLING_PAYLOAD);
   reversed.data.plans.reverse();
   reversed.data.balances.reverse();
-  assert.deepEqual(parseZcodeStartPlanBalances(reversed), { plan, windows });
+  assert.deepEqual(parseZcodeStartPlanBalances(reversed, now), { plan, windows, hasGrants: true });
+});
+
+test('ZCode excludes expired one-time grants from fresh responses and synced readings', () => {
+  const expires = BILLING_PAYLOAD.data.balances[0].expires_at * 1000;
+  const before = parseZcodeStartPlanBalances(BILLING_PAYLOAD, expires - 1);
+  const after = parseZcodeStartPlanBalances(BILLING_PAYLOAD, expires);
+  const model = windows => windows.find(window => window.label === 'GLM-5.3-Flash');
+  assert.equal(model(before.windows).limit, 305000000);
+  assert.equal(model(after.windows).limit, 5000000);
+
+  const limits = syncLimits({ providers: [{ provider: 'zai', status: 'ok',
+    accountKey: 'zcode-test', windows: before.windows }] });
+  assert.equal(model(limits.providers[0].windows).zcodeGrants.length, 2);
+  assert.equal(model(publicLimits(limits).providers[0].windows).zcodeGrants, undefined);
+  const projected = aggregateLimits([{ deviceId: 'remote', limits }], 0, expires);
+  const daily = model(projected.providers[0].windows);
+  assert.equal(daily.kind, 'daily');
+  assert.equal(daily.limit, 5000000);
+  assert.equal(daily.remaining, 0);
+  assert.equal(daily.usedPercent, 100);
+  assert.equal(daily.boundaryKind, 'reset');
+  assert.equal(daily.resetsAt, model(after.windows).resetsAt);
+  assert.deepEqual(projected.providers[0].windows, normalizeLimitProvider(projected.providers[0]).windows);
+  const flashSummary = row => ({ providers: [{ ...row, windows: [model(row.windows)] }] });
+  const previous = nextLimitsResetBoundary(flashSummary(limits.providers[0]), expires - 60_000);
+  assert.equal(nextLimitsResetBoundary(flashSummary(projected.providers[0]), expires, new Set(previous.keys)), null);
 });
 
 test('model aggregation types its earliest lifecycle boundary, including simultaneous changes', () => {
@@ -393,7 +422,7 @@ test('model aggregation types its earliest lifecycle boundary, including simulta
       { plan_id: 'promo', entitlement_id: 'promo-model', show_name: 'GLM-5.3-Flash', total_units: 300, remaining_units: 300, expires_at: expiryEnd }
     ]
   } });
-  const boundary = (dailyEnd, expiryEnd) => parseZcodeStartPlanBalances(payload(dailyEnd, expiryEnd)).windows[0];
+  const boundary = (dailyEnd, expiryEnd) => parseZcodeStartPlanBalances(payload(dailyEnd, expiryEnd), 0).windows[0];
 
   assert.equal(boundary(200, 100).boundaryKind, 'expiry');
   assert.equal(boundary(100, 200).boundaryKind, 'reset');

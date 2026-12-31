@@ -96,6 +96,7 @@ function fixture() {
     ownsUsageRuntime: () => Boolean(globals.deviceRuntimeHandle),
     runManualDeviceRefresh,
     electronPresentationStats: identity,
+    scheduleLimitPresentationExpiry() {},
     desktopQuotaStats: identity,
     syncPluginQuotaSurfaceDemand() {},
     edgeDockController: /** @type {{isRunning(): boolean, setCells(cells: Projection): void, setAppearance(): void, sync(): void} | null} */ ({

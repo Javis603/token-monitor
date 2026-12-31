@@ -47,7 +47,7 @@ test('main presentation caches restore titles from the same snapshot when re-ena
     projectLimitStatsForDisplay: (value) => value, completeLocalSyncStats: (value) => value
   };
   const presentationStart = source.indexOf('function electronPresentationStats(');
-  const presentationEnd = source.indexOf('\nconst allTimeSessionsCache', presentationStart);
+  const presentationEnd = source.indexOf('\nfunction cancelLimitPresentationExpiry', presentationStart);
   const allTimeStart = source.indexOf('function rendererAllTimeSessions(');
   const allTimeEnd = source.indexOf('\nlet codexPresentationPendingSince', allTimeStart);
   vm.runInNewContext(`${source.slice(presentationStart, presentationEnd)}\n${source.slice(allTimeStart, allTimeEnd)}`, context);
@@ -66,7 +66,7 @@ test('main presentation caches restore titles from the same snapshot when re-ena
 test('saving the title preference immediately republishes Today and Home data from main', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const projectionStart = source.indexOf('function electronPresentationStats(');
-  const projectionEnd = source.indexOf('\nconst allTimeSessionsCache', projectionStart);
+  const projectionEnd = source.indexOf('\nfunction cancelLimitPresentationExpiry', projectionStart);
   const refreshStart = source.indexOf('function refreshLimitStatsPresentation(');
   const refreshEnd = source.indexOf('\nfunction sendMimoAccountsPush(', refreshStart);
   const presentationPushStart = source.indexOf('function sendStatsPresentationToRenderer(');
@@ -83,6 +83,7 @@ test('saving the title preference immediately republishes Today and Home data fr
     hubModeGeneration: 1, currentHubStatsIdentity: () => 'local',
     dashboardStatsPushWanted: () => false, mode: 'local', ...modelAliases, ...deviceSources, withoutSessionTitleStats,
     presentationCache: createStatsPresentationCache(), syncProvenanceActive: () => false,
+    scheduleLimitPresentationExpiry: noop,
     projectLimitStatsForDisplay: value => value,
     migrateCodexAdditionalLimits: noop, scheduleMacWidgetSnapshot: noop, captureMacWidgetProducerOwner: noop, pluginRuntime: null,
     repaintDockSurfaces: noop, updateTrayDisplay: noop, fixedRangeReads: { clear: noop },

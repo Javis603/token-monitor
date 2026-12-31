@@ -14,6 +14,7 @@ const { hashKey } = require('../../hashKey');
 const { runWithProbeDeadline } = require('../../probeDeadline');
 const { readJson, writeJsonAtomic, sharedDataDir } = require('../../config');
 const { discoverZcodeConnection, zcodeDataBaseDir } = require('./zcodeDiscovery');
+const { grantExpiryAt, summarizeZcodeGrantPool } = require('./corePolicy');
 
 const ZAI_FETCH_TIMEOUT_MS = 12_000;
 
@@ -398,14 +399,14 @@ async function fetchZaiLimits(options = {}, deps = {}) {
       }
       return readZaiBody(response, zcodeStartPlanBalanceUrl());
     }, { signal: deps.signal, deadlineMs: Number(deps.zaiFetchTimeoutMs || deps.fetchTimeoutMs || ZAI_FETCH_TIMEOUT_MS) });
-    const usage = parseZcodeStartPlanBalances(payload);
-    // Empty balances with an active plan are a legal mid-state (a grant not
-    // yet effective), so a fulfilled-but-empty query still counts as attempted.
+    const usage = parseZcodeStartPlanBalances(payload, (deps.now || Date.now)());
+    // A bill that explicitly reports only expired grants supersedes the cache.
+    // A bill with no usable grants can still mean a plan is not yet effective.
     return {
       windows: usage.windows,
-      plan: usage.plan,
+      plan: usage.hasGrants && !usage.windows.length ? '' : usage.plan,
       accountKey: hashKey('zai', token),
-      hasAnything: usage.windows.length > 0,
+      hasAnything: usage.hasGrants,
       attempted: true
     };
   };
@@ -451,6 +452,7 @@ async function fetchZaiLimits(options = {}, deps = {}) {
           accountKey: mirrorKey === key && mirrorRegion === region ? '' : hashKey('zai', mirrorKey),
           hasAnything: usage.windows.length > 0 || Boolean(billing?.hasAnything),
           attempted: true,
+          billingUnavailable: !billing,
           error: quotaResult.status === 'rejected' ? quotaResult.reason : null
         };
       }
@@ -501,7 +503,7 @@ async function fetchZaiLimits(options = {}, deps = {}) {
     : planResult.value?.error || null;
   const planAttempted = !key && planResult.status === 'fulfilled' && Boolean(planResult.value.attempted);
   const source = key ? 'api' : (hasAnything || planError || planAttempted ? 'oauth' : '');
-  return normalizeLimitProvider({
+  const row = normalizeLimitProvider({
     provider: 'zai',
     ...(accountKey ? { accountKey } : {}),
     ...(accountLabel ? { accountLabel } : {}),
@@ -515,6 +517,10 @@ async function fetchZaiLimits(options = {}, deps = {}) {
     windows,
     region
   });
+  if (row.status === 'ok' && accountKey && planResult.status === 'fulfilled' && planResult.value.billingUnavailable) {
+    return { ...row, zcodeBillingUnavailable: true };
+  }
+  return row;
 }
 
 // Cash balance for a console API key, from the same endpoint BigModel's own
@@ -676,7 +682,7 @@ function zcodeStartPlanBalanceUrl() {
 // callers pass an entitlement_id → period map alongside the payload; daily
 // grants map to the shared daily lane, one-time grants take the billing lane
 // without windowMinutes.
-function zcodePlanBucketWindow(balance, periodByEntitlement = new Map()) {
+function zcodePlanBucketWindow(balance, period) {
   const total = numberOrNull(balance?.total_units);
   let used = numberOrNull(balance?.used_units);
   let remaining = numberOrNull(balance?.remaining_units);
@@ -689,16 +695,16 @@ function zcodePlanBucketWindow(balance, periodByEntitlement = new Map()) {
     else if (used !== null) usedPercent = clampPercent((used / total) * 100);
   }
   if (usedPercent === null) usedPercent = clampPercent(balance?.percentage);
-  const period = zcodePeriodFor(periodByEntitlement, balance) || String(balance?.period || '');
   const label = String(balance?.show_name || '').trim() || 'Start Plan';
   const resetsAt = toIso(zaiBillingTimestamp(balance?.expires_at) ?? zaiBillingTimestamp(balance?.period_end));
+  const daily = period === 'daily' && resetsAt;
   const window = {
-    kind: period === 'daily' ? 'daily' : 'billing',
+    kind: daily ? 'daily' : 'billing',
     label,
     limitId: String(balance?.plan_id || '').trim(),
     ...(usedPercent !== null ? { usedPercent, remainingPercent: Math.max(0, Math.min(100, 100 - usedPercent)) } : {}),
     showMeter: usedPercent !== null,
-    ...(period === 'daily' ? { windowMinutes: 24 * 60 } : {})
+    ...(daily ? { windowMinutes: 24 * 60 } : {})
   };
   if (used !== null) window.used = used;
   if (remaining !== null) window.remaining = remaining;
@@ -755,18 +761,20 @@ function zcodePeriodByEntitlement(payload) {
   return periodByEntitlement;
 }
 
-function parseZcodeStartPlanBalances(payload) {
+function parseZcodeStartPlanBalances(payload, now = Date.now()) {
   const periodByEntitlement = zcodePeriodByEntitlement(payload);
   const balances = Array.isArray(payload?.data?.balances) ? payload.data.balances : [];
   const groups = new Map();
+  let hasGrants = false;
   for (const [index, balance] of balances.entries()) {
-    const window = zcodePlanBucketWindow(balance, periodByEntitlement);
+    const period = zcodePeriodFor(periodByEntitlement, balance) || String(balance?.period || '');
+    const window = zcodePlanBucketWindow(balance, period);
     if (!window) continue;
+    hasGrants = true;
+    if (grantExpiryAt({ period, resetsAt: window.resetsAt }) <= now) continue;
     // The API model name is the aggregation grain, independent of the
     // Start/Weekend grant and of any present or future model version.
     const identity = String(balance.show_name || '').trim().toLowerCase();
-    const period = zcodePeriodFor(periodByEntitlement, balance)
-      || String(balance.period || '');
     const complete = Number.isFinite(window.limit) && window.limit > 0 && Number.isFinite(window.remaining);
     const key = JSON.stringify([identity,
       // Unknown identity or incomplete numbers cannot safely be added.
@@ -778,49 +786,13 @@ function parseZcodeStartPlanBalances(payload) {
     // Sort before picking the representative so payload order changes no UI.
     entries.sort((a, b) => a.window.label.localeCompare(b.window.label)
       || a.window.limitId.localeCompare(b.window.limitId));
-    const window = { ...entries[0].window };
-    if (entries.length > 1) {
-      window.limit = entries.reduce((sum, entry) => sum + entry.window.limit, 0);
-      window.remaining = entries.reduce((sum, entry) => sum + entry.window.remaining, 0);
-      window.used = entries.reduce((sum, entry) => sum + entry.window.used, 0);
-      window.usedPercent = clampPercent(window.used / window.limit * 100);
-      window.remainingPercent = 100 - window.usedPercent;
-      window.limitId = `zcode-model:${hashKey(key)}`;
-    } else if (!window.limitId) {
-      window.limitId = `zcode-bucket:${hashKey(key)}`;
-    }
-    const periods = [...new Set(entries.map(entry => entry.period))].sort();
-    const boundaries = [...new Map(entries
-      .filter(entry => entry.window.resetsAt)
-      .map(entry => {
-        const boundary = {
-          at: entry.window.resetsAt,
-          kind: entry.window.boundaryKind || null
-        };
-        return [`${boundary.at}:${boundary.kind}`, boundary];
-      })).values()]
-      .sort((a, b) => a.at.localeCompare(b.at) || String(a.kind || '').localeCompare(String(b.kind || '')));
-    const nextAt = boundaries[0]?.at || null;
-    const nextBoundaries = boundaries.filter(boundary => boundary.at === nextAt);
-    const nextKinds = new Set(nextBoundaries.map(boundary => boundary.kind).filter(Boolean));
-    if (nextAt) {
-      window.resetsAt = nextAt;
-      if (nextBoundaries.every(boundary => boundary.kind)) {
-        window.boundaryKind = nextKinds.size > 1 ? 'mixed' : [...nextKinds][0];
-      } else {
-        delete window.boundaryKind;
-      }
-    }
-    const uniformDaily = periods.length === 1 && periods[0] === 'daily'
-      && new Set(boundaries.map(boundary => boundary.at)).size === 1;
-    if (!uniformDaily) {
-      window.kind = 'billing';
-      delete window.windowMinutes;
-      // resetsAt remains the compatibility/scheduling timestamp. boundaryKind
-      // tells every presentation surface whether that earliest change is a
-      // replenishing reset, a grant expiry, or both at the same instant.
-    }
-    return window;
+    const window = entries[0].window;
+    if (entries.length === 1) return { ...window, limitId: window.limitId || `zcode-bucket:${hashKey(key)}` };
+    const grants = entries.map(({ window: { limit, used, remaining, resetsAt = null }, period }) => (
+      { limit, used, remaining, resetsAt, period }
+    )).sort((a, b) => (a.resetsAt || '').localeCompare(b.resetsAt || '') || a.period.localeCompare(b.period)
+      || a.limit - b.limit || a.used - b.used || a.remaining - b.remaining);
+    return summarizeZcodeGrantPool({ ...window, limitId: `zcode-model:${hashKey(key)}` }, grants);
   }).sort((a, b) => a.label.localeCompare(b.label) || a.limitId.localeCompare(b.limitId));
   // Prefer renewing daily entitlements, then a stable identity as a tie-break.
   // Weekend ids also contain start-plan, so matching that substring is not
@@ -830,7 +802,7 @@ function parseZcodeStartPlanBalances(payload) {
     .sort((a, b) => Number(Array.isArray(b.entitlements) && b.entitlements.some(entry => entry?.period === 'daily'))
       - Number(Array.isArray(a.entitlements) && a.entitlements.some(entry => entry?.period === 'daily'))
       || String(a.plan_id || a.name || '').localeCompare(String(b.plan_id || b.name || '')));
-  return { plan: String(plans[0]?.name || '').trim(), windows };
+  return { plan: String(plans[0]?.name || '').trim(), windows, hasGrants };
 }
 
 function discoverAccountSlots(deps = {}) {

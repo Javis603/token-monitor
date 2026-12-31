@@ -73,6 +73,7 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
     cancelMainWindowHibernate() {}, stopPersistBoundsTimer() {}, stopLocalCollector() {}, stopStatsStream() {}, stopHostStats() {},
     stopSyncCollector() {}, stopIcloudRuntime() {}, terminateUsageHostSubprocesses() {},
     syncStatsPublication: { cancel() {} }, macWidgetSnapshotController: null, macWidgetDemand: null,
+    cancelLimitPresentationExpiry() {},
     stopEmbeddedHub() {}, stopDiscordRpc() {}, sessionUsageArchiveStore: { close() {} }, tray: null,
     limitsHistoryController: null, limitsHistoryStore: { closeSync() { events.push('quota-close'); } },
     releaseStationarySpace() { events.push('space-release'); },

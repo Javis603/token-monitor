@@ -490,6 +490,20 @@ function normalizeAccountKeyAliases(values, accountKey = '') {
     .slice(0, MAX_ACCOUNT_KEY_ALIASES);
 }
 
+function normalizeZcodeWindow(input) {
+  const window = normalizeLimitWindow(input);
+  if (!window?.limitId?.startsWith('zcode-model:') || !Array.isArray(input.zcodeGrants) || !input.zcodeGrants.length) return window;
+  const grants = [];
+  for (const grant of input.zcodeGrants) {
+    if (!grant || !Number.isFinite(grant.limit) || grant.limit <= 0
+      || !Number.isFinite(grant.used) || !Number.isFinite(grant.remaining)) return window;
+    const period = grant.period === 'one_time' || grant.period === 'daily' ? grant.period : '';
+    grants.push({ period, resetsAt: normalizeIsoTimestamp(grant.resetsAt), limit: grant.limit, used: grant.used, remaining: grant.remaining });
+  }
+  if (grants.some(grant => grant.period === 'one_time' && grant.resetsAt)) window.zcodeGrants = grants;
+  return window;
+}
+
 function normalizeLimitProvider(input) {
   if (!input || typeof input !== 'object') return null;
   const provider = normalizeProviderId(input.provider);
@@ -502,7 +516,7 @@ function normalizeLimitProvider(input) {
   const accountKeyAliases = normalizeAccountKeyAliases(input.accountKeyAliases, accountKey);
   const accountLabel = normalizeAccountLabel(input.accountLabel);
   const windows = Array.isArray(input.windows)
-    ? input.windows.map(normalizeLimitWindow).filter(Boolean)
+    ? input.windows.map(provider === 'zai' ? normalizeZcodeWindow : normalizeLimitWindow).filter(Boolean)
     : [];
   const rank = providerPolicies[provider]?.windowRank || ((window) => WINDOW_ORDER.indexOf(window.kind));
   windows.sort((a, b) => rank(a, WINDOW_ORDER) - rank(b, WINDOW_ORDER));
@@ -675,6 +689,21 @@ function hasQuotaReading(provider) {
   return provider.windows.length > 0 || provider.balanceUsd !== null;
 }
 
+function nextLimitGrantExpiry(limits) {
+  let next = Infinity;
+  for (const row of limits?.providers || []) {
+    const expiry = providerPolicies[row.provider]?.windowExpiry;
+    if (!expiry) continue;
+    for (const window of row.windows || []) next = Math.min(next, expiry(window));
+  }
+  return next;
+}
+
+function projectLimitProviderAt(provider, nowMs) {
+  const projected = providerPolicies[provider.provider]?.projectReadingAt?.(provider, nowMs);
+  return !projected || projected === provider ? provider : { ...provider, ...normalizeLimitProvider(projected) };
+}
+
 function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
   const aggregate = { updatedAt: new Date(nowMs).toISOString(), providers: [] };
   const multiAccountProviders = new Set((devices || []).flatMap(device =>
@@ -696,7 +725,7 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
     const summary = normalizeLimitsSummary(device?.limits);
     for (const provider of summary.providers) {
       const candidate = {
-        ...provider,
+        ...projectLimitProviderAt(provider, nowMs),
         sourceDeviceId: String(device?.deviceId || ''),
         stale: isProviderStale(provider, summary, device, staleAfterMs, nowMs)
       };
@@ -822,6 +851,7 @@ function publicLimits(limits) {
       usageSummary,
       ...provider
     }) => {
+      if (provider.provider === 'zai') provider.windows = provider.windows.map(({ zcodeGrants, ...window }) => window);
       if (!provider.balance) return provider;
       // `tranches` carries per-grant amounts and expiry dates — billing detail
       // with no public value, dropped alongside the custom group label.
@@ -844,28 +874,32 @@ function syncLimits(limits) {
   };
 }
 
+function mapLimitProviders(snapshot, mapProvider) {
+  const mapRecord = (record, aggregate = false) => {
+    const providers = record?.limits?.providers;
+    if (!Array.isArray(providers)) return record;
+    const rows = providers.map(row => mapProvider(row, aggregate));
+    return rows.some((row, index) => row !== providers[index])
+      ? { ...record, limits: { ...record.limits, providers: rows } } : record;
+  };
+  const hasDevices = Array.isArray(snapshot?.devices);
+  const result = mapRecord(snapshot, hasDevices);
+  if (!hasDevices) return result;
+  const devices = snapshot.devices.map(device => mapRecord(device));
+  return devices.some((device, index) => device !== snapshot.devices[index]) ? { ...result, devices } : result;
+}
+
 // Compose the existing wire field on read. The collector's stored quota record
 // retains its own fields and can be replaced by the next reading independently.
 function projectLimitPlanLabels(snapshot, presentation) {
   if (!snapshot || !presentation || !Object.values(presentation).some(group => group?.planLabels)) return snapshot;
-  const project = record => {
-    const providers = record?.limits?.providers;
-    if (!Array.isArray(providers)) return record;
-    const aggregate = record === snapshot && Array.isArray(snapshot.devices);
-    const rows = providers.map(row => {
-      const labels = presentation[row.provider]?.planLabels;
-      if (!labels || !Object.hasOwn(labels, row.accountKey)
-        || !providerPolicies[row.provider]?.canApplyPlanLabel?.(row, aggregate)) return row;
-      const planLabel = labels[row.accountKey];
-      return planLabel === row.planLabel ? row : { ...row, planLabel };
-    });
-    return rows.some((row, index) => row !== providers[index])
-      ? { ...record, limits: { ...record.limits, providers: rows } } : record;
-  };
-  const result = project(snapshot);
-  if (!Array.isArray(snapshot.devices)) return result;
-  const devices = snapshot.devices.map(project);
-  return devices.some((device, index) => device !== snapshot.devices[index]) ? { ...result, devices } : result;
+  return mapLimitProviders(snapshot, (row, aggregate) => {
+    const labels = presentation[row.provider]?.planLabels;
+    if (!labels || !Object.hasOwn(labels, row.accountKey)
+      || !providerPolicies[row.provider]?.canApplyPlanLabel?.(row, aggregate)) return row;
+    const planLabel = labels[row.accountKey];
+    return planLabel === row.planLabel ? row : { ...row, planLabel };
+  });
 }
 
 module.exports = {
@@ -874,7 +908,10 @@ module.exports = {
   isProviderStale,
   mergeCodexTransientWindows,
   normalizeAccountDisplayName,
+  mapLimitProviders,
   normalizeLimitProvider,
+  nextLimitGrantExpiry,
+  projectLimitProviderAt,
   normalizeLimitsSummary,
   normalizeLimitWindow,
   normalizeProviderUsageSummary,
