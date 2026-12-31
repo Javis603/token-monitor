@@ -113,6 +113,10 @@ Settings → AI Tool Limits → Antigravity → Connection controls which source
 - **Auto** tries the signed-in `agy` CLI first when there are no enabled managed accounts, then falls back to local RPC. With enabled managed accounts, it uses local RPC (which may be anonymous) and OAuth readings concurrently, keeping identified accounts separate when identity is available.
 - **Linked accounts only** refreshes enabled OAuth accounts.
 
+On desktop, when checking only the live CLI login, two consecutive failed or empty quota checks pause further CLI quota attempts for ten minutes. Each subsequent failure starts another ten-minute wait. This includes manual refreshes. A successful reading clears the failure count. Saved-account batches are exempt so one failed login cannot delay other accounts.
+
+To prevent desktop quota refreshes from starting `agy`, set `TOKEN_MONITOR_DISABLE_AGY_QUOTA=1` in the environment that launches Token Monitor and restart the app. This includes saved CLI accounts. **Auto** can still use local RPC. Opening account settings and explicit login actions can still run `agy`.
+
 The CLI version probe has a 3-second timeout. The quota command has 20 seconds to allow for CLI startup and sign-in checks. The CLI quota report omits identity. On builds advertising the status flag, Token Monitor runs one `agy login --status` alongside the quota command. Changing accounts externally during a refresh can misattribute that sample because the commands run independently. If the status check fails or cannot identify a personal Google account, the quota stays device-scoped. When no permitted source returns fresh CLI quota and no fallback succeeds, the last CLI quota stays visible as unavailable while CLI readings are enabled.
 
 Local RPC probes try the running sources in this order. A desktop installation can supply quota on its own.

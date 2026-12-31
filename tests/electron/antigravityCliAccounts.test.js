@@ -1041,3 +1041,33 @@ test('explicit CLI removal clears only the removed quota when live identity is u
   await refresh();
   assert.deepEqual(rows(), ['a@example.test']);
 });
+
+test('desktop CLI quota backs off after repeated failures and retries after ten minutes', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { service, deps, tokenFile } = quotaFixture(t);
+  let launches = 0;
+  const broken = { ...deps, execFile(_command, _args, _options, callback) {
+    launches++;
+    queueMicrotask(() => callback(new Error('signed out')));
+    return { kill() {} };
+  } };
+  for (let i = 0; i < 2; i++) await assert.rejects(service.readQuota(broken, true), /signed out/);
+  t.mock.timers.tick(599999);
+  assert.equal(await service.readQuota(broken, true), null);
+  assert.equal(launches, 2);
+  t.mock.timers.tick(1);
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  assert.equal((await service.readQuota(deps, true)).accountEmail, 'a@example.test');
+  await assert.rejects(service.readQuota(broken), /signed out/);
+  assert.equal((await service.readQuota(deps)).accountEmail, 'a@example.test');
+});
+
+test('desktop CLI quota opt-out skips all launches including saved accounts', async t => {
+  const { service, deps, add } = quotaFixture(t);
+  await add('a@example.test');
+  deps.env.TOKEN_MONITOR_DISABLE_AGY_QUOTA = '1';
+  let launches = 0;
+  deps.execFile = () => { launches++; throw new Error('unexpected launch'); };
+  for (const saved of [false, true]) assert.equal(await service.readQuota(deps, saved), null);
+  assert.equal(launches, 0);
+});
