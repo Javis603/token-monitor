@@ -705,15 +705,21 @@ pub fn parse_grok_updates_file(path: &Path) -> Vec<UnifiedMessage> {
 /// Store the non-overlapping component buckets so the breakdown remains
 /// additive and the source totals are preserved.
 pub fn parse_grok_unified_log_file(path: &Path) -> Vec<UnifiedMessage> {
+    parse_grok_unified_log_file_with_empty_cacheable(path).0
+}
+
+fn parse_grok_unified_log_file_with_empty_cacheable(path: &Path) -> (Vec<UnifiedMessage>, bool) {
     if path.file_name().and_then(|name| name.to_str()) != Some("unified.jsonl") {
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), false),
     };
-    let prefix_len = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let Ok(prefix_len) = file.metadata().map(|metadata| metadata.len()) else {
+        return (Vec::new(), false);
+    };
     parse_grok_unified_log_snapshot(path, &mut file, prefix_len)
 }
 
@@ -723,18 +729,19 @@ fn parse_grok_unified_log_file_with_prefix(path: &Path, prefix_len: u64) -> Vec<
         Ok(file) => file,
         Err(_) => return Vec::new(),
     };
-    parse_grok_unified_log_snapshot(path, &mut file, prefix_len)
+    parse_grok_unified_log_snapshot(path, &mut file, prefix_len).0
 }
 
 fn parse_grok_unified_log_snapshot(
     path: &Path,
     file: &mut std::fs::File,
     prefix_len: u64,
-) -> Vec<UnifiedMessage> {
+) -> (Vec<UnifiedMessage>, bool) {
     let fallback_timestamp = file_modified_timestamp_ms(path);
     let evidence = collect_unified_child_evidence(file, prefix_len);
+    let first_pass_complete = file.stream_position().ok() == Some(prefix_len);
     if file.seek(SeekFrom::Start(0)).is_err() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
     let metadata_by_session = read_unified_session_metadata(path);
@@ -744,13 +751,15 @@ fn parse_grok_unified_log_snapshot(
     let mut model_by_session = HashMap::new();
     let mut seen = HashSet::new();
     let mut messages = Vec::new();
+    let mut had_malformed_line = false;
 
-    for line in lossy_lines(BufReader::new(file).take(prefix_len)) {
+    for line in lossy_lines(BufReader::new((&mut *file).take(prefix_len))) {
         if line.trim().is_empty() {
             continue;
         }
 
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            had_malformed_line = true;
             continue;
         };
 
@@ -956,7 +965,10 @@ fn parse_grok_unified_log_snapshot(
         messages.push(message);
     }
 
-    messages
+    let complete = first_pass_complete
+        && !had_malformed_line
+        && file.stream_position().ok() == Some(prefix_len);
+    (messages, complete)
 }
 
 fn collect_unified_child_evidence(
@@ -966,7 +978,7 @@ fn collect_unified_child_evidence(
     let mut evidence = UnifiedChildEvidence::default();
     let mut generations = HashMap::new();
 
-    for line in lossy_lines(BufReader::new(file).take(prefix_len)) {
+    for line in lossy_lines(BufReader::new((&mut *file).take(prefix_len))) {
         if line.trim().is_empty() {
             continue;
         }
@@ -1722,6 +1734,13 @@ pub fn parse_grok_file(path: &Path) -> Vec<UnifiedMessage> {
         Some("unified.jsonl") => parse_grok_unified_log_file(path),
         Some("usage.json") => parse_grok_agent_host_usage_file(path),
         _ => Vec::new(),
+    }
+}
+
+pub(crate) fn parse_grok_file_with_empty_cacheable(path: &Path) -> (Vec<UnifiedMessage>, bool) {
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some("unified.jsonl") => parse_grok_unified_log_file_with_empty_cacheable(path),
+        _ => (parse_grok_file(path), false),
     }
 }
 

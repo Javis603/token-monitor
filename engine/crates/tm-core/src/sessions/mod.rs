@@ -60,6 +60,7 @@ pub mod opencode_schema;
 pub mod opencodereview;
 pub(crate) mod opencodex;
 pub mod pi;
+pub mod pi_roam;
 pub mod prime_agent;
 pub mod proma;
 pub mod qoder;
@@ -67,6 +68,7 @@ pub mod qwen;
 pub mod raven;
 pub mod reasonix;
 pub mod roocode;
+pub mod sable;
 pub mod senpi;
 pub mod synthetic;
 pub(crate) mod tencent_buddy;
@@ -219,6 +221,10 @@ pub struct UnifiedMessage {
     /// cache envelope so adding this does not change other clients' wire layout.
     #[serde(skip)]
     pub copilot_context: Option<copilot::CopilotContextProvenance>,
+    /// Per-request evidence for reconciling Copilot OTel with native CLI usage.
+    /// Stored only in the Copilot source cache.
+    #[serde(skip)]
+    pub copilot_request: Option<copilot::CopilotRequestEvidence>,
     /// Gemini headless stats without proof that their tokens came from one API request.
     /// Stored separately in the Gemini source cache.
     #[serde(skip)]
@@ -608,6 +614,7 @@ impl UnifiedMessage {
             is_turn_start: false,
             model_attribution_conflicted: false,
             copilot_context: None,
+            copilot_request: None,
             hermes_last_active_ms: None,
             machine_label: None,
             claude_entry_uuid: ClaudeEntryUuid::Unknown,
