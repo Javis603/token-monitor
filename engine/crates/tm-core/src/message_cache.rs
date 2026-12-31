@@ -6489,6 +6489,12 @@ fn file_ends_with_newline(path: &Path, size: u64) -> bool {
     file.read_exact(&mut byte).is_ok() && byte[0] == b'\n'
 }
 
+#[cfg(any(not(unix), test))]
+fn codex_creation_identity(file: &File) -> Option<String> {
+    let created = file.metadata().ok()?.created().ok()?;
+    Some(format!("created:{created:?}"))
+}
+
 /// Like the archive limit, file identity is a virtual input to the Codex
 /// fingerprint. Both indexed history and ordinary warm hits must check it,
 /// even when a replacement preserved size, mtime and all five samples.
@@ -6525,12 +6531,14 @@ fn codex_file_identity(path: &Path, file: &File) -> Option<RelatedFileFingerprin
             )
         };
         if ok == 0 {
-            return None;
+            // Some volumes and network shares do not support FileIdInfo.
+            codex_creation_identity(file)?
+        } else {
+            format!("{}:{}:{}", info[0], info[1], info[2])
         }
-        format!("{}:{}:{}", info[0], info[1], info[2])
     };
     #[cfg(not(any(unix, windows)))]
-    let identity = format!("{:?}", file.metadata().ok()?.created().ok()?);
+    let identity = codex_creation_identity(file)?;
     Some(RelatedFileFingerprint {
         suffix: format!("codex-file:{identity}"),
         path: CachedPath::from_path(path),
@@ -15059,6 +15067,20 @@ mod tests {
             );
             assert!(!codex_snapshot_matches(path, &cached.fingerprint));
         }
+    }
+
+    #[test]
+    fn codex_creation_identity_is_stable_across_appends() {
+        let file = write_temp_file(b"first\n");
+        let Ok(created) = file.as_file().metadata().unwrap().created() else {
+            assert_eq!(codex_creation_identity(file.as_file()), None);
+            return;
+        };
+        let expected = format!("created:{created:?}");
+        assert_eq!(codex_creation_identity(file.as_file()).unwrap(), expected);
+        let mut writer = OpenOptions::new().append(true).open(file.path()).unwrap();
+        writeln!(writer, "second").unwrap();
+        assert_eq!(codex_creation_identity(&writer).unwrap(), expected);
     }
 
     #[test]
