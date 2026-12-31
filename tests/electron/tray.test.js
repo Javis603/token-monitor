@@ -702,6 +702,32 @@ test('tray context menu switches between enabled Codex accounts', () => {
   assert.deepEqual(calls, ['two']);
 });
 
+test('tray context menu switches Antigravity CLI accounts beside Codex', () => {
+  const calls = [];
+  const state = {
+    trayContent: 'tokens', trayMode: true, maskAccountEmails: true,
+    codexAccounts: [{ id: 'one', email: 'one@example.com' }, { id: 'two', email: 'two@example.com' }],
+    activeCodexAccountId: 'one',
+    antigravityAccounts: [{ id: 'a', email: 'alice@example.com' }, { id: 'b', email: 'bob@example.com' }],
+    activeAntigravityAccountId: 'a'
+  };
+  const build = (patch = {}) => buildTrayMenuTemplate({ state: { ...state, ...patch },
+    onSwitchCodexAccount: () => assert.fail('switched the wrong provider'),
+    onSwitchAntigravityAccount: (id) => calls.push(id) });
+  const item = build()[4];
+  assert.equal(item.label, 'Antigravity CLI · a***e@example.com');
+  assert.deepEqual(item.submenu.map(({ checked, enabled }) => [checked, enabled]), [[true, true], [false, true]]);
+  item.submenu[0].click();
+  item.submenu[1].click();
+  assert.deepEqual(calls, ['b']);
+  const switching = build({ antigravitySwitching: true });
+  assert.ok(switching[4].submenu.every((entry) => !entry.enabled));
+  assert.ok(switching[3].submenu.every((entry) => entry.enabled));
+  assert.equal(build({ activeAntigravityAccountId: '' })[4].label, 'Antigravity CLI Account');
+  const single = build({ antigravityAccounts: state.antigravityAccounts.slice(0, 1) });
+  assert.equal(single.some((entry) => entry.label?.startsWith('Antigravity CLI')), false);
+});
+
 test('tray Codex account labels keep unique emails compact and disambiguate duplicate emails', () => {
   const unique = buildTrayMenuTemplate({
     state: {

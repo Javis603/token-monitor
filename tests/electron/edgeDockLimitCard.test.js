@@ -2093,6 +2093,20 @@ test('the Codex switch names the account the row beside it is titled with', () =
   assert.equal(page.soloTitle, 'Codex');
 });
 
+test('the dock card hands Antigravity rows to their own switch control', () => {
+  const accounts = ['a', 'b'].map((accountKey) => ({
+    provider: 'antigravity', status: 'ok', accountKey, accountEmail: `${accountKey}@example.com`,
+    updatedAt: new Date().toISOString(), windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 70 }]
+  }));
+  const rendered = [];
+  const control = { render: ({ titleNode, active, switchAccount }) => { rendered.push([active, switchAccount]); return titleNode; } };
+  const view = dockView({}, { antigravityAccounts: { control,
+    matchesActive: (provider) => provider === accounts[0],
+    switchTarget: (provider) => (provider === accounts[1] ? { id: 'cli-b' } : null) } });
+  view.renderLimitProviderGroup('antigravity', 'Antigravity', accounts, '#3186ff');
+  assert.deepEqual(rendered, [[true, null], [false, { id: 'cli-b' }]]);
+});
+
 // The mark rule reads like a rule about the provider and is a rule about the
 // row's company: a group already names the provider in its header, so its
 // account rows drop the mark, while a solo row IS the provider and has nothing
@@ -3189,7 +3203,7 @@ test('EdgeDock defers account gestures without holding tooltip updates', () => {
   const end = source.indexOf('bridge.onRender(render);', start);
   let accountHeld = false, tooltipHeld = false;
   const context = {
-    contentLayer: {}, codexAccountControl: { deferRender: () => accountHeld },
+    contentLayer: {}, codexAccountControl: { deferRender: () => false }, antigravityAccountControl: { deferRender: () => accountHeld },
     limitTooltipShouldHoldRender: () => tooltipHeld, limitTooltip: { pending: false }
   };
   vm.runInNewContext(source.slice(start, end), context);

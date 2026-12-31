@@ -1,6 +1,6 @@
 'use strict';
 
-const { normalizeEdgeDockItems } = require('../renderer/edgeDock/items');
+const { hasLocalLogin, normalizeEdgeDockItems } = require('../renderer/edgeDock/items');
 const { connectedLimitProviders } = require('../renderer/edgeDock/presentation');
 const { localDayKey, dayKeyAddDays } = require('../../shared/history');
 
@@ -29,7 +29,7 @@ function notchPanelItems(stats, settings = {}) {
     limitProviderOrder: settings.limitProviderOrder
   }).map((provider) => ({
     type: 'limit', provider, hiddenAccounts: [], showSessions: false,
-    windowKey: '', accountMode: provider === 'codex' ? 'active' : 'lowest'
+    windowKey: '', accountMode: hasLocalLogin(provider) ? 'active' : 'lowest'
   }));
   return [...limits.map((item) => ({ ...item, windowKey: '', showUsage: false, showSessions: false })), ...NOTCH_PANEL_STAT_ITEMS];
 }

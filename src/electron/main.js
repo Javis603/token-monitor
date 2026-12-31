@@ -658,6 +658,7 @@ function defaultLimitProviders() {
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
 const { createAntigravityCliAccountService } = require('./providers/antigravity/cliAccountService');
+const { createCliAccounts } = require('./providers/antigravity/cliAccounts');
 const { createCliHomes } = require('./providers/antigravity/cliHomes');
 const { isAllowedAntigravityLoginUrl, loginWithAgy } = require('./providers/antigravity/cliLogin');
 const antigravityCliHomes = createCliHomes(path.join(app.getPath('userData'), 'managed-antigravity-homes'));
@@ -672,6 +673,20 @@ function antigravityCliAccountService() {
       env: await resolveLimitsCliEnv(process.env, signal)
     }),
     readEmail: signal => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv, signal })
+  });
+}
+let antigravityCliAccountsLane;
+function antigravityCliAccounts() {
+  return antigravityCliAccountsLane ||= createCliAccounts({
+    getService: antigravityCliAccountService,
+    getQuotaSource: () => settings?.antigravityQuotaSource,
+    getLinkedAccounts: antigravityAccountsForRenderer,
+    queueLimitInvalidation,
+    onChange: (state) => {
+      sendMainWindowEvent('antigravity:cliAccountsChanged', state, () => antigravityCliAccounts().current() === state);
+      refreshTrayContextMenu();
+      repaintDockSurfaces();
+    }
   });
 }
 function antigravityAccountService() {
@@ -891,7 +906,9 @@ function electronLimitsDeps() {
     fetch: electronLimitsFetch(),
     resolveLimitsCliEnv,
     antigravityCliBatchCount: () => antigravityCliAccountService().quotaBatchCount(),
-    antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved),
+    // `agy login` in a terminal is noticed here, for the tray, Edge Dock and Notch.
+    antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved)
+      .finally(() => { void antigravityCliAccounts().state(true); }),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
     museWebFetch: ensureMimoExchangeFetch(),
     claudeWebFetch: electronClaudeWebFetch,
@@ -1074,16 +1091,26 @@ async function switchCodexSystemAccount(id) {
   });
 }
 
-// The Edge Dock uses the same shared switch lane as the App and tray. That lane
-// broadcasts the optimistic account and refreshes its quota in the background;
-// this wrapper only keeps the dock-specific error log.
-async function switchCodexAccountFromEdgeDock(accountId) {
-  const result = await switchCodexSystemAccount(accountId);
+// Edge Dock and Notch use the same switch lanes as the App and tray. Those lanes
+// publish the new account and refresh its quota in the background;
+// this wrapper only picks the lane and keeps the dock-specific error log.
+async function switchAccountFromEdgeDock(provider, accountId) {
+  let result = { ok: false, error: 'Unknown provider' };
+  if (provider === 'codex') result = await switchCodexSystemAccount(accountId);
+  if (provider === 'antigravity') result = await antigravityCliAccounts().switchTo(accountId);
   if (!result?.ok) {
-    console.log(`[edge-dock] codex account switch failed: ${result?.error || 'unknown error'}`);
-    return result;
+    console.log(`[edge-dock] ${provider} account switch failed: ${result?.error || result?.errorCode || 'unknown error'}`);
   }
   return result;
+}
+
+// What a dock or Notch card needs to mark the account in use and offer the others.
+function accountSwitchCellOptions() {
+  return {
+    codexManagedAccounts: codexAccountsForRenderer(),
+    activeCodexAccountId: codexPresentationPendingAccountId || codexPresentationActiveAccountId,
+    antigravityCli: antigravityCliAccounts().current()
+  };
 }
 
 function refreshCodexManagedAccountLimits(...args) { return codexAccountService().refreshCodexManagedAccountLimits(...args); }
@@ -2764,6 +2791,7 @@ function rendererAllTimeSessions(stats) {
 
 let codexPresentationPendingSince = 0;
 let trayCodexSwitchInFlight = false;
+let trayAntigravitySwitchInFlight = false;
 const DEFAULT_EXPORT_INTERVAL_MS = 60 * 1000;
 let lastExportAt = 0;
 let lastAutoExport = { dir: null, signature: null };
@@ -4892,12 +4920,12 @@ function notchDataFor(visibleStats, cells, buildCells) {
       repaintDockSurfaces();
     }, Math.max(1000, nextExpiry - Date.now() + 20));
   }
-  const codexManagedAccounts = codexAccountsForRenderer();
-  const activeCodexAccountId = codexPresentationPendingAccountId || codexPresentationActiveAccountId;
+  const accountSwitch = accountSwitchCellOptions();
   return buildNotchData(visibleStats, cells, settings, {
     ...compactTokenDisplayOptions(), currency: normalizeCurrency(settings.currency), liveTokenRates, buildCells,
-    activeAccountKeys: { codex: codexManagedAccounts.find((account) => account.id === activeCodexAccountId)?.accountKey },
-    cellOptions: { codexManagedAccounts, activeCodexAccountId, localDeviceId: settings.deviceId, syncActive: syncProvenanceActive() }
+    activeAccountKeys: { codex: accountSwitch.codexManagedAccounts.find((account) => account.id === accountSwitch.activeCodexAccountId)?.accountKey,
+      antigravity: trayLayoutApi.activeKeyWithQuota(visibleStats, 'antigravity', accountSwitch.antigravityCli?.activeAccountKey) },
+    cellOptions: { ...accountSwitch, localDeviceId: settings.deviceId, syncActive: syncProvenanceActive() }
   });
 }
 
@@ -4958,7 +4986,7 @@ function ensureNotchController() {
     naturalScrolling: () => systemPreferences.getUserDefault?.('com.apple.swipescrolldirection', 'string') !== '0',
     performHaptic: (pattern, performanceTime) => performMacHaptic({ pattern, performanceTime }),
     isFullScreen: createFullScreenProbe({ platform: process.platform, screen, logger: (message) => console.log(message) }),
-    onSwitchCodexAccount: (accountId) => switchCodexAccountFromEdgeDock(accountId),
+    onSwitchAccount: (provider, accountId) => switchAccountFromEdgeDock(provider, accountId),
     logger: (message) => console.log(message)
   });
   return notchController;
@@ -5365,8 +5393,7 @@ function createDockProjection(visibleStats) {
     systemMonitorEnabled: settings?.systemMonitorEnabled === true,
     showCodexAdditionalLimits: settings?.showCodexAdditionalLimits,
     limitProviderHiddenItems: settings?.limitProviderHiddenItems,
-    codexManagedAccounts: codexAccountsForRenderer(),
-    activeCodexAccountId: codexPresentationPendingAccountId || codexPresentationActiveAccountId,
+    ...accountSwitchCellOptions(),
     limitsEnabled: settings?.limitsEnabled !== false,
     limitProviders: settings?.limitProviders,
     limitProviderOrder: settings?.limitProviderOrder,
@@ -5468,7 +5495,7 @@ function ensureEdgeDockController() {
     isFullScreen: createFullScreenProbe({ platform: process.platform, screen, logger: (message) => console.log(message) }),
     // The dock card's Switch button runs the same swap the Limits view does,
     // then repaints from the refreshed records.
-    onSwitchCodexAccount: (accountId) => switchCodexAccountFromEdgeDock(accountId),
+    onSwitchAccount: (provider, accountId) => switchAccountFromEdgeDock(provider, accountId),
     canRefreshLimits: () => canRefreshEdgeDockStats(),
     onRefreshLimits: () => refreshStatsFromEdgeDock(),
     onRefreshLimitAccount: (providerId, account) => refreshLimitProvider(providerId, account),
@@ -5838,10 +5865,19 @@ function trayCodexMenuState() {
   };
 }
 
-function showTrayCodexSwitchError(error) {
+function trayAntigravityMenuState() {
+  const cli = antigravityCliAccounts();
+  return {
+    accounts: sortCodexAccountsForDisplay(cli.choices()),
+    activeAccountId: cli.current().activeId || '',
+    switching: trayAntigravitySwitchInFlight
+  };
+}
+
+function showTraySwitchError(provider, error) {
   const locale = trayMenuLocale();
-  const title = translate(locale, 'trayMenu.codexSwitchFailedTitle');
-  const body = translate(locale, 'trayMenu.codexSwitchFailedBody', { error: String(error || '') });
+  const title = translate(locale, 'trayMenu.switchFailedTitle', { provider });
+  const body = String(error || '');
   if (Notification.isSupported()) {
     new Notification({ title, body }).show();
   } else {
@@ -5871,12 +5907,28 @@ async function switchCodexAccountFromTray(accountId) {
       try {
         const result = await switchCodexSystemAccount(accountId);
         if (!result?.ok) {
-          showTrayCodexSwitchError(result?.error);
+          showTraySwitchError('Codex', result?.error);
           return;
         }
       } catch (error) {
-        showTrayCodexSwitchError(error?.message || error);
+        showTraySwitchError('Codex', error?.message || error);
       }
+    }
+  });
+}
+
+async function switchAntigravityAccountFromTray(accountId) {
+  if (trayAntigravitySwitchInFlight || !accountId) return;
+  return runTrayMenuAction({
+    setInFlight: (value) => { trayAntigravitySwitchInFlight = value; },
+    refreshContextMenu: refreshTrayContextMenu,
+    action: async () => {
+      const result = await antigravityCliAccounts().switchTo(accountId);
+      if (result.ok) return;
+      const key = result.errorCode === 'cliSignedOut' ? 'settings.limits.status.signInAgain' : `settings.antigravity.${result.errorCode}`;
+      const text = translate(trayMenuLocale(), key);
+      showTraySwitchError('Antigravity CLI', text === key
+        ? translate(trayMenuLocale(), 'limits.account.switchFailed', { provider: 'Antigravity CLI' }) : text);
     }
   });
 }
@@ -5897,6 +5949,7 @@ function ensureTray() {
     },
     getMenuState: () => {
       const codex = trayCodexMenuState();
+      const antigravity = trayAntigravityMenuState();
       return {
         appVersion: appVersion(),
         pluginMenu: pluginRuntime?.trayMenu() || [],
@@ -5909,6 +5962,9 @@ function ensureTray() {
         codexAccounts: codex.accounts,
         activeCodexAccountId: codex.activeAccountId,
         codexSwitching: codex.switching,
+        antigravityAccounts: antigravity.accounts,
+        activeAntigravityAccountId: antigravity.activeAccountId,
+        antigravitySwitching: antigravity.switching,
         maskAccountEmails: Boolean(settings?.maskLimitAccountEmails),
         edgeDockSupported: edgeDockSupported(process.platform),
         notchSupported: process.platform === 'darwin',
@@ -5946,6 +6002,7 @@ function ensureTray() {
     onSetEdgeDock: setEdgeDockFromMenu,
     onSetNotch: setNotchFromMenu,
     onSwitchCodexAccount: (accountId) => { void switchCodexAccountFromTray(accountId); },
+    onSwitchAntigravityAccount: (accountId) => { void switchAntigravityAccountFromTray(accountId); },
     onOpenSettings: openSettingsFromTray,
     onQuit: requestAppQuit,
     translateMenu: (key, params) => translate(trayMenuLocale(), key, params)
@@ -8705,12 +8762,9 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
-  require('./providers/antigravity/cliIpc').registerCliAccounts({
-    ipcMain, getWindow: () => mainWindow, getService: antigravityCliAccountService,
-    getQuotaSource: () => settings?.antigravityQuotaSource,
-    getLinkedAccounts: antigravityAccountsForRenderer,
-    queueLimitInvalidation
-  });
+  require('./providers/antigravity/cliIpc').registerCliAccounts({ ipcMain, getWindow: () => mainWindow, accounts: antigravityCliAccounts() });
+  // Linked-account modes never read the CLI, so the other surfaces need a first state.
+  void antigravityCliAccounts().state(true);
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
   ipcMain.handle('workbuddy:cancelLogin', () => workbuddyManagedAccountService?.cancelLogin() || false);

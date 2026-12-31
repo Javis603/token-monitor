@@ -123,7 +123,7 @@
 
 <table>
 <tr>
-<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="額度與額度歷史"><br><sub><b>額度 &amp; 額度歷史</b>：多帳號並列，懸停查看本週期消耗曲線與最近 14 天實測用量，Codex 可一鍵切換本機帳號</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="額度與額度歷史"><br><sub><b>額度 &amp; 額度歷史</b>：多帳號並列，懸停查看本週期消耗曲線與最近 14 天實測用量，Codex 與 Antigravity CLI 可一鍵切換本機帳號</sub></td>
 <td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="會話檢視"><br><sub><b>會話</b>：搜尋、依 Token 排序、依工具篩選並展開單則提問明細</sub></td>
 </tr>
 </table>
@@ -202,7 +202,7 @@ brew install --cask token-monitor
 ### 額度、趨勢與匯出
 
 - **AI 工具額度偵測**：涵蓋 Claude Code、Codex、Cursor、OpenRouter、第三方 API、GLM、Kimi 等 37+ 家供應商的會話、每日、每週、帳單與 credits 視窗，支援多個 OpenRouter／第三方 profile，以及餘額型帳戶（Claude credits、DeepSeek 預付餘額與消費歷史、第三方餘額）
-- **多帳號與 Codex 帳號切換**：同一供應商可追蹤多個帳號、各自顯示額度；已加入追蹤的 Codex 帳號還能一鍵切換為本機使用帳號，免重新登入授權
+- **多帳號與本機帳號切換**：同一供應商可追蹤多個帳號、各自顯示額度；已加入追蹤的 Codex 或 Antigravity CLI 帳號還能一鍵切換為本機使用帳號，免重新登入授權
 - **額度歷史**：在額度檢視或側邊欄懸停或點擊帳號，即可查看本週期的趨勢與最近 14 天的實測用量；歷史只存於本機、絕不上傳
 - **網路代理**：在「設定 → 一般」設定代理，讓 AI 工具額度、帳號請求與桌面版 Hub 同步經代理送出
 - **Codex 重置預測**：可選開啟的第三方重置預測，顯示預計重置時間、重置類型（Regular 或 Banked）與上次重置時間
@@ -355,7 +355,7 @@ Token Monitor 對 Token 用量、帳戶額度與會話明細分別支援：
 | 原生執行中／等待輸入狀態 | Claude Code, Codex, Antigravity | T3 Code 內的 Antigravity ACP 僅回報執行中與閒置狀態。 |
 | 父會話／子代理分組 | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent；具有可驗證父會話連結的 T3 Code 會話 | Claude Code 的分組透過 T3 Code 提供。 |
 | 同一對話的延續紀錄分組 | Codex；具有已驗證討論串連結的 T3 Code 會話 | — |
-| 切換本機帳戶 | Codex | 可切換至已加入 Token Monitor 的帳戶。 |
+| 切換本機帳戶 | Codex、Antigravity CLI | 可切換至已加入 Token Monitor 的帳戶。 |
 | 額度重設時間／倒數 | 提供重設時間的來源，例如 Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | 可用額度重設券 | Claude Code, Codex | 顯示剩餘次數及到期時間，僅供查看。 |
 | 額度重設預測 | Codex | 可選的 codex-resets.com 第三方預測。 |

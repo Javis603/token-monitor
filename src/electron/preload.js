@@ -206,6 +206,11 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     switchCliAccount: (id) => ipcRenderer.invoke('antigravity:switchCliAccount', id),
     removeCliAccount: (id) => ipcRenderer.invoke('antigravity:removeCliAccount', id),
     setCliAccountEnabled: (id, enabled) => ipcRenderer.invoke('antigravity:setCliAccountEnabled', id, enabled),
+    onCliAccounts: (callback) => {
+      const handler = (_event, state) => callback(state);
+      ipcRenderer.on('antigravity:cliAccountsChanged', handler);
+      return () => ipcRenderer.removeListener('antigravity:cliAccountsChanged', handler);
+    },
     onCliLoginUrl: (callback) => {
       const handler = (_event, url) => callback(url);
       ipcRenderer.on('antigravity:cliLoginUrl', handler);

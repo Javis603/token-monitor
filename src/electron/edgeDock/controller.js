@@ -265,7 +265,8 @@ function createDisplayDock(deps, fixedDisplay) {
     primaryButtonDown = () => null,
     onToggleRateMode,
     onSystemMetric,
-    onSwitchCodexAccount,
+    // Card switch button: (provider, accountId).
+    onSwitchAccount,
     canRefreshLimits = () => false,
     onRefreshLimits,
     // A quota row's own refresh button on the card: (providerId, account).
@@ -1990,18 +1991,19 @@ function createDisplayDock(deps, fixedDisplay) {
     // re-projects the cards as soon as the credential swap lands; quota refresh
     // continues in the background. The renderer only reports intent and gets
     // the swap outcome back so the button can leave its in-flight label.
-    ipc.handle('edgeDock:switchCodexAccount', async (event, payload) => {
+    ipc.handle('edgeDock:switchAccount', async (event, payload) => {
       if (surfaceFor(event.sender) !== 'bubble') return { ok: false, error: 'Unknown surface' };
       const accountId = String(payload?.accountId || '').trim();
       if (!accountId) return { ok: false, error: 'Missing account' };
+      const provider = String(payload?.provider || '');
       try {
-        const result = await onSwitchCodexAccount?.(accountId);
+        const result = await onSwitchAccount?.(provider, accountId);
         return {
           ok: result?.ok !== false,
           error: result?.error || ''
         };
       } catch (error) {
-        logger(`[edge-dock] codex account switch failed: ${error.message}`);
+        logger(`[edge-dock] ${provider} account switch failed: ${error.message}`);
         return { ok: false, error: error?.message || 'Switch failed' };
       }
     }, { ok: false, error: 'Unknown surface' });

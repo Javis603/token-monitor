@@ -256,6 +256,15 @@ function setup() {
       if (host.limitsVisible?.()) void refreshCliAccounts(true);
       if (isSettingsSurfaceVisible() && state.antigravityAccountExpanded && !cliPending && !cliSigningIn) void refreshCliAccounts();
     });
+    void refreshCliAccounts(true);
+    // The tray, Edge Dock and Notch switch accounts too.
+    window.tokenMonitor.antigravity.onCliAccounts?.(next => {
+      ++cliRequest;
+      cliStorageError = false;
+      cli = next;
+      renderAntigravityStatus();
+      host.renderLimits?.();
+    });
     window.tokenMonitor.antigravity.onCliLoginUrl?.(url => {
       if (!cliSigningIn) return;
       cliLoginUrl = url;
