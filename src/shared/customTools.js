@@ -187,7 +187,7 @@ function parseRows(tool, raw, meta) {
     const field = (/** @type {keyof typeof fields} */ key) => get(item, fields[key]);
     const time = field('time');
     if (!time) continue;
-    const date = /^\d{10,13}$/.test(String(time)) ? new Date(Number(time) * (Number(time) < 1e11 ? 1000 : 1))
+    const date = /^\d{10,13}(?:\.\d+)?$/.test(String(time)) ? new Date(Number(time) * (Number(time) < 1e11 ? 1000 : 1))
       : new Date(/^\d{4}-\d{2}-\d{2}$/.test(String(time)) ? time + 'T12:00:00' : time);
     if (!Number.isFinite(date.getTime())) continue;
     const rawInput = field('input');
@@ -314,7 +314,7 @@ async function includeCustomTools(summary, options) {
   };
   const todayOverlay = period(todayKey);
   if (todayOverlay.totalTokens > 0 || todayOverlay.costUsd > 0) {
-    Object.defineProperty(summary, '_customTodayOverlay', { value: todayOverlay, enumerable: false, configurable: true });
+    options.onCustomTodayOverlay?.(todayOverlay);
   }
   summary.today = mergePeriods(summary.today, todayOverlay);
   summary.month = mergePeriods(summary.month, period(todayKey.slice(0, 7) + '-01'));
@@ -322,11 +322,9 @@ async function includeCustomTools(summary, options) {
   for (const [key, window] of Object.entries(summary.nativeRangeWindows || {})) {
     summary.nativeRanges[key] = mergePeriods(summary.nativeRanges[key], period(window.start, window.end));
   }
-  // Only synthesize custom-only history when no built-in clients are tracked;
-  // otherwise a missing summary.history signals a native history failure and
-  // must stay absent so deviceState preserves its retained native history.
-  const hasBuiltInClients = Boolean(String(options.clients || '').trim());
-  if (options.historyEnabled !== false && (options.includeHistory || options.historyBaseline) && (summary.history || !hasBuiltInClients)) {
+  // Preserve native history failure semantics so deviceState keeps retained history,
+  // while still publishing custom-only history when native scan succeeded with empty data.
+  if (options.historyEnabled !== false && (options.includeHistory || options.historyBaseline) && !options.nativeHistoryFailed) {
     const range = { todayKey, capDays: options.historyCapDays };
     const history = normalizeHistory(graphFromRows(rows), range);
     summary.history = summary.history ? mergeHistories([summary.history, history], range) : history;

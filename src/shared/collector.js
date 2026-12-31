@@ -1849,6 +1849,7 @@ async function collectUsageOnce(options) {
     });
   }
   assertCollectionCalendar();
+  let nativeHistoryFailed = false;
   if (options.historyEnabled === false) {
     summary.history = null;
   } else if (options.includeHistory || options.historyBaseline) {
@@ -1880,7 +1881,10 @@ async function collectUsageOnce(options) {
       onQoderLiveDays: options.onQoderLiveDays,
       pricingRevision: options.pricingRevision,
       customPricingActive: options.customPricingActive,
-      onHistoryStatus: options.onHistoryStatus,
+      onHistoryStatus: (status) => {
+        if (status?.failureCode) nativeHistoryFailed = true;
+        options.onHistoryStatus?.(status);
+      },
       onHistoryBaseline: options.onHistoryBaseline,
       logger: options.logger
     });
@@ -1889,7 +1893,7 @@ async function collectUsageOnce(options) {
     if (history) summary.history = history;
   }
   if (options.customTools?.length) {
-    await require('./customTools').includeCustomTools(summary, options);
+    await require('./customTools').includeCustomTools(summary, { ...options, nativeHistoryFailed });
     throwIfAborted(options.signal);
   }
   // After history, so `lastActivityDay` can come from the daily buckets this
@@ -2949,9 +2953,11 @@ function startCollector(options) {
         antigravitySourceScanDue = true;
       }
       const watchEvent = String(reason || '').startsWith('watch:');
+      let customTodayOverlay = null;
       const summary = await collectUsageOnce({
         ...options,
         customToolCache,
+        onCustomTodayOverlay: (overlay) => { customTodayOverlay = overlay; },
         ampSyncManaged: true,
         antigravityAcpPaths,
         ...(tickCursorSnapshot ? { cursorSnapshot: tickCursorSnapshot } : {}),
@@ -3284,9 +3290,8 @@ function startCollector(options) {
           // The scanner window owns the date, even if the OS timezone changes
           // while the runtime awaits its archive/presentation transform.
           const visibleDateKey = summary.periodWindows.today.key;
-          const customTodayOverlay = /** @type {any} */ (summary)._customTodayOverlay;
           const nativeVisibleToday = customTodayOverlay
-            ? applyPeriodDelta(visibleSummary.today, customTodayOverlay, emptyPeriod())
+            ? applyPeriodDelta(visibleSummary.today, emptyPeriod(), customTodayOverlay)
             : visibleSummary.today;
           const retainedToday = tickLocalView?.sessionKeys?.length
             ? applyPeriodDelta(nativeVisibleToday, emptyPeriod(), tickLocalView.today)

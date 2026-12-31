@@ -16,6 +16,7 @@ const {
 } = require('../../src/shared/customTools');
 const { collectUsageOnce } = require('../../src/shared/collector');
 const { localDayKey } = require('../../src/shared/history');
+const { applyPeriodDelta, emptyPeriod } = require('../../src/shared/usage');
 const { usageConfigFromSettings } = require('../../src/electron/runtimeConfig');
 
 const SAMPLE_ID = 'custom-0123456789abcdef0123456789abcdef';
@@ -284,25 +285,53 @@ test('total-only custom sources preserve unclassifiedTokens and native history f
     assert.equal(rows.length, 1);
     assert.equal(rows[0].unclassifiedTokens, 100);
 
-    // When built-in clients are active and summary.history is absent (native history failed),
-    // includeCustomTools must not overwrite it with a custom-only history.
-    const failedNative = {
+    // When native history fails (nativeHistoryFailed: true), includeCustomTools
+    // must not overwrite the omitted summary.history with a custom-only history.
+    const makeSummary = () => ({
       periodWindows: { today: { key: today } },
-      today: { totalTokens: 0, costUsd: 0, models: {}, clients: {} },
-      month: { totalTokens: 0, costUsd: 0, models: {}, clients: {} },
-      allTime: { totalTokens: 0, costUsd: 0, models: {}, clients: {} },
+      today: { ...emptyPeriod(), totalTokens: 50, costUsd: 0.005, clients: { codex: 50 } },
+      month: { ...emptyPeriod(), totalTokens: 50, costUsd: 0.005, clients: { codex: 50 } },
+      allTime: { ...emptyPeriod(), totalTokens: 50, costUsd: 0.005, clients: { codex: 50 } },
       nativeRangeWindows: {},
       nativeRanges: {},
       trackedClients: ['codex']
-    };
+    });
+    const failedNative = makeSummary();
+    let capturedOverlay = null;
     await includeCustomTools(failedNative, {
       clients: 'codex',
       customTools: [tool],
       includeHistory: true,
-      historyEnabled: true
+      historyEnabled: true,
+      nativeHistoryFailed: true,
+      onCustomTodayOverlay: (overlay) => { capturedOverlay = overlay; }
     });
-    assert.equal(failedNative.today.totalTokens, 100);
+    assert.equal(failedNative.today.totalTokens, 150);
     assert.equal(failedNative.today.unclassifiedTokens, 100);
     assert.equal(failedNative.history, undefined);
+    assert.equal(capturedOverlay.totalTokens, 100);
+    const nativeOnlyToday = applyPeriodDelta(failedNative.today, emptyPeriod(), capturedOverlay);
+    assert.equal(nativeOnlyToday.totalTokens, 50);
+
+    // When native history succeeds with empty data (nativeHistoryFailed: false),
+    // custom-only history is still published even with built-in clients enabled.
+    const emptyNative = makeSummary();
+    await includeCustomTools(emptyNative, {
+      clients: 'codex',
+      customTools: [tool],
+      includeHistory: true,
+      historyEnabled: true,
+      nativeHistoryFailed: false
+    });
+    assert.equal(emptyNative.history.summary.totalTokens, 100);
+
+    // Fractional Unix epoch seconds (number and string) parse to the expected year, not 1970.
+    const fractional = parseRows(tool, [
+      { ts: 1760000000.123, model: 'm', total: 10 },
+      { ts: '1760000000.456', model: 'm', total: 20 }
+    ]);
+    assert.equal(fractional.length, 2);
+    assert.equal(fractional[0].date.slice(0, 4), '2025');
+    assert.equal(fractional[1].date.slice(0, 4), '2025');
   });
 });
