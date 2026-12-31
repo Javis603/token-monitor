@@ -22,6 +22,7 @@ const WORKER_SHARED_MODULES = Object.freeze([
   'providers/codex/corePolicy.js',
   'providers/copilot/corePolicy.js',
   'providers/cursor/corePolicy.js',
+  'providers/deeprelay/corePolicy.js',
   'providers/minimax/corePolicy.js',
   'providers/muse/corePolicy.js',
   'providers/opencode/corePolicy.js',

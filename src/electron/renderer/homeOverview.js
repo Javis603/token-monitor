@@ -19,7 +19,11 @@
   // this order; the Notch Panel leads its limit columns with the compact pick
   // sorted the same way.
   function compactWindowRank(providerId, window) {
-    if (String(providerId || '').trim().toLowerCase() === 'antigravity') return 0;
+    const provider = String(providerId || '').trim().toLowerCase();
+    if (provider === 'antigravity') return 0;
+    // DeepRelay's four allowances arrive in their fixed display order (monthly
+    // input/output, then weekly input/output); keep that order.
+    if (provider === 'deeprelay') return 0;
     return windowPriority.get(String(window?.kind || '').trim().toLowerCase()) ?? 10;
   }
 

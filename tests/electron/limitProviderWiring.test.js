@@ -151,6 +151,9 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
     vercelApiKey: ['providers', 'vercel', 'apiKey'],
     vercelAccountSlots: ['providers', 'vercel', 'accountSlots'],
     vercelDefaultAccountIdentity: ['providers', 'vercel', 'defaultAccountIdentity'],
+    deeprelayApiKey: ['providers', 'deeprelay', 'apiKey'],
+    deeprelayAccountSlots: ['providers', 'deeprelay', 'accountSlots'],
+    deeprelayDefaultAccountIdentity: ['providers', 'deeprelay', 'defaultAccountIdentity'],
     manusAccountSlots: ['providers', 'manus', 'accountSlots'],
     manusDefaultAccountIdentity: ['providers', 'manus', 'defaultAccountIdentity'],
     manusAmbientAccounts: ['providers', 'manus', 'ambientAccounts'],
@@ -268,6 +271,7 @@ test('LIMIT_PROVIDER_SETTING_KEYS is exactly this set (drives per-provider refre
     trae: ['traeCookie', 'traeAccessToken', 'traeDeviceId', 'traeAccountSlots'],
     alibaba: ['alibabaCookie', 'alibabaVariant', 'alibabaAccountSlots'],
     vercel: ['vercelApiKey', 'vercelAccountSlots'],
+    deeprelay: ['deeprelayApiKey', 'deeprelayAccountSlots'],
     thirdparty: ['thirdPartyProfiles']
   });
   for (const provider of Object.keys(LIMIT_PROVIDER_SETTING_KEYS)) {
@@ -375,7 +379,7 @@ test('settings:update normalizes provider fields and strips separately managed a
     'devinBearerToken', 'devinOrganization', 'alibabaCookie', 'alibabaVariant',
     'traeCookie', 'traeAccessToken', 'traeDeviceId', 'zedCookie', 'typesafeCookie', 'stepfunToken',
     'geminiCookie', 'geminiAccountIndex', 'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie',
-    'vercelApiKey'
+    'vercelApiKey', 'deeprelayApiKey'
   ].sort());
   for (const key of normalizedKeys) {
     const value = key === 'claudeWebCookie' ? 'sessionKey=sk-ant-test'
@@ -457,6 +461,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://www.opencode.ai/auth',
     'https://openrouter.ai/settings/keys',
     'https://platform.deepseek.com/api_keys',
+    'https://deeprelay.ai/cloud/api-keys',
     'https://app.devin.ai/settings/usage',
     'https://platform.minimaxi.com/',
     'https://platform.minimax.io/user-center/basic-information/interface-key',
@@ -532,6 +537,8 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://openrouter.ai/',
     'https://openrouter.ai/settings',
     'https://platform.deepseek.com/',
+    'https://deeprelay.ai/',
+    'https://deeprelay.ai/cloud/api-keys/other',
     'https://app.devin.ai/',
     'https://app.devin.ai/settings',
     'https://app.factory.ai/',

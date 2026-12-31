@@ -1,0 +1,125 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const {
+  limitProviderCompactWindows,
+  limitProviderStatusLabel,
+} = require("../../src/electron/renderer/limits/providerPresentation");
+const {
+  compactWindowRank,
+  homeLimitAccountsForProviders,
+} = require("../../src/electron/renderer/homeOverview");
+
+const windows = [
+  {
+    kind: "billing",
+    limitId: "deeprelay-monthly-input",
+    label: "Monthly Input",
+    remainingPercent: 80,
+    showMeter: true,
+  },
+  {
+    kind: "billing",
+    limitId: "deeprelay-monthly-output",
+    label: "Monthly Output",
+    remainingPercent: 96,
+    showMeter: true,
+  },
+  {
+    kind: "weekly",
+    limitId: "deeprelay-weekly-input",
+    label: "Weekly Input",
+    remainingPercent: 80.8,
+    showMeter: true,
+  },
+  {
+    kind: "weekly",
+    limitId: "deeprelay-weekly-output",
+    label: "Weekly Output",
+    remainingPercent: 92,
+    showMeter: true,
+  },
+];
+
+test("DeepRelay presents API-key setup status copy", () => {
+  assert.deepEqual(
+    limitProviderStatusLabel({
+      provider: "deeprelay",
+      status: "notConfigured",
+    }),
+    { label: "Add API key", tone: "setup" },
+  );
+  assert.deepEqual(
+    limitProviderStatusLabel({ provider: "deeprelay", status: "unauthorized" }),
+    { label: "Update API key", tone: "setup" },
+  );
+});
+
+test("DeepRelay compact windows mirror unlimited allowances into a Home value", () => {
+  const unlimited = {
+    kind: "billing",
+    limitId: "deeprelay-monthly-input",
+    label: "Monthly Input",
+    detail: "Unlimited",
+    used: 12,
+    resetDescription: "Unlimited",
+    showMeter: false,
+    remainingPercent: null,
+  };
+  const [mapped, finite] = limitProviderCompactWindows("deeprelay", [
+    unlimited,
+    windows[1],
+  ]);
+  assert.equal(mapped.value, "Unlimited");
+  assert.equal(mapped.resetDescription, "");
+  assert.equal(mapped.detail, "Unlimited");
+  assert.equal(finite, windows[1]);
+});
+
+test("DeepRelay keeps its fixed window order on Home, including unlimited rows", () => {
+  assert.equal(
+    compactWindowRank("deeprelay", windows[2]),
+    compactWindowRank("deeprelay", windows[0]),
+  );
+  const [account] = homeLimitAccountsForProviders({
+    providers: [
+      { provider: "deeprelay", status: "ok", accountKey: "key", windows },
+    ],
+    providerOptions: [{ id: "deeprelay", label: "DeepRelay" }],
+    enabledProviderIds: ["deeprelay"],
+    limit: 5,
+  });
+  assert.deepEqual(
+    account.windows.map((w) => w.label),
+    ["Monthly Input", "Monthly Output", "Weekly Input", "Weekly Output"],
+  );
+  assert.equal(account.windows.length, 4);
+
+  const [unlimited] = homeLimitAccountsForProviders({
+    providers: [
+      {
+        provider: "deeprelay",
+        status: "ok",
+        accountKey: "key",
+        windows: limitProviderCompactWindows("deeprelay", [
+          {
+            kind: "billing",
+            limitId: "deeprelay-monthly-input",
+            label: "Monthly Input",
+            detail: "Unlimited",
+            used: 5,
+            showMeter: false,
+            remainingPercent: null,
+          },
+        ]),
+      },
+    ],
+    providerOptions: [{ id: "deeprelay", label: "DeepRelay" }],
+    enabledProviderIds: ["deeprelay"],
+    limit: 5,
+  });
+  assert.equal(unlimited.windows.length, 1);
+  assert.equal(unlimited.windows[0].value, "Unlimited");
+  assert.equal(unlimited.windows[0].remainingPercent, null);
+});

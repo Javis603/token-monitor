@@ -32,6 +32,7 @@
     hark: require('../providers/hark/windows'),
     hermes: require('../providers/hermes/windows'),
     vercel: require('../providers/vercel/windows'),
+    deeprelay: require('../providers/deeprelay/windows'),
     manus: require('../providers/manus/windows'),
     mistral: require('../providers/mistral/windows'),
     notion: require('../providers/notion/windows'),
@@ -73,6 +74,7 @@
     owners.hark = factories.hark(capabilities);
     owners.hermes = factories.hermes(capabilities);
     owners.vercel = factories.vercel(capabilities);
+    owners.deeprelay = factories.deeprelay(capabilities);
     owners.manus = factories.manus(capabilities);
     owners.mistral = factories.mistral(capabilities);
     owners.notion = factories.notion(capabilities);

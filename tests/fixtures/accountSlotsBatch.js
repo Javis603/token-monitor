@@ -69,6 +69,16 @@ const fixtures = {
     values: n => ({ vercelApiKey: `vck-${n}` }),
     key: n => hashKey('vercel', `vck-${n}`),
     body: n => ({ balance: n === 'a' ? '5' : '8', token_pass: null, total_used: '0' })
+  },
+  deeprelay: {
+    values: n => ({ deeprelayApiKey: `deeprelay_live_${n}` }),
+    key: n => hashKey('deeprelay', `deeprelay_live_${n}`),
+    body: n => ({
+      subscribed: true, status: 'active', plan: { key: 'plus', name: 'Plus' },
+      current_period_end: '2026-12-01T00:00:00Z',
+      quota: { input_tokens_monthly: n === 'a' ? 500 : 800, output_tokens_monthly: 50, weekly_input_tokens: 125, weekly_output_tokens: 25 },
+      usage: { weighted_input_tokens: 100, weighted_output_tokens: 10, weekly_weighted_input_tokens: 20, weekly_weighted_output_tokens: 5, week_resets_at: '2026-11-27T00:00:00Z' }
+    })
   }
 };
 // Identify each request from its actual credential headers, never its call order.
@@ -92,6 +102,9 @@ function assertHeaders(id, values, headers) {
     assert.equal(headers.Cookie, undefined);
   } else if (id === 'vercel') {
     assert.equal(headers.Authorization, `Bearer ${values.vercelApiKey}`);
+    assert.equal(headers.Cookie, undefined);
+  } else if (id === 'deeprelay') {
+    assert.equal(headers.Authorization, `Bearer ${values.deeprelayApiKey}`);
     assert.equal(headers.Cookie, undefined);
   } else if (id === 'devin') {
     assert.equal(headers.Authorization, `Bearer ${values.devinBearerToken}`);

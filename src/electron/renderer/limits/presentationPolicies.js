@@ -35,6 +35,7 @@ module.exports = {
   'commandcode': require('../providers/commandcode/presentation'),
   'copilot': require('../providers/copilot/presentation'),
   'cursor': require('../providers/cursor/presentation'),
+  'deeprelay': require('../providers/deeprelay/presentation'),
   'deepseek': require('../providers/deepseek/presentation'),
   'factory': require('../providers/factory/presentation'),
   'grok': require('../providers/grok/presentation'),

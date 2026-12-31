@@ -111,6 +111,7 @@ const supportedToolOrder = [
   'Hark',
   'OpenDesign',
   'Vercel AI Gateway',
+  'DeepRelay',
   'Third-party APIs'
 ];
 
@@ -174,6 +175,7 @@ const supportedToolIdOrder = [
   'hark',
   'opendesign',
   'vercel',
+  'deeprelay',
   'thirdparty'
 ];
 

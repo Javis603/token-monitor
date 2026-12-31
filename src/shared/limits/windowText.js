@@ -192,6 +192,10 @@
       return result(null, compact && amount !== null && limit > 0 ? `${compact(amount)} / ${compact(limit)}` : '');
     }
 
+    if (id === 'deeprelay' && (billing || kind === 'weekly')) {
+      return result(null, compact ? counted(window, showUsed, compact) : '');
+    }
+
     // Kimi's single shared membership meter ships its Kimi-vs-Code composition
     // as `detail` and is the only other provider that shows one.
     if (id === 'kimi') return billing ? result(null, window.detail || '') : EMPTY;
