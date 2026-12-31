@@ -160,6 +160,8 @@ function createWindowsDockBackdrop({
         win.removeListener('closed', dispose);
         surfaces.delete(id);
         enqueue(id, { op: 'dispose', id });
+        // The content window is about to go: its glass should be told first.
+        flush();
         if (!surfaces.size) stop();
       };
       // A native move may be smaller than getBounds()'s DIP rounding. Always

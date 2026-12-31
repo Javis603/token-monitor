@@ -254,10 +254,8 @@ test('account list distinguishes duplicate visible labels without revealing mask
   const second = title('b');
   assert.match(first, /^a\*\*\*e@example\.test · #[a-f0-9]+$/);
   assert.notEqual(first, second);
-  const breakBeforeDomain = h.row('a').querySelector('.slot-name').children.find(node => node.tagName === 'wbr');
-  assert.ok(breakBeforeDomain);
+  assert.equal(h.row('a').querySelector('.slot-name').children.length, 0);
   h.panel.update([...slots].reverse(), []);
-  assert.ok(h.row('a').querySelector('.slot-name').children.includes(breakBeforeDomain));
   assert.equal(title('a'), first);
   assert.equal(title('b'), second);
   h.panel.update(slots.map(row => ({ ...row, label: 'Work' })), []);
@@ -548,9 +546,11 @@ test('slot CSS uses defined theme tokens for light and dark surfaces and status'
   const slots = css.slice(css.indexOf('/* Local account slots'));
   const declared = new Set([...css.matchAll(/(--[\w-]+):/g)].map(match => match[1]));
   assert.match(slots, /\.slot-list \{[^}]*overflow: clip;/);
-  assert.match(slots, /grid-template-columns: 20px minmax\(0, 1fr\) minmax\(0, max-content\) 28px/);
+  assert.match(slots, /grid-template-columns: 20px minmax\(0, 1fr\) auto/);
   assert.match(slots, /\.slot-status \{ min-width: 0; max-width: 150px; overflow: hidden; text-overflow: ellipsis;/);
-  assert.match(slots, /\.slot-name \{[^}]*text-wrap: balance;/);
+  assert.match(slots, /\.slot-name \{[^}]*text-overflow: ellipsis; white-space: nowrap;/);
+  assert.match(slots, /\.slot-row:not\(:hover, :focus-visible, :has\(:focus-visible\)\) \.slot-rename-button \{[^}]*width: 0;/);
+  assert.match(slots, /\.slot-meta \{[^}]*grid-column: 2 \/ -1;/);
   assert.match(slots, /\.slot-status \{[^}]*text-align: right;/);
   // These geometry properties are supplied by the shared drag controller.
   for (const key of ['--drag-y', '--drag-shift']) declared.add(key);
@@ -2085,7 +2085,9 @@ test('connection failures do not suggest credential replacement; rejected creden
   assert.equal(fix.classList.contains('hidden'), false);
   assert.equal(fix.textContent, 'Replace credential');
   const copy = row.querySelector('.slot-copy');
-  assert.ok(copy.children.indexOf(row.querySelector('.slot-detail')) < copy.children.indexOf(fix));
+  const meta = row.querySelector('.slot-meta');
+  assert.equal(row.querySelector('.slot-detail').parentElement, meta);
+  assert.ok(copy.children.indexOf(meta) < copy.children.indexOf(fix));
   fix.click();
   assert.ok(h.document.getElementById('qoderSlotDraftqoderCookieInput'));
 });

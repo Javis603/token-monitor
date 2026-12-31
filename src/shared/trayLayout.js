@@ -655,6 +655,13 @@
     return (Array.isArray(stats?.limits?.providers) ? stats.limits.providers : []).filter(usableProvider);
   }
 
+  // The active account's key, or '' when it has no quota to show, so that
+  // "Current account" falls back to the lowest account.
+  function activeKeyWithQuota(stats, id, accountKey) {
+    return accountKey && providersFromStats(stats).some((provider) => providerId(provider) === id
+      && clean(provider.accountKey) === accountKey) ? accountKey : '';
+  }
+
   function providerOptions(stats) {
     const seen = new Set();
     const options = [];
@@ -1207,6 +1214,7 @@
     preferredRowProvider,
     removeTrayLayoutItem,
     replaceTrayLayoutItem,
+    activeKeyWithQuota,
     resolveTrayLayout,
     selectSource,
     sourceWindowOptions,

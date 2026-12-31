@@ -62,7 +62,8 @@ const BREAKDOWN_VISIBLE_ROWS = 6;
 
 const root = document.getElementById('edgeDockRoot');
 const query = new URLSearchParams(window.location.search);
-const surface = query.get('surface') || 'rail';
+// The stage is a second rail page, on screen while the rail is between edges.
+const surface = query.get('surface') === 'stage' ? 'rail' : query.get('surface') || 'rail';
 const reducedMotionMedia = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const tokenNumberAnimationApi = window.TokenMonitorTokenNumberAnimation;
 const railNumberRollApi = window.TokenMonitorEdgeDockRailNumberRoll;
@@ -179,23 +180,27 @@ function pluginCard(cell) {
   return card;
 }
 
-const codexAccountControl = accountControlApi.createAccountControl({
-  providerLabel: 'Codex',
-  document,
-  requestAnimationFrame,
-  translate: t,
-  switchAccount: (accountId) => bridge.switchCodexAccount(accountId),
-  requestRender: () => {
-    if (surface === 'bubble' && state.payload?.cell) renderBubble(state.payload);
-    if (surface === 'notch' && state.payload) notchRenderer.render(state.payload);
-  },
-  onSwitchFailure: (message) => {
-    console.log(`[edge-dock] codex account switch failed: ${message}`);
-  },
-  onPostSwitchError: (error) => {
-    console.log(`[edge-dock] codex post-switch update failed: ${error?.message || error}`);
-  }
-});
+function createDockAccountControl(provider, label) {
+  return accountControlApi.createAccountControl({
+    providerLabel: label,
+    document,
+    requestAnimationFrame,
+    translate: t,
+    switchAccount: (accountId) => bridge.switchAccount(provider, accountId),
+    requestRender: () => {
+      if (surface === 'bubble' && state.payload?.cell) renderBubble(state.payload);
+      if (surface === 'notch' && state.payload) notchRenderer.render(state.payload);
+    },
+    onSwitchFailure: (message) => {
+      console.log(`[edge-dock] ${provider} account switch failed: ${message}`);
+    },
+    onPostSwitchError: (error) => {
+      console.log(`[edge-dock] ${provider} post-switch update failed: ${error?.message || error}`);
+    }
+  });
+}
+const codexAccountControl = createDockAccountControl('codex', 'Codex');
+const antigravityAccountControl = createDockAccountControl('antigravity', 'Antigravity CLI');
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -399,19 +404,19 @@ function displaySeverity(remainingPercent) {
   return 'ok';
 }
 
-// The Codex account the card can switch to, resolved from the cell projection
+// The account the card can switch to, resolved from the cell projection
 // rather than from settings: the dock renderer has none. The shared row asks
 // about the collector record, so the projection is looked up by it.
 const accountSummaries = new WeakMap();
 let cardForecast = null;
 
-const codexAccounts = {
+const projectedAccounts = {
   matchesActive: (provider) => accountSummaries.get(provider)?.active === true,
   switchTarget: (provider) => {
     const id = String(accountSummaries.get(provider)?.switchAccountId || '');
     return id ? { id } : null;
   },
-  canSwitchSystemAccount: () => typeof bridge.switchCodexAccount === 'function'
+  canSwitchSystemAccount: () => typeof bridge.switchAccount === 'function'
 };
 
 // The card's quota rows are the Limits page's quota rows: the same builder,
@@ -678,7 +683,8 @@ function createCardWindowsView(cell = () => state.payload?.cell, forecast = () =
     limitWindowText: limitWindowTextApi.limitWindowText,
     accountIdentity: accountIdentityApi,
     accountControl: codexAccountControl,
-    codexAccounts,
+    codexAccounts: projectedAccounts,
+    antigravityAccounts: { control: antigravityAccountControl, ...projectedAccounts },
     // Probed off the stylesheet the dock borrows, so the card can never disagree
     // with the page about which providers have a mark.
     pluginMark: id => { const module = pluginQuotaMetadata(id); return module ? pluginViewsApi.navigationIcon(document, module, 12) : null; },
@@ -732,6 +738,10 @@ bridge.onLimitProbes?.((probes) => {
   limitProbes = Array.isArray(probes) ? probes : [];
   limitWindowsView.syncLimitRefreshButtons();
 });
+
+// ---- Edges --------------------------------------------------------------------
+
+const isHorizontal = (side) => side === 'top' || side === 'bottom';
 
 // ---- Silhouette -------------------------------------------------------------
 
@@ -1522,7 +1532,8 @@ const RING_FIGURE_MS = 280;
 // that shows the reveal.
 function sweepRingsIn() {
   if (prefersReducedMotion() || !railNode) return () => {};
-  const half = root.clientHeight / 2 || 1;
+  const horizontal = isHorizontal(root.dataset.side);
+  const half = (horizontal ? root.clientWidth : root.clientHeight) / 2 || 1;
   const runs = [];
   const hold = (animation, delay) => {
     animation.pause();
@@ -1532,7 +1543,8 @@ function sweepRingsIn() {
     const circle = cell.querySelector('.edge-dock-ring-fill');
     const remaining = Number(cell.dataset.ringRemaining);
     const slot = cell.closest('.edge-dock-cell');
-    const distance = Math.abs(slot.offsetTop + slot.offsetHeight / 2 - half);
+    const middle = horizontal ? slot.offsetLeft + slot.offsetWidth / 2 : slot.offsetTop + slot.offsetHeight / 2;
+    const distance = Math.abs(middle - half);
     const delay = RING_SWEEP_DELAY_MS + Math.min(1, distance / half) * RING_SWEEP_SPREAD_MS;
     // An empty ring has no arc to draw, but its figure still arrives with the wave.
     if (circle?.animate && remaining > 0) hold(circle.animate([
@@ -1568,6 +1580,81 @@ root.addEventListener('animationend', (event) => {
   if (event.animationName === 'edge-dock-rail-in') root.classList.remove('is-revealing');
 });
 
+// A compact ring is drawn at this share of a full one (dock.css), which the sizes
+// the main process sends for a rail between edges already include.
+const COMPACT_RING_SCALE = 34 / 42;
+
+// Cells are placed on the main process's layout so hover hit-testing and what is
+// painted can never drift apart. Between edges each has a centre and a size of
+// its own instead of a slot.
+function placeCell(node, index, { shape, cellLayout, side, zoom = 1 }) {
+  const { style } = node;
+  const pose = shape?.cells?.[index];
+  for (const property of ['top', 'height', 'left', 'width', 'transform']) style[property] = '';
+  for (const part of ['caption', 'figure']) style.setProperty(`--edge-dock-${part}`, pose ? String(Math.round(pose[part] * 100) / 100) : '');
+  if (pose) {
+    const scale = pose.scale / zoom / (cellLayout?.compact ? COMPACT_RING_SCALE : 1);
+    style.transform = `translate(${pose.x / zoom}px, ${pose.y / zoom}px) translate(-50%, -50%) scale(${scale})`;
+  } else if (cellLayout) {
+    const [start, size] = isHorizontal(side) ? ['left', 'width'] : ['top', 'height'];
+    style[start] = `${cellLayout.tops[index]}px`;
+    style[size] = `${cellLayout.heights[index]}px`;
+  }
+}
+
+function placeCells(payload) {
+  if (!railNode) return;
+  railNode.classList.toggle('is-staged', Boolean(payload.shape?.cells));
+  [...railNode.children].forEach((node, index) => placeCell(node, index, payload));
+}
+
+// Cell centres in window pixels, wherever the rail is.
+function cellCentres({ shape, cellLayout, side, zoom = 1 }) {
+  if (shape?.cells) return shape.cells;
+  return (cellLayout?.tops || []).map((top, index) => {
+    const along = (top + cellLayout.heights[index] / 2) * zoom;
+    return isHorizontal(side) ? { x: along, y: shape.height / 2 } : { x: shape.width / 2, y: along };
+  });
+}
+
+// A rail let go after rounding a corner that turned its order over: every cell
+// leaves toward the place it reads in order and arrives there. Travelling the
+// whole way would pile them all up in the middle.
+const REORDER_MS = 280;
+const REORDER_SHIFT = 10;
+let railOrder = null;
+let shownRail = null;
+
+function restoreReadingOrder(payload) {
+  if (prefersReducedMotion() || !shownRail?.shape || !payload.shape) return;
+  const zoom = payload.zoom || 1;
+  const before = cellCentres(shownRail);
+  const after = cellCentres(payload);
+  [...railNode.children].forEach((node, index) => {
+    if (!before[index] || !after[index]) return;
+    const x = (before[index].x - after[index].x) / zoom;
+    const y = (before[index].y - after[index].y) / zoom;
+    const distance = Math.hypot(x, y);
+    if (distance < 1) return;
+    const step = Math.min(0.5, REORDER_SHIFT / distance);
+    const at = (share, opacity, offset) => ({ transform: `translate(${x * share}px, ${y * share}px)`, opacity, offset });
+    node.animate([
+      { ...at(1, 1, 0), easing: 'ease-in' }, at(1 - step, 0, 0.4),
+      { ...at(step, 0, 0.4), easing: 'cubic-bezier(0.33, 1, 0.68, 1)' }, at(0, 1, 1)
+    ], { duration: REORDER_MS });
+  });
+}
+
+// The rail and the stage take turns showing the same cells, so their spinners turn
+// on the wall clock: the one taking over is where the other had got to.
+const SPIN_MS = 1400;
+
+function alignSpinners() {
+  for (const spinner of railNode.querySelectorAll('[data-running="yes"] .edge-dock-ring-spinner')) {
+    for (const animation of spinner.getAnimations?.() || []) animation.startTime = -(performance.timeOrigin % SPIN_MS);
+  }
+}
+
 function renderRail(payload) {
   root.dataset.side = payload.side;
   root.classList.toggle('is-always', payload.always === true);
@@ -1587,6 +1674,7 @@ function renderRail(payload) {
   }
   const layout = payload.cellLayout || null;
   railNode.classList.toggle('is-compact', layout?.compact === true);
+  railNode.classList.toggle('is-staged', Boolean(payload.shape?.cells));
   const retainedPlugins = new Map([...railNode.children].filter(node => node.dataset.pluginRef).map(node => [node.dataset.cellId, node]));
   const ringSnapshot = captureRingResetMotion();
   const rollSnapshot = railNumberRoll.capture(railNode);
@@ -1596,12 +1684,7 @@ function renderRail(payload) {
     node.dataset.cellId = cell.id;
     node.dataset.key = cell.id;
     node.dataset.index = String(index);
-    // Cells are placed on the main process's layout so hover hit-testing and
-    // what is painted can never drift apart.
-    if (layout) {
-      node.style.top = `${layout.tops[index]}px`;
-      node.style.height = `${layout.heights[index]}px`;
-    }
+    placeCell(node, index, payload);
     node.classList.toggle('is-focused', payload.focusCellId === cell.id);
     if (cell.kind !== 'plugin' && pluginContent?.hasTarget(`edgeDock.rail.${cell.kind}.content`)) {
       const native = el('div', 'plugin-native-content'); native.append(...node.childNodes); node.append(native);
@@ -1609,6 +1692,10 @@ function renderRail(payload) {
     nodes.push(node);
   });
   const retained = cardDom.reconcileChildren(railNode, nodes);
+  if (railOrder !== null && payload.reorder !== railOrder) restoreReadingOrder(payload);
+  railOrder = payload.reorder;
+  shownRail = payload;
+  alignSpinners();
   const targets = [];
   (payload.cells || []).forEach((cell, index) => {
     if (cell.kind === 'plugin') return;
@@ -2318,7 +2405,17 @@ if (surface === 'bubble') root.append(stagingLayer);
 const cardSwitch = window.TokenMonitorCardSwitch.createCardSwitch({ contentLayer, scrollSelector: CARD_SCROLL_SELECTOR,
   enabled: () => surface === 'bubble', reducedMotion: prefersReducedMotion });
 function clearCardSwitch() { cardSwitch.cancel(); }
-function captureCardSwitch(previous, sameCard, opening) { return cardSwitch.capture(previous, sameCard, opening); }
+function captureCardSwitch(previous, sameCard, opening, card) {
+  const { side, platform } = state.payload || {};
+  // On Windows the clone and its scroll restore force layout while the card
+  // springs, which stalls frames; there only the incoming reading may move.
+  const light = platform === 'win32';
+  // Along a top or bottom rail a reading goes the way the pointer went, from one cell
+  // to the next. Beside a rail the readings change over in place.
+  if (side !== 'top' && side !== 'bottom') return light ? null : cardSwitch.capture(previous, sameCard, opening);
+  const direction = Math.sign(Number(card.dataset.cellIndex) - Number(previous?.dataset.cellIndex)) || 0;
+  return cardSwitch.capture(previous, sameCard, opening, { direction, light });
+}
 function animateCardSwitch(card, motion) { cardSwitch.play(card, motion); }
 
 const cardDom = window.TokenMonitorDomReconcile.create({ nodesFor: node => pluginContent?.nodesFor(node) || [] });
@@ -2330,9 +2427,7 @@ function commitCard(card, cellId) {
   // The native window stays visible at zero opacity between hovers, so page
   // visibility cannot distinguish a new opening from a continuous switch.
   const opening = previous?.dataset.reveal !== card.dataset.reveal;
-  // On Windows the clone and its scroll restore force layout while the card
-  // springs, which stalls frames; the incoming reading replaces it directly.
-  const switchMotion = state.payload?.platform === 'win32' ? null : captureCardSwitch(previous, sameCard, opening);
+  const switchMotion = captureCardSwitch(previous, sameCard, opening, card);
   const resetSnapshot = pendingResetSnapshots.get(card);
   pendingResetSnapshots.delete(card);
   if (previous !== card) contentLayer.replaceChildren(card);
@@ -2477,6 +2572,7 @@ function renderBubble(payload) {
   const retained = cell.kind === 'plugin' && contentLayer.querySelector('.edge-dock-card-plugin:not([aria-hidden="true"])');
   if (retained && retained.dataset.pluginRef === cell.ref && retained.dataset.cellId === cell.id) {
     retained.dataset.reveal = String(payload.reveal);
+    retained.dataset.cellIndex = String(payload.cellIndex);
     retained.style.visibility = '';
     retained.style.transform = contentTransform;
     const view = pluginHost?.state('edgeDock', cell.ref);
@@ -2488,6 +2584,7 @@ function renderBubble(payload) {
   let card = cell.kind === 'stat' ? statCard(cell) : cell.kind === 'plugin' ? pluginCard(cell) : providerCard(cell);
   card.dataset.cellId = cell.id;
   card.dataset.reveal = String(payload.reveal);
+  card.dataset.cellIndex = String(payload.cellIndex);
   card.style.transform = contentTransform;
   pluginContent?.retain(cell.kind === 'plugin' ? [] : [`edgeDock.${cell.kind}.content`]);
   if (cell.kind !== 'plugin' && pluginContent?.hasTarget(`edgeDock.${cell.kind}.content`)) {
@@ -2655,7 +2752,7 @@ function render(payload) {
 
 // Account switching still owns its asynchronous native-control gesture.
 function deferBubbleRender() {
-  return codexAccountControl.deferRender(contentLayer);
+  return [codexAccountControl, antigravityAccountControl].some((control) => control.deferRender(contentLayer));
 }
 
 bridge.onRender(render);
@@ -2683,7 +2780,62 @@ if (dockHistory) {
 if (detachedSpendTooltip) root.addEventListener('scroll', () => {
   if (detachedSpendReading?.payload) detachedSpendTooltip.close();
 }, true);
-bridge.onShapeFrame?.(({ shape, side }) => {
+// Another window's turn to show the rail comes once this one has painted it, at the
+// size it was given. Windows can withhold animation frames from a transparent window,
+// so a timer bounds each.
+const FRAME_WAIT_MS = 50;
+const RESIZE_WAIT_MS = 250;
+// Main has stopped waiting by then.
+const PAINT_WAIT_MS = 500;
+
+function nextFrame(callback) {
+  let done = false;
+  const once = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    callback();
+  };
+  const timer = setTimeout(once, FRAME_WAIT_MS);
+  requestAnimationFrame(once);
+}
+
+let paintRequest = 0;
+bridge.onPaintRequest?.(({ token, width, height }) => {
+  paintRequest = token;
+  const asked = performance.now();
+  const check = () => {
+    const waited = performance.now() - asked;
+    if (paintRequest !== token || waited >= PAINT_WAIT_MS) return;
+    const sized = Math.abs(window.innerWidth - width) <= 1.5 && Math.abs(window.innerHeight - height) <= 1.5;
+    // A size may round differently and never match, but without its cells there is nothing to show.
+    if (!pendingSystemRender && (sized || waited >= RESIZE_WAIT_MS)) nextFrame(() => nextFrame(() => bridge.windowPainted(token)));
+    else nextFrame(check);
+  };
+  check();
+});
+
+// Main sets the native outline to go with what is on screen: the frame painted last,
+// and the one being painted now. One more report follows the last frame.
+let stageFrame = 0;
+let stageFrameShown = 0;
+let reportingFrames = false;
+
+function reportStageFrame(frame) {
+  stageFrame = frame;
+  if (reportingFrames) return;
+  reportingFrames = true;
+  const report = () => {
+    const settled = stageFrameShown === stageFrame;
+    bridge.stageFrame(stageFrameShown || stageFrame, stageFrame);
+    stageFrameShown = stageFrame;
+    if (settled) reportingFrames = false;
+    else nextFrame(report);
+  };
+  nextFrame(report);
+}
+
+bridge.onShapeFrame?.(({ shape, side, frame }) => {
   if ((surface !== 'rail' && surface !== 'bubble') || !state.payload) return;
   // Geometry can arrive before the next reading. A timer repaint in between
   // must keep the current reading's destination until its full payload arrives.
@@ -2692,6 +2844,11 @@ bridge.onShapeFrame?.(({ shape, side }) => {
   state.payload = { ...state.payload, shape: nextShape, side };
   root.dataset.side = side;
   updateShape(state.payload);
+  if (surface === 'rail') {
+    placeCells(state.payload);
+    shownRail = state.payload;
+  }
+  if (frame !== undefined) reportStageFrame(frame);
 });
 // A repaint that no push triggers, because two readings here move on a clock
 // rather than on data: a session stops being running when its window expires

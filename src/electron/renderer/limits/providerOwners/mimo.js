@@ -53,7 +53,7 @@ function renderMimoStatus() {
     readings: () => host.localProviderStatuses('mimo'),
     status: { element: () => document.getElementById('mimoAccountStatus'), empty: () => t('settings.mimo.notConfigured') }
   });
-  accountList.update(accounts.map((account, index) => ({ ...account, canPause: account.removable !== false, accountName: mimoSettingsAccountTitle(account, index) })), host.localProviderStatuses('mimo'));
+  accountList.update(accounts.map((account, index) => ({ ...account, defaultSourceIconKind: account.removable === false ? 'desktop' : 'web', canPause: account.removable !== false, accountName: mimoSettingsAccountTitle(account, index) })), host.localProviderStatuses('mimo'));
   accountShellApi.render({ error: errorEl, errorText: state.mimoAccountError });
   emptyEl.classList.add('hidden');
   renderSettingsSummaries();

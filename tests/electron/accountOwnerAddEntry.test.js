@@ -642,6 +642,23 @@ test('Antigravity switches saved CLI accounts while linked-account sign-in is hi
   assert.equal(rows[1].classList.contains('is-current'), true);
 });
 
+test('Antigravity follows a CLI switch made from the tray, Edge Dock or Notch', async () => {
+  let notify;
+  const accounts = ['alice', 'bob'].map(id => ({ id, accountKey: id, accountEmail: `${id}@example.test`,
+    source: 'saved-cli', enabled: true }));
+  const h = harness('antigravity', {
+    cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice' }),
+    onCliAccounts(handler) { notify = handler; }
+  });
+  h.owner.setup();
+  h.owner.setAntigravityAccountExpanded(true);
+  await flush();
+  notify({ ok: true, accounts, activeId: 'bob' });
+  const current = h.document.root.querySelectorAll('.slot-row').map(row => row.classList.contains('is-current'));
+  assert.deepEqual(current, [false, true]);
+  assert.equal(h.owner.cli.activeId, 'bob');
+});
+
 test('Antigravity pauses a saved CLI account and keeps showing the login in use', async () => {
   const names = ['alice', 'bob'];
   const paused = new Set();
@@ -879,7 +896,10 @@ test('Codex settings switch the chosen workspace and preserve the active account
   assert.equal(row('personal').classList.contains('is-current'), true);
   assert.equal(badge('personal').textContent, 'settings.codex.currentAccount');
   assert.equal(badge('team').hidden, true);
-  assert.equal(action('team').parentElement.classList.contains('slot-name-line'), true);
+  assert.equal(badge('personal').parentElement.classList.contains('slot-meta'), true);
+  assert.equal(action('team').parentElement.classList.contains('slot-actions'), true);
+  assert.equal(row('paused').querySelector('.slot-source-icon').dataset.kind, 'oauth');
+  assert.equal(row('paused').querySelector('.slot-source-icon').classList.contains('is-live'), false);
   assert.equal(action('paused').hidden, true);
   assert.equal(action('remote:other:remote').hidden, true);
   assert.equal(action('team').hidden, false);

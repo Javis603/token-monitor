@@ -24,7 +24,7 @@ contextBridge.exposeInMainWorld('tokenMonitorEdgeDock', {
   wheel: (deltaX, deltaY) => ipcRenderer.send('topNotch:wheel', { deltaX, deltaY }),
   refreshLimits: () => ipcRenderer.invoke('topNotch:refreshLimits'),
   toggleRateMode: () => ipcRenderer.send('topNotch:toggleRateMode'),
-  switchCodexAccount: (accountId) => ipcRenderer.invoke('topNotch:switchCodexAccount', { accountId }),
+  switchAccount: (provider, accountId) => ipcRenderer.invoke('topNotch:switchAccount', { provider, accountId }),
   onRender: (callback) => subscribe('topNotch:render', callback),
   onVisibility: (callback) => subscribe('topNotch:visibility', callback),
   // Plugin pages: which views the open panel shows, and their content.

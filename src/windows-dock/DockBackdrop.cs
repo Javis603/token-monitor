@@ -82,8 +82,8 @@ class DockBackdrop {
         NativeCurveGeometry geometry;
         string shapeKey;
 
-        public Surface(Command command) {
-            owner = new IntPtr(long.Parse(command.hwnd));
+        public Surface(Command command, IntPtr content) {
+            owner = content;
             // No redirection bitmap: transparent pixels belong to the desktop.
             // TOOLWINDOW/NOACTIVATE/TRANSPARENT keep this underlay out of input,
             // Alt-Tab and the taskbar. HWND material APIs must NOT be added here.
@@ -112,7 +112,6 @@ class DockBackdrop {
         }
 
         public void Update(Command command) {
-            if (!IsWindow(owner)) throw new Exception("Dock content window no longer exists");
             // Electron's DIP round-trip can add 1–2 physical pixels, especially
             // on small cards at 125/150% DPI. Follow the real content HWND, not
             // a second conversion of its already-rounded getBounds() result.
@@ -196,20 +195,33 @@ class DockBackdrop {
     static Process parent;
 
     static void Report(object message) { Console.WriteLine(json.Serialize(message)); Console.Out.Flush(); }
+    static void Remove(string id) {
+        Surface surface;
+        if (surfaces.TryGetValue(id, out surface)) { surfaces.Remove(id); surface.Dispose(); }
+    }
     static void Apply(string line) {
         var command = json.Deserialize<Command>(line);
         if (command.op == "dispose") {
-            Surface old;
-            if (surfaces.TryGetValue(command.id, out old)) { surfaces.Remove(command.id); old.Dispose(); }
+            Remove(command.id);
             return;
         }
         if (command.op != "update" || command.width <= 0 || command.height <= 0
             || command.width > 32768 || command.height > 32768 || command.commands == null
             || String.IsNullOrEmpty(command.shapeKey)) throw new Exception("Invalid backdrop update");
+        // Dock windows close while their last updates are still on the way here, and can go
+        // at any point of applying one. That ends this surface, not the helper they share.
+        var owner = new IntPtr(long.Parse(command.hwnd));
+        if (!IsWindow(owner)) { Remove(command.id); return; }
         Surface surface;
         bool created = !surfaces.TryGetValue(command.id, out surface);
-        if (created) { surface = new Surface(command); surfaces.Add(command.id, surface); }
-        surface.Update(command);
+        try {
+            if (created) { surface = new Surface(command, owner); surfaces.Add(command.id, surface); }
+            surface.Update(command);
+        } catch {
+            if (IsWindow(owner)) throw;
+            Remove(command.id);
+            return;
+        }
         if (created) Report(new { type = "attached", id = command.id, hwnd = surface.hwnd.ToInt64().ToString() });
     }
 
@@ -226,9 +238,8 @@ class DockBackdrop {
             if (message == 0x113) {
                 if (parent.HasExited) PostQuitMessage(0);
                 foreach (var id in new List<string>(surfaces.Keys)) {
-                    var surface = surfaces[id];
-                    if (!surface.OwnerExists()) { surfaces.Remove(id); surface.Dispose(); }
-                    else surface.HideIfDetached();
+                    if (!surfaces[id].OwnerExists()) Remove(id);
+                    else surfaces[id].HideIfDetached();
                 }
                 return IntPtr.Zero;
             }
