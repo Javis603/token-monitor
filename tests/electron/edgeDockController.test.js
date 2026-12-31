@@ -262,6 +262,7 @@ function createFixture(options = {}) {
     limitProbes: options.limitProbes,
     onWebSurfaceChanged: options.onWebSurfaceChanged,
     onCardPageLoaded: options.onCardPageLoaded,
+    onOpenMainWindow: options.onOpenMainWindow,
     prefersReducedMotion: options.prefersReducedMotion || (() => true),
     cardSpring: options.cardSpring,
     isFullScreen: options.isFullScreen,
@@ -389,6 +390,19 @@ test('a late card after its selection disappears stays hidden and can serve a la
   click();
   assert.equal(sentPayload(bubble, 'bubble').cell.id, 'new');
   assert.equal(bubble.loads, 1);
+});
+
+test('double-clicking the rail asks the host to reveal the main window, and only the rail can', t => {
+  let opened = 0;
+  const fixture = createFixture({ onOpenMainWindow: () => { opened += 1; } });
+  const { controller, ipcMain, windowFor } = fixture;
+  t.after(() => controller.stop());
+  const rail = windowFor('rail'), bubble = windowFor('bubble'), peek = windowFor('peek');
+  ipcMain.emit('edgeDock:openMainWindow', { sender: rail.webContents });
+  assert.equal(opened, 1);
+  ipcMain.emit('edgeDock:openMainWindow', { sender: peek.webContents });
+  ipcMain.emit('edgeDock:openMainWindow', { sender: bubble.webContents });
+  assert.equal(opened, 1, 'other dock surfaces cannot summon the main window');
 });
 
 test('navigation restores isolated zoom before the first deferred frame, including a pending size preview', t => {
