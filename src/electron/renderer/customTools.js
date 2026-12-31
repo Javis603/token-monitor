@@ -642,6 +642,25 @@
     ));
   }
 
+  let saveChain = Promise.resolve();
+
+  function mutateToolsList(ctx, updater) {
+    saveChain = saveChain.catch(() => {}).then(async () => {
+      state.busy = true;
+      rerender();
+      try {
+        const current = Array.isArray(state.lastCtx?.settings?.customTools) ? state.lastCtx.settings.customTools : [];
+        const nextTools = updater(current);
+        if (!nextTools) return;
+        await saveToolsList(state.lastCtx || ctx, nextTools);
+      } finally {
+        state.busy = false;
+        rerender();
+      }
+    });
+    return saveChain;
+  }
+
   async function saveToolsList(ctx, nextTools) {
     await ctx.save({ customTools: nextTools });
   }
@@ -1199,25 +1218,25 @@
           el('button', {
             type: 'button',
             className: 'custom-tool-link-btn is-danger',
+            disabled: state.busy,
             textContent: msg.remove,
-            onClick: async () => {
-              const nextTools = tools.filter((t) => t.id !== tool.id);
+            onClick: () => mutateToolsList(ctx, (current) => {
               if (state.editingId === tool.id) {
                 state.open = false;
                 state.editingId = '';
               }
-              await saveToolsList(ctx, nextTools);
-            }
+              return current.filter((t) => t.id !== tool.id);
+            })
           }),
           el('input', {
             type: 'checkbox',
             className: 'tool-preference-toggle',
             checked: tool.enabled !== false,
+            disabled: state.busy,
             'aria-label': msg.toggleAria(tool.name),
-            onChange: async (e) => {
+            onChange: (e) => {
               const enabled = Boolean(e.target.checked);
-              const nextTools = tools.map((t) => (t.id === tool.id ? { ...t, enabled } : t));
-              await saveToolsList(ctx, nextTools);
+              void mutateToolsList(ctx, (current) => current.map((t) => (t.id === tool.id ? { ...t, enabled } : t)));
             }
           })
         )

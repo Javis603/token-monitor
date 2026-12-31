@@ -106,12 +106,15 @@ function normalizeAllTimeSince(value, fallback = DEFAULT_ALL_TIME_SINCE) {
 }
 
 function usageConfigFromSettings(settings = {}, context = {}) {
+  const clients = clientsCsvForSetting(settings.clients);
   const customTools = require('../shared/customTools').normalizeTools(settings.customTools)
     .filter(tool => tool.enabled).map(({ icon, name, ...tool }) => ({ ...tool, name: tool.id }));
-  const liveCustom = customTools.length && context.watchTriggersCollection;
+  // Only override the global polling interval when custom tools are the sole
+  // active source, so built-in clients keep their normal cadence and idle rules.
+  const customOnlyLive = !clients && customTools.length && context.watchTriggersCollection;
   return {
     ...(customTools.length ? { customTools } : {}),
-    clients: clientsCsvForSetting(settings.clients),
+    clients,
     codexDotsEnabled: settings.codexDotsEnabled === true,
     codexCloudEnabled: settings.codexCloudEnabled === true,
     codexDotsVisible: settings.codexDotsVisible !== false,
@@ -121,7 +124,7 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     deviceId: settings.deviceId || context.defaultDeviceId,
     agentVersion: context.agentVersion,
     agentRuntime: context.agentRuntime || 'electron-widget',
-    intervalMs: liveCustom ? (customTools.some(t => !['api', 'clidex'].includes(t.source)) ? 5000 : 30000)
+    intervalMs: customOnlyLive ? (customTools.some(t => !['api', 'clidex'].includes(t.source)) ? 5000 : 30000)
       : context.intervalMs ?? settings.collectionIntervalMs,
     historyEnabled: settings.historyEnabled !== false,
     dailyHistoryArchiveEnabled: settings.sessionUsageArchiveEnabled !== false,
@@ -134,7 +137,7 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     // default and the TOKEN_MONITOR_WATCH_POLLING override.
     watchUsePolling: context.watchUsePolling,
     watchTriggersCollection: context.watchTriggersCollection !== false,
-    intervalRequiresActivity: !customTools.length && Boolean(context.intervalRequiresActivity),
+    intervalRequiresActivity: !customOnlyLive && Boolean(context.intervalRequiresActivity),
     watchDebounceMs: Number(context.watchDebounceMs || 1500),
     deferAntigravityStartupSync: context.deferAntigravityStartupSync === true,
     wslScanEnabled: settings.wslScanEnabled === true,

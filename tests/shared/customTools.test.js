@@ -254,5 +254,55 @@ test('collectUsageOnce merges custom tools into periods and history without doub
     // Calling includeCustomTools with no rows should be a safe no-op.
     await includeCustomTools(second, { customTools: [] });
     assert.equal(second.allTime.totalTokens, 1200);
+
+    // Regression: valid zero-usage rows clear previous totals instead of throwing no-match.
+    fs.writeFileSync(filePath, JSON.stringify({
+      records: [{ occurred_at: `${today}T03:00:00`, model: 'custom-model', tokens: 0, cost: 0 }]
+    }));
+    cache.get(SAMPLE_ID).at = 0;
+    const cleared = await runOnce();
+    assert.equal(cleared.today.totalTokens, 0);
+    assert.equal(cleared.allTime.totalTokens, 0);
+  });
+});
+
+test('total-only custom sources preserve unclassifiedTokens and native history failure is not overwritten', async () => {
+  await withTempDir(async (dir) => {
+    const filePath = path.join(dir, 'total-only.json');
+    const today = localDayKey(new Date());
+    fs.writeFileSync(filePath, JSON.stringify([
+      { ts: `${today}T04:00:00`, model: 'my-model', total: 100, cost: 0.01 }
+    ]));
+    const tool = normalizeTool({
+      id: SAMPLE_ID,
+      name: 'Total Only',
+      source: 'file',
+      location: filePath,
+      fields: { time: 'ts', model: 'model', total: 'total', cost: 'cost' }
+    });
+    const rows = await scanTool(tool);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].unclassifiedTokens, 100);
+
+    // When built-in clients are active and summary.history is absent (native history failed),
+    // includeCustomTools must not overwrite it with a custom-only history.
+    const failedNative = {
+      periodWindows: { today: { key: today } },
+      today: { totalTokens: 0, costUsd: 0, models: {}, clients: {} },
+      month: { totalTokens: 0, costUsd: 0, models: {}, clients: {} },
+      allTime: { totalTokens: 0, costUsd: 0, models: {}, clients: {} },
+      nativeRangeWindows: {},
+      nativeRanges: {},
+      trackedClients: ['codex']
+    };
+    await includeCustomTools(failedNative, {
+      clients: 'codex',
+      customTools: [tool],
+      includeHistory: true,
+      historyEnabled: true
+    });
+    assert.equal(failedNative.today.totalTokens, 100);
+    assert.equal(failedNative.today.unclassifiedTokens, 100);
+    assert.equal(failedNative.history, undefined);
   });
 });

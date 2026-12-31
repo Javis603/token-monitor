@@ -176,11 +176,13 @@ async function readRows(tool, signal, cache) {
   return rows;
 }
 
-/** @param {Tool} tool @param {Dict[]} raw */
-function parseRows(tool, raw) {
+/** @param {Tool} tool @param {Dict[]} raw @param {{ matched?: number }} [meta] */
+function parseRows(tool, raw, meta) {
   const fields = tool.source === 'clidex' ? { ...clidexFields, key: '' } : tool.fields;
+  const hasComponents = Boolean(fields.input || fields.output || fields.read || fields.write);
   const seen = new Map();
   const rows = [];
+  let matched = 0;
   for (const item of raw) {
     const field = (/** @type {keyof typeof fields} */ key) => get(item, fields[key]);
     const time = field('time');
@@ -188,23 +190,37 @@ function parseRows(tool, raw) {
     const date = /^\d{10,13}$/.test(String(time)) ? new Date(Number(time) * (Number(time) < 1e11 ? 1000 : 1))
       : new Date(/^\d{4}-\d{2}-\d{2}$/.test(String(time)) ? time + 'T12:00:00' : time);
     if (!Number.isFinite(date.getTime())) continue;
-    const input = Number(field('input') ?? 0);
-    const outputTokens = Number(field('output') ?? 0);
-    const cacheReadTokens = Number(field('read') ?? 0);
-    const cacheWriteTokens = Number(field('write') ?? 0);
-    const totalTokens = Number(field('total') ?? (input + outputTokens + cacheReadTokens + cacheWriteTokens));
+    const rawInput = field('input');
+    const rawOutput = field('output');
+    const rawRead = field('read');
+    const rawWrite = field('write');
+    const rawTotal = field('total');
+    if (rawInput == null && rawOutput == null && rawTotal == null) continue;
+    const input = Number(rawInput ?? 0);
+    const outputTokens = Number(rawOutput ?? 0);
+    const cacheReadTokens = Number(rawRead ?? 0);
+    const cacheWriteTokens = Number(rawWrite ?? 0);
+    const totalTokens = Number(rawTotal ?? (input + outputTokens + cacheReadTokens + cacheWriteTokens));
     const cost = field('cost');
     const costUsd = Number(cost ?? 0);
     const model = String(field('model') || 'unknown').trim().toLowerCase();
-    if ((!totalTokens && !costUsd) || ![input, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens].every(n => Number.isSafeInteger(n) && n >= 0)
+    if (![input, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens].every(n => Number.isSafeInteger(n) && n >= 0)
       || outputTokens + cacheReadTokens + cacheWriteTokens > totalTokens || !Number.isFinite(costUsd) || costUsd < 0
       || !model || model.length > 160 || model in Object.prototype) continue;
-    const row = { client: tool.id, model, date: localDayKey(date), totalTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-      costUsd, unpricedTokens: cost == null ? totalTokens : 0, messageCount: 1 };
+    matched += 1;
+    if (!totalTokens && !costUsd) continue;
+    const row = {
+      client: tool.id, model, date: localDayKey(date), totalTokens,
+      ...(hasComponents
+        ? { outputTokens, cacheReadTokens, cacheWriteTokens }
+        : { unclassifiedTokens: totalTokens }),
+      costUsd, unpricedTokens: cost == null ? totalTokens : 0, messageCount: 1
+    };
     const key = field('key');
     if (key != null && key !== '') seen.set(String(key), row);
     else rows.push(row);
   }
+  if (meta) meta.matched = matched;
   return rows.concat([...seen.values()]);
 }
 
@@ -212,8 +228,9 @@ function parseRows(tool, raw) {
 async function scanTool(tool, cache = {}, signal) {
   const deadline = AbortSignal.timeout(tool.source === 'clidex' ? 60000 : 10000);
   const raw = await readRows(tool, signal ? AbortSignal.any([signal, deadline]) : deadline, cache);
-  const rows = parseRows(tool, raw);
-  if (raw.length && !rows.length) throw Error('no-match');
+  const meta = { matched: 0 };
+  const rows = parseRows(tool, raw, meta);
+  if (raw.length && !meta.matched) throw Error('no-match');
   return rows;
 }
 
@@ -234,9 +251,16 @@ function graphFromRows(rows) {
   const days = new Map();
   for (const row of rows) {
     const clients = days.get(row.date) || [];
-    const { totalTokens, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } = row;
-    clients.push({ client: row.client, model: row.model, cost: row.costUsd, unpricedTokens: row.unpricedTokens, messages: 1,
-      tokens: { input: totalTokens - output - cacheRead - cacheWrite, output, cacheRead, cacheWrite } });
+    const { totalTokens, outputTokens: output = 0, cacheReadTokens: cacheRead = 0, cacheWriteTokens: cacheWrite = 0, unclassifiedTokens } = row;
+    clients.push({
+      client: row.client,
+      model: row.model,
+      cost: row.costUsd,
+      unpricedTokens: row.unpricedTokens,
+      messages: 1,
+      ...(unclassifiedTokens ? { tokenComponentsAvailable: false, unclassifiedTokens } : {}),
+      tokens: { input: totalTokens - output - cacheRead - cacheWrite, output, cacheRead, cacheWrite }
+    });
     days.set(row.date, clients);
   }
   return parseGraphResult({ contributions: Array.from(days, ([date, clients]) => ({ date, clients })) });
@@ -269,15 +293,40 @@ async function includeCustomTools(summary, options) {
     for (const row of entry.rows) if (row.date <= todayKey) rows.push(row);
   }
   if (!rows.length) return;
-  const period = (/** @type {string} */ start, end = todayKey) =>
-    extractUsageFromTokscale({ entries: rows.filter(r => r.date >= start && r.date <= end) });
-  summary.today = mergePeriods(summary.today, period(todayKey));
+  const period = (/** @type {string} */ start, end = todayKey) => {
+    const matched = rows.filter(r => r.date >= start && r.date <= end);
+    const built = extractUsageFromTokscale({ entries: matched });
+    const unclassified = matched.reduce((sum, r) => sum + (r.unclassifiedTokens || 0), 0);
+    if (unclassified > 0) {
+      built.unclassifiedTokens = unclassified;
+      built.capabilities.tokenComponents = false;
+      /** @type {Record<string, number>} */
+      const clientUnclassified = built.clientUnclassifiedTokens;
+      /** @type {Record<string, number>} */
+      const modelUnclassified = built.modelUnclassifiedTokens;
+      for (const r of matched) {
+        if (!r.unclassifiedTokens) continue;
+        clientUnclassified[r.client] = (clientUnclassified[r.client] || 0) + r.unclassifiedTokens;
+        modelUnclassified[r.model] = (modelUnclassified[r.model] || 0) + r.unclassifiedTokens;
+      }
+    }
+    return built;
+  };
+  const todayOverlay = period(todayKey);
+  if (todayOverlay.totalTokens > 0 || todayOverlay.costUsd > 0) {
+    Object.defineProperty(summary, '_customTodayOverlay', { value: todayOverlay, enumerable: false, configurable: true });
+  }
+  summary.today = mergePeriods(summary.today, todayOverlay);
   summary.month = mergePeriods(summary.month, period(todayKey.slice(0, 7) + '-01'));
   summary.allTime = mergePeriods(summary.allTime, period(options.allTimeSince || ''));
   for (const [key, window] of Object.entries(summary.nativeRangeWindows || {})) {
     summary.nativeRanges[key] = mergePeriods(summary.nativeRanges[key], period(window.start, window.end));
   }
-  if (options.historyEnabled !== false && (options.includeHistory || options.historyBaseline)) {
+  // Only synthesize custom-only history when no built-in clients are tracked;
+  // otherwise a missing summary.history signals a native history failure and
+  // must stay absent so deviceState preserves its retained native history.
+  const hasBuiltInClients = Boolean(String(options.clients || '').trim());
+  if (options.historyEnabled !== false && (options.includeHistory || options.historyBaseline) && (summary.history || !hasBuiltInClients)) {
     const range = { todayKey, capDays: options.historyCapDays };
     const history = normalizeHistory(graphFromRows(rows), range);
     summary.history = summary.history ? mergeHistories([summary.history, history], range) : history;

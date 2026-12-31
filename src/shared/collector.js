@@ -3284,9 +3284,13 @@ function startCollector(options) {
           // The scanner window owns the date, even if the OS timezone changes
           // while the runtime awaits its archive/presentation transform.
           const visibleDateKey = summary.periodWindows.today.key;
-          const retainedToday = tickLocalView?.sessionKeys?.length
-            ? applyPeriodDelta(visibleSummary.today, emptyPeriod(), tickLocalView.today)
+          const customTodayOverlay = /** @type {any} */ (summary)._customTodayOverlay;
+          const nativeVisibleToday = customTodayOverlay
+            ? applyPeriodDelta(visibleSummary.today, customTodayOverlay, emptyPeriod())
             : visibleSummary.today;
+          const retainedToday = tickLocalView?.sessionKeys?.length
+            ? applyPeriodDelta(nativeVisibleToday, emptyPeriod(), tickLocalView.today)
+            : nativeVisibleToday;
           const retainedLive = retainLiveDailyHistory(retainedToday, {
             ...(options.dailyHistoryArchiveOptions || {}),
             liveDays: liveDailyHistoryDays,

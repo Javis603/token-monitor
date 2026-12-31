@@ -13631,6 +13631,7 @@ body.floating-bubble-collapsed-right .subscription-sheet-host.is-open .subscript
 .custom-tool-file-hidden { display: none; }
 .custom-tool-btn { height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid rgba(var(--line-rgb), 0.22); background: rgba(var(--overlay-rgb), 0.04); color: var(--text); font-size: 0.6875rem; cursor: pointer; }
 .custom-tool-btn:hover:not(:disabled) { background: rgba(var(--overlay-rgb), 0.09); }
+.custom-tool-btn:focus-visible, .custom-tool-link-btn:focus-visible, .custom-tool-chip:focus-visible { outline: 2px solid var(--accent, #6366f1); outline-offset: 1px; }
 .custom-tool-btn:disabled { opacity: 0.5; cursor: default; }
 .custom-tool-btn.is-primary { border-color: rgba(var(--accent-rgb, 99, 102, 241), 0.45); background: rgba(var(--accent-rgb, 99, 102, 241), 0.16); font-weight: 500; }
 .custom-tool-link-btn { padding: 2px 5px; border: 0; background: none; color: var(--muted); font-size: 0.6875rem; cursor: pointer; border-radius: 4px; white-space: nowrap; flex-shrink: 0; }
