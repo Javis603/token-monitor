@@ -381,10 +381,10 @@ test('the guard moves both quit flags together, in the same direction', () => {
   // quitRequested predates the forced exit and on its own is already enough to
   // make requestAppQuit return early forever, so it cannot be left behind.
   for (const [role, value] of [['claim', 'true'], ['release', 'false']]) {
-    const line = block.split('\n').find((candidate) => candidate.trimStart().startsWith(`${role}:`));
-    assert.ok(line, `${role} has to be wired`);
-    assert.match(line, new RegExp(`quitRequested = ${value}`));
-    assert.match(line, new RegExp(`skipForcedQuit = ${value}`));
+    const callback = block.match(new RegExp(`${role}: \\(\\) => \\{[^}]*\\}`))?.[0];
+    assert.ok(callback, `${role} has to be wired`);
+    assert.match(callback, new RegExp(`quitRequested = ${value}`));
+    assert.match(callback, new RegExp(`skipForcedQuit = ${value}`));
   }
 });
 

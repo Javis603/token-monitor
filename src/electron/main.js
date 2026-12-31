@@ -6312,8 +6312,8 @@ let skipForcedQuit = false;
 
 // An install request stands the forced exit down, and quitAndInstall() never
 // reports back whether the installer actually took over. The guard owns that
-// unconfirmed window; these two flags are all it touches here. See
-// updateInstallQuit.js for why the claim expires and what promotes it.
+// unconfirmed window. See updateInstallQuit.js for why the claim expires
+// and what promotes it.
 // Set once the hand-off listener is actually attached; see the guard's watchdog.
 let updateHandoffObserved = false;
 
@@ -6321,7 +6321,11 @@ const updateInstallQuit = createUpdateInstallQuitGuard({
   ...updateInstallQuitPolicy(),
   watchdogEnabled: () => updateHandoffObserved,
   claim: () => { quitRequested = true; skipForcedQuit = true; },
-  release: () => { quitRequested = false; skipForcedQuit = false; },
+  release: () => {
+    quitRequested = false;
+    skipForcedQuit = false;
+    syncVisibleCollection();
+  },
   onStalled: () => {
     // The bound is far enough out that reaching it means the install genuinely
     // stalled, which is exactly what the user is looking at: they pressed Install
