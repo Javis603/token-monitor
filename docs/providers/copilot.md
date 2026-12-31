@@ -1,11 +1,18 @@
 ---
 ids: [copilot]
-summary: Copilot account slots, enterprise identity, legacy imports and device-flow login.
+summary: Copilot CLI turn state, account slots, enterprise identity, legacy imports and device-flow login.
 read_when:
+  - Changing how Copilot CLI sessions report running or completed turns
   - Changing Copilot quota collection, saved accounts, enterprise hosts or browser sign-in
 ---
 
 # GitHub Copilot
+
+## CLI turn state
+
+For recent usage, read the latest main-agent turn boundary in `session-state/<id>/events.jsonl` or the older `session-state/<id>.jsonl` under the same Copilot home as the scanner. A new turn reopens a completed session. Usage checkpoints, hooks, replay copies and subagent turns leave the main turn unchanged. Keep the scanner's timestamps and token counts. If the journal is unavailable or the bounded tail contains no reliable boundary, use the shared recency fallback.
+
+## Quota accounts
 
 Copilot uses the shared account-slot panel for pasted OAuth tokens and browser device-flow sign-in. Each saved slot owns its token and optional non-secret enterprise host. Rename, pause, reorder, replace and remove use the shared slot service. A replacement proven to belong to another GitHub identity must be added as a separate account.
 
