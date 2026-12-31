@@ -23,9 +23,9 @@ async function startHelper(t) {
   const user32 = require('koffi').load('user32.dll');
   const createWindow = user32.func('intptr_t __stdcall CreateWindowExW(uint32_t ex, str16 cls, str16 name, uint32_t style, int x, int y, int width, int height, intptr_t parent, intptr_t menu, intptr_t instance, intptr_t data)');
   const destroyWindow = user32.func('bool __stdcall DestroyWindow(intptr_t hwnd)');
-  // A tool window that takes no focus, like the dock's own.
+  // A tool window that takes no focus, like the dock's own. SS_NOTIFY has it take input.
   const open = () => {
-    const hwnd = createWindow(0x08000080, 'Static', 'Token Monitor test', 0x80000000, 0, 0, 80, 200, 0, 0, 0, 0);
+    const hwnd = createWindow(0x08000080, 'Static', 'Token Monitor test', 0x80000100, 0, 0, 80, 200, 0, 0, 0, 0);
     assert.ok(hwnd);
     return hwnd;
   };
@@ -120,4 +120,29 @@ test('the backdrop follows its content window without being told', { skip: proce
     assert.deepEqual(rect(glass), rect(rail));
     assert.equal(isWindowVisible(glass), true);
   }
+});
+
+// A card's glass covers the work area's whole height, and with it a rail along the top or
+// bottom. The card's region leaves that rail its input, which its glass must not take.
+test('the backdrop passes input outside its content window on to what lies beneath', { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
+  const helper = await startHelper(t);
+  if (!helper) return;
+  const { user32, open, destroyWindow, next, update } = helper;
+  const koffi = require('koffi');
+  const point = koffi.struct({ x: 'long', y: 'long' });
+  const windowFromPoint = user32.func('__stdcall', 'WindowFromPoint', 'intptr_t', [point]);
+  const setWindowPos = user32.func('bool __stdcall SetWindowPos(intptr_t hwnd, intptr_t after, int x, int y, int width, int height, uint32_t flags)');
+  const isWindowVisible = user32.func('bool __stdcall IsWindowVisible(intptr_t hwnd)');
+  const setWindowRgn = user32.func('int __stdcall SetWindowRgn(intptr_t hwnd, intptr_t region, bool redraw)');
+  const createRectRgn = koffi.load('gdi32.dll').func('intptr_t __stdcall CreateRectRgn(int left, int top, int right, int bottom)');
+  const rail = open();
+  const card = open();
+  t.after(() => { destroyWindow(card); destroyWindow(rail); });
+  for (const hwnd of [rail, card]) setWindowPos(hwnd, -1, 0, 0, 0, 0, 0x40 | 0x10 | 0x2 | 0x1); // Topmost and shown, not activated.
+  setWindowRgn(card, createRectRgn(0, 0, 80, 100), false);
+  update('card', card, '0');
+  const glass = Number((await next()).hwnd);
+  assert.equal(isWindowVisible(glass), true);
+  assert.equal(Number(windowFromPoint({ x: 40, y: 50 })), Number(card));
+  assert.equal(Number(windowFromPoint({ x: 40, y: 150 })), Number(rail));
 });
