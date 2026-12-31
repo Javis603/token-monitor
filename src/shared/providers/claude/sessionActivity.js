@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { processStarts } = require('../../processStarts');
 const { readLinuxPidDomain, readLinuxProcessStarts } = require('./linuxProcessIdentity');
-const { resolveClaudeConfigDir, claudeSessionRoots } = require('./paths');
+const { claudeConfigDirs } = require('./paths');
 const { claudeProbeDir, isClaudeProbeCwd } = require('./probe');
 const { isSafeSessionId } = require('../../sessionFiles');
 const { readT3Activity } = require('../../t3/sessionActivity');
@@ -51,28 +51,29 @@ async function readSessionActivity(sessionIds, options = {}) {
   const result = new Map();
   if (sessionIds?.size === 0 || options.scopedHome) return result;
   const platform = options.platform || process.platform;
-  const root = path.join(resolveClaudeConfigDir({ ...options, homeDir: options.homeDir || os.homedir() }), 'sessions');
-  let names;
-  try { names = fs.readdirSync(root); } catch (_) { return result; }
-  names = names.filter((name) => /^[1-9]\d*\.json$/.test(name)).sort().slice(0, 256);
-  if (!names.length) return result;
+  const files = claudeConfigDirs({ ...options, homeDir: options.homeDir || os.homedir() }).flatMap((dir) => {
+    const root = path.join(dir, 'sessions');
+    try {
+      return fs.readdirSync(root).filter((name) => /^[1-9]\d*\.json$/.test(name)).sort().slice(0, 256)
+        .map((name) => path.join(root, name));
+    } catch (_) { return []; }
+  });
+  if (!files.length) return result;
   const pidDomain = platform === 'linux'
     ? readLinuxPidDomain({ procRoot: options.linuxProcRoot, machineIdFile: options.linuxMachineIdFile })
     : platform;
   if (!pidDomain) return result;
   const probeDir = claudeProbeDir(options);
   const candidates = [];
-  for (const name of names) {
-    if (!/^[1-9]\d*\.json$/.test(name)) continue;
+  for (const file of files) {
     try {
-      const file = path.join(root, name);
       const stat = fs.lstatSync(file);
       if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) continue;
       const record = readRegistryRecord(file);
       if (!record || isClaudeProbeCwd(record.cwd, probeDir)) continue;
       const pid = record.pid;
       if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2147483647
-        || `${pid}.json` !== name || !isSafeSessionId(record.sessionId)
+        || `${pid}.json` !== path.basename(file) || !isSafeSessionId(record.sessionId)
         || (sessionIds && !sessionIds.has(record.sessionId))
         || record.pidDomain !== pidDomain) continue;
       const state = registryState(record);
@@ -151,12 +152,12 @@ function projectSessionActivity(summary, readings, now = Date.now(), nativeSessi
   return next;
 }
 
-// Native metadata is optional. Probe only main transcripts in the configured
-// root and immediate project folders, never the recursive historical tree.
-function activityFiles(roots, ids) {
+// Native metadata is optional. Probe only main transcripts in each profile's
+// roots and immediate project folders, never the recursive historical tree.
+function activityFiles(configDirs, ids) {
   const found = new Map();
   if (!ids.size) return found;
-  for (const root of [roots.projects, roots.transcripts]) {
+  for (const root of configDirs.flatMap((dir) => [path.join(dir, 'projects'), path.join(dir, 'transcripts')])) {
     let dirs;
     try {
       dirs = [root, ...fs.readdirSync(root, { withFileTypes: true })
@@ -182,8 +183,7 @@ async function readSummaryActivity(summary, options = {}) {
   }
   const ids = new Set([...readings].filter(([id, reading]) => !hasKnownSession(summary, 'claude', id, 'today', false)
     && ['running', 'waiting'].includes(reading.state)).map(([id]) => id));
-  const roots = claudeSessionRoots({ ...options, homeDir: options.homeDir || os.homedir(), useEnvRoots: !options.scopedHome });
-  const files = activityFiles(roots, ids);
+  const files = activityFiles(claudeConfigDirs({ ...options, homeDir: options.homeDir || os.homedir(), useEnvRoots: !options.scopedHome }), ids);
   const titles = readT3SessionMeta(ids, { ...options, driver: 'claudeAgent' });
   const sessions = {};
   for (const id of ids) {
@@ -205,8 +205,8 @@ function projectActivity(summary, activity, now) {
 }
 
 function activityWatchTargets(options) {
-  const config = path.resolve(resolveClaudeConfigDir({ ...options, homeDir: options.homeDir || os.homedir() }));
-  return [{ target: path.join(config, 'sessions'), floor: config, kind: 'pid-registry' }];
+  return claudeConfigDirs({ ...options, homeDir: options.homeDir || os.homedir() })
+    .map((config) => ({ target: path.join(config, 'sessions'), floor: config, kind: 'pid-registry' }));
 }
 
 module.exports = { projectSessionActivity, readSessionActivity, readSummaryActivity,

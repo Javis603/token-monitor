@@ -64,7 +64,7 @@ const {
   WATCH_REFUSAL_CODES
 } = require('./watchPolicy');
 const { createSessionActivityScheduler } = require('./sessionActivityScheduler');
-const { activityWatchSources, activityClientsForPath, comparablePath } = require('./sessionActivityWatch');
+const { activityWatchSources, activityClientsForPath, isActivityRegistryPath, comparablePath } = require('./sessionActivityWatch');
 const { readT3AntigravityContextStamp } = require('./t3/sessionMetadata');
 const {
   NATIVE_RANGE_NAMES, nativeRangeStart, nativeRangePastDays, planScanWindows, readScanWindows
@@ -3766,6 +3766,7 @@ function startCollector(options) {
       if (activityClients.length || eventClients.some(isSessionActivityClient)) {
         activityScheduler?.request();
       }
+      if (isActivityRegistryPath(filePath, activitySources)) return;
       // T3 also writes activity and other providers to this database. Refresh
       // Antigravity usage metadata only when its context projection changes.
       const contextFile = t3ContextFiles.get(eventPath);

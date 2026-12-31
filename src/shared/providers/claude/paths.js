@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
 
@@ -42,4 +43,17 @@ function claudeExtraSessionRoots(options = {}) {
   return [...new Set([...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir)))];
 }
 
-module.exports = { claudeExtraSessionRoots, claudeSessionRoots, resolveClaudeConfigDir };
+// Every profile whose live registry can describe a session here: the primary
+// config dir, then each extra root. An extra root may name a config dir or its
+// `projects/`; the registry is a sibling of the latter. A config dir can itself
+// be named `projects`, and then it holds its own registry. The path is used as
+// written, because a second profile can link `projects/` to the primary one
+// while keeping its own registry.
+function claudeConfigDirs(options = {}) {
+  const lane = (options.platform || process.platform) === 'win32' ? /^(projects|transcripts)$/i : /^(projects|transcripts)$/;
+  const isLane = (dir) => lane.test(path.basename(dir)) && !fs.existsSync(path.join(dir, 'sessions'));
+  const extra = claudeExtraSessionRoots(options).map((dir) => (isLane(dir) ? path.dirname(dir) : dir));
+  return [...new Set([path.resolve(resolveClaudeConfigDir(options)), ...extra])];
+}
+
+module.exports = { claudeConfigDirs, claudeExtraSessionRoots, claudeSessionRoots, resolveClaudeConfigDir };

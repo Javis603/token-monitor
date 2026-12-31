@@ -308,6 +308,62 @@ test('registry ignores partial, oversized, symlink and missing files, and uses t
   }
 });
 
+for (const [label, extraRoot] of [['config dir', ''], ['projects dir', 'projects']]) {
+  test(`registries of further profiles are read and watched from a custom ${label}`, async (t) => {
+    const f = fixture(t);
+    f.write({ status: 'busy' });
+    const second = path.join(f.home, '.claude-second');
+    fs.mkdirSync(path.join(second, 'sessions'), { recursive: true });
+    fs.mkdirSync(path.join(second, 'projects', 'project'), { recursive: true });
+    fs.writeFileSync(path.join(second, 'projects', 'project', 'second-session.jsonl'),
+      JSON.stringify({ type: 'custom-title', customTitle: 'Second profile', sessionId: 'second-session' }) + '\n');
+    // Same PID in both registries: each record is judged by its own file.
+    fs.writeFileSync(path.join(second, 'sessions', '1234.json'), JSON.stringify({
+      ...JSON.parse(fs.readFileSync(path.join(f.root, '1234.json'), 'utf8')), sessionId: 'second-session', status: 'waiting'
+    }));
+    const dir = path.join(second, extraRoot);
+    assert.deepEqual([...(await activity.readSessionActivity(null, f.options)).keys()], ['test-session']);
+    for (const extra of [{ customScanPaths: { claude: [dir] } }, { env: { TOKSCALE_EXTRA_DIRS: `claude:${dir}` } }]) {
+      const options = { ...f.options, ...extra };
+      const readings = await activity.readSessionActivity(null, options);
+      assert.deepEqual([...readings].map(([id, row]) => [id, row.state]), [['test-session', 'running'], ['second-session', 'waiting']]);
+      assert.equal((await activity.readSummaryActivity({}, options)).sessions['claude:second-session'].title, 'Second profile');
+      assert.deepEqual(activity.activityWatchTargets(options).map((row) => row.target), [f.root, path.join(second, 'sessions')]);
+      assert.equal((await activity.readSessionActivity(null, { ...options, scopedHome: true })).size, 0);
+    }
+  });
+}
+
+test('a Windows projects path finds its profile whatever its case', () => {
+  const profile = path.resolve('/profiles/work');
+  const targets = (platform, name) => activity.activityWatchTargets({
+    homeDir: path.resolve('/home'), env: {}, platform, customScanPaths: { claude: [path.join(profile, name)] }
+  }).slice(1).map((row) => row.target);
+  assert.deepEqual(targets('win32', 'PROJECTS'), [path.join(profile, 'sessions')]);
+  assert.deepEqual(targets('linux', 'PROJECTS'), [path.join(profile, 'PROJECTS', 'sessions')]);
+});
+
+for (const [platform, name] of [['darwin', 'projects'], ['win32', 'Projects']]) {
+  test(`a ${platform} profile whose config dir is itself named ${name} keeps its own registry`, async (t) => {
+    const f = fixture(t);
+    f.write({ status: 'busy', pidDomain: platform });
+    const profile = path.join(f.home, 'work', name);
+    fs.mkdirSync(path.join(profile, 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(profile, 'sessions', '1234.json'), JSON.stringify({
+      ...JSON.parse(fs.readFileSync(path.join(f.root, '1234.json'), 'utf8')), sessionId: 'second-session'
+    }));
+    const options = { ...f.options, platform, customScanPaths: { claude: [profile] } };
+    assert.deepEqual(activity.activityWatchTargets(options).map((row) => row.target), [f.root, path.join(profile, 'sessions')]);
+    assert.ok((await activity.readSessionActivity(null, options)).has('second-session'));
+  });
+}
+
+test('a missing extra profile leaves the primary registry readable', async (t) => {
+  const f = fixture(t);
+  f.write();
+  assert.equal((await f.read({ customScanPaths: { claude: [path.join(f.home, 'absent')] } })).get('test-session').state, 'waiting');
+});
+
 test('newest live process wins when a resumed session has two records', async (t) => {
   const f = fixture(t);
   f.write();
@@ -811,11 +867,21 @@ test('collector patch observers receive state changes without a usage publicatio
   assert.ok(JSON.stringify(patches[0]).length < 500);
 });
 
-test('the existing watcher routes registry changes into activity without scheduling token scans', async (t) => {
+for (const custom of [false, true]) test(`the existing watcher routes ${custom ? 'custom profile ' : ''}registry changes into activity without scheduling token scans`, async (t) => {
   const activityTimers = controlledActivityTimers();
   const { EventEmitter } = require('node:events');
   const chokidar = require('../../src/shared/fileWatcher');
-  const f = fixture(t); f.write();
+  const f = fixture(t);
+  const second = path.join(f.home, '.claude-second');
+  if (custom) {
+    fs.mkdirSync(path.join(second, 'sessions'), { recursive: true });
+    f.root = path.join(second, 'sessions');
+  }
+  const write = (extra) => {
+    f.write(extra);
+    if (custom) fs.renameSync(path.join(f.home, '.claude', 'sessions', '1234.json'), path.join(f.root, '1234.json'));
+  };
+  write();
   const original = chokidar.watch;
   const prior = process.env.TOKEN_MONITOR_WATCH_IN_PROCESS;
   process.env.TOKEN_MONITOR_WATCH_IN_PROCESS = '1';
@@ -828,9 +894,9 @@ test('the existing watcher routes registry changes into activity without schedul
   const collector = require('../../src/shared/collector').startCollector({
     clients: 'claude', allTimeSince: '2024-01-01', deviceId: 'test', agentVersion: 'test',
     historyEnabled: false, limitsEnabled: false, projectsEnabled: false,
-    watchEnabled: true, watchTriggersCollection: true, intervalMs: 300_000,
+    watchEnabled: true, watchTriggersCollection: true, watchDebounceMs: 1, intervalMs: 300_000,
     codexLocalUsageEnabled: false, anchorPersistenceEnabled: false,
-    homeDir: f.home, platform: 'darwin', env: {},
+    homeDir: f.home, platform: 'darwin', env: {}, ...(custom ? { customScanPaths: { claude: [second] } } : {}),
     sessionMetadataDeps: { readProcessStarts: f.options.readProcessStarts, t3DbPaths: [] },
     sessionActivityTimers: activityTimers.timers,
     runTokscale: async () => { scans++; return { entries: [{ client: 'claude', sessionId: 'test-session', model: 'claude-sonnet-4-6', input: 100, output: 0, cost: 0 }] }; },
@@ -843,17 +909,19 @@ test('the existing watcher routes registry changes into activity without schedul
   const registryRoot = require('../../src/shared/clientSources').canonicalWatchPath(f.root);
   const registry = path.join(registryRoot, '1234.json');
   assert.equal(watchOptions.ignored(registry), false);
-  assert.equal(watchOptions.ignored(path.join(registryRoot, 'secret.json')), true);
+  if (!custom) assert.equal(watchOptions.ignored(path.join(registryRoot, 'secret.json')), true);
   assert.equal(activityTimers.pendingDelay(), 3000, 'startup reconciliation arm begins at three seconds');
   const [startupTimer] = activityTimers.armedTimers();
-  f.write({ status: 'busy' });
+  write({ status: 'busy' });
   watcher.emit('all', 'change', registry);
   watcher.emit('all', 'change', registry);
   assert.equal(activityTimers.armedCount(), 1, 'each registry event must cancel the prior timer before re-arming');
   assert.equal(activityTimers.isArmed(startupTimer), false, 'registry events clear the 3000 ms startup timer');
   assert.ok(activityTimers.pendingDelay() <= 500, 'registry events replace the startup timer with the short watcher-request debounce');
   activityTimers.fireDue();
-  const patch = await changed; await collector.whenIdle();
+  const patch = await changed;
+  await new Promise(resolve => setTimeout(resolve, 50)); // outlast the scan debounce
+  await collector.whenIdle();
   assert.equal(scans, 3); assert.equal(updates, 1);
   assert.deepEqual(patch.observations.map(row => row.liveActivity.state), ['running']);
   collector.stop(); watcher.emit('all', 'change', registry);
