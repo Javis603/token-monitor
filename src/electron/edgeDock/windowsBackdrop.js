@@ -11,6 +11,12 @@ function helperPathFor(app, resourcesPath = process.resourcesPath) {
     : path.resolve(__dirname, '../../..', 'build/windows-dock/TokenMonitor.DockBackdrop.exe');
 }
 
+// The helper serves every surface for as long as the dock runs, so losing it once must
+// not cost the glass for good. One that keeps failing is given up.
+const RESTART_DELAY_MS = 1000;
+const MAX_RESTARTS = 3;
+const HEALTHY_MS = 60 * 1000;
+
 // HostBackdrop is one native Windows material, independent of the main window's
 // Acrylic/Accent choice. This service owns one helper, not one CLR per surface.
 function createWindowsDockBackdrop({
@@ -25,13 +31,17 @@ function createWindowsDockBackdrop({
   let nextId = 0;
   let startupTimer = null;
   let flushScheduled = false;
-  let blocked = false;
+  let writing = false;
+  let startedAt = 0;
+  let restarts = 0;
+  let restartTimer = null;
   const pending = new Map();
 
-  function fail(error) {
+  function fail(error, recoverable = true) {
     if (failed) return;
     failed = true;
     ready = false;
+    writing = false;
     clearTimeout(startupTimer);
     pending.clear();
     const previous = child;
@@ -40,17 +50,34 @@ function createWindowsDockBackdrop({
     previous?.kill();
     logger(`[edge-dock] Windows HostBackdrop unavailable: ${error.message}; using tinted surfaces`);
     for (const surface of surfaces.values()) surface.onMaterial(false);
+    if (Date.now() - startedAt >= HEALTHY_MS) restarts = 0;
+    if (!recoverable || restarts >= MAX_RESTARTS) return;
+    restarts += 1;
+    restartTimer = setTimeout(() => {
+      failed = false;
+      start();
+      for (const surface of surfaces.values()) surface.resend();
+    }, RESTART_DELAY_MS * restarts);
+    restartTimer.unref?.();
   }
 
+  // One write at a time. Node only sends a second once the event loop comes back to the
+  // first, so frames written meanwhile would line up behind it and the glass would trail
+  // the window it belongs to. They wait here instead, where a newer one replaces them.
   function flush() {
     flushScheduled = false;
-    if (!ready || !child || blocked) return;
-    for (const [id, message] of pending) {
-      pending.delete(id);
-      try {
-        if (!child.stdin.write(JSON.stringify(message) + '\n')) { blocked = true; break; }
-      } catch (error) { fail(error); break; }
-    }
+    if (!ready || !child || writing || !pending.size) return;
+    const current = child;
+    const lines = [...pending.values()].map((message) => JSON.stringify(message) + '\n').join('');
+    pending.clear();
+    writing = true;
+    try {
+      current.stdin.write(lines, () => {
+        if (child !== current) return;
+        writing = false;
+        flush();
+      });
+    } catch (error) { fail(error); }
   }
 
   function enqueue(id, message) {
@@ -62,9 +89,10 @@ function createWindowsDockBackdrop({
   function start() {
     if (child || failed) return;
     if (!supported || !exists(helperPath)) {
-      fail(new Error(supported ? 'native helper is not built' : 'Windows 11 is required'));
+      fail(new Error(supported ? 'native helper is not built' : 'Windows 11 is required'), false);
       return;
     }
+    startedAt = Date.now();
     try { child = spawnHelper(helperPath, [String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
     catch (error) { fail(error); return; }
     const current = child;
@@ -72,7 +100,6 @@ function createWindowsDockBackdrop({
     let stderr = '';
     current.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-2048); });
     current.stdin.on('error', (error) => { if (child === current) fail(error); });
-    current.stdin.on('drain', () => { if (child === current) { blocked = false; flush(); } });
     current.on('error', (error) => { if (child === current) fail(error); });
     current.on('exit', (code) => {
       if (child === current) fail(new Error(`helper exited (${code})${stderr ? ': ' + stderr : ''}`));
@@ -105,12 +132,13 @@ function createWindowsDockBackdrop({
 
   function stop() {
     clearTimeout(startupTimer);
+    clearTimeout(restartTimer);
     const previous = child;
     child = null;
     ready = false;
-    blocked = false;
-    // Retry only after every old surface is gone, never on live failed updates.
+    writing = false;
     failed = false;
+    restarts = 0;
     pending.clear();
     // EOF requests graceful native cleanup; kill is bounded if its UI thread
     // stopped responding. The helper also watches its parent independently.
@@ -129,9 +157,12 @@ function createWindowsDockBackdrop({
       let opacity = 0;
       let disposed = false;
       let lastState = '';
-      const surface = { win, onMaterial };
+      let hidden = false;
+      const surface = { win, onMaterial, resend() { lastState = ''; hidden = false; send(); } };
       surfaces.set(id, surface);
-      start();
+      // The others heard of a failure as it happened. A helper that comes back reports this one too.
+      if (failed) onMaterial(false);
+      else start();
       const send = (force = false) => {
         if (disposed || failed || !shape || win.isDestroyed()) return;
         try {
@@ -147,16 +178,20 @@ function createWindowsDockBackdrop({
           const message = { op: 'update', id, hwnd: String(hwnd), ...pixels,
             shapeKey: `${shape.key}:${scale}`, commands,
             opacity: win.isVisible() ? opacity : 0 };
-          const serialized = JSON.stringify(message);
+          // Hidden glass follows nothing. What shows it again brings the rest along.
+          if (hidden && message.opacity === 0) return;
+          // The helper follows its window by itself, so where that is does not count.
+          const serialized = JSON.stringify({ ...message, x: 0, y: 0 });
           if (!force && serialized === lastState) return;
           lastState = serialized;
+          hidden = message.opacity === 0;
           enqueue(id, message);
         } catch (error) { fail(error); }
       };
       const dispose = () => {
         if (disposed) return;
         disposed = true;
-        for (const event of ['show', 'hide', 'move', 'resize']) win.removeListener(event, windowChanged);
+        for (const event of ['show', 'hide', 'resize']) win.removeListener(event, windowChanged);
         win.removeListener('closed', dispose);
         surfaces.delete(id);
         enqueue(id, { op: 'dispose', id });
@@ -164,10 +199,10 @@ function createWindowsDockBackdrop({
         flush();
         if (!surfaces.size) stop();
       };
-      // A native move may be smaller than getBounds()'s DIP rounding. Always
+      // A native resize may be smaller than getBounds()'s DIP rounding. Always
       // let the helper re-read GetWindowRect for actual window events.
       const windowChanged = () => send(true);
-      for (const event of ['show', 'hide', 'move', 'resize']) win.on(event, windowChanged);
+      for (const event of ['show', 'hide', 'resize']) win.on(event, windowChanged);
       win.once('closed', dispose);
       return {
         update(value) { shape = value; send(); },

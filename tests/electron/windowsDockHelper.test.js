@@ -17,9 +17,8 @@ function systemMessage(code) {
   return buffer.toString('utf16le', 0, length * 2).trim();
 }
 
-// The real helper against real windows: a stage closes with updates still in the pipe,
-// and every other dock window shares the process that reads them.
-test('the backdrop helper outlives content windows closed under their own updates', { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
+// The real helper against real windows of this process, or null where it cannot run.
+async function startHelper(t) {
   const { compileWindowsDock } = require('../../scripts/build-windows-dock');
   const user32 = require('koffi').load('user32.dll');
   const createWindow = user32.func('intptr_t __stdcall CreateWindowExW(uint32_t ex, str16 cls, str16 name, uint32_t style, int x, int y, int width, int height, intptr_t parent, intptr_t menu, intptr_t instance, intptr_t data)');
@@ -59,9 +58,18 @@ test('the backdrop helper outlives content windows closed under their own update
   // Its own errors are worded by it, this one by Windows in the user's language.
   if (started.type === 'error' && started.message.startsWith(systemMessage(0x80070005))) {
     t.skip('no desktop compositor in this session');
-    return;
+    return null;
   }
   assert.equal(started.type, 'ready', started.message);
+  return { user32, child, open, destroyWindow, next, send, update };
+}
+
+// A stage closes with updates still in the pipe,
+// and every other dock window shares the process that reads them.
+test('the backdrop helper outlives content windows closed under their own updates', { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
+  const helper = await startHelper(t);
+  if (!helper) return;
+  const { child, open, destroyWindow, next, send, update } = helper;
   const rail = open();
   t.after(() => destroyWindow(rail));
   update('rail', rail, '0');
@@ -85,4 +93,31 @@ test('the backdrop helper outlives content windows closed under their own update
     assert.deepEqual([after.type, after.id], ['attached', `other-${round}`], JSON.stringify(after));
   }
   assert.equal(child.exitCode, null);
+});
+
+// An update comes through the pipe a frame or more after the window has moved.
+test('the backdrop follows its content window without being told', { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
+  const helper = await startHelper(t);
+  if (!helper) return;
+  const { user32, open, destroyWindow, next, update } = helper;
+  const showWindow = user32.func('bool __stdcall ShowWindow(intptr_t hwnd, int command)');
+  const isWindowVisible = user32.func('bool __stdcall IsWindowVisible(intptr_t hwnd)');
+  const setWindowPos = user32.func('bool __stdcall SetWindowPos(intptr_t hwnd, intptr_t after, int x, int y, int width, int height, uint32_t flags)');
+  const getWindowRect = user32.func('bool __stdcall GetWindowRect(intptr_t hwnd, void *rect)');
+  const rect = (hwnd) => {
+    const buffer = Buffer.alloc(16);
+    assert.ok(getWindowRect(hwnd, buffer));
+    return [0, 4, 8, 12].map((offset) => buffer.readInt32LE(offset));
+  };
+  const rail = open();
+  t.after(() => destroyWindow(rail));
+  showWindow(rail, 4);
+  update('rail', rail, '0');
+  const glass = Number((await next()).hwnd);
+  for (let step = 1; step <= 20; step += 1) {
+    setWindowPos(rail, 0, step * 15, step * 10, 0, 0, 0x10 | 0x4 | 0x1);
+    for (let waited = 0; waited < 100 && String(rect(glass)) !== String(rect(rail)); waited += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(rect(glass), rect(rail));
+    assert.equal(isWindowVisible(glass), true);
+  }
 });
