@@ -105,7 +105,7 @@
 
     const keepTrailingZeros = options.keepTrailingZeros === true
       || (options.style === 'tray' && effective === 'western');
-    if (!keepTrailingZeros) display = display.replace(/\.?0+$/, '');
+    if (!keepTrailingZeros && display.includes('.')) display = display.replace(/\.?0+$/, '');
     return `${display}${units[unitIndex].suffix}`;
   }
 

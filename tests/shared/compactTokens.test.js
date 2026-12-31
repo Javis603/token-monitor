@@ -86,3 +86,11 @@ test('compact value formatting can preserve an explicit display precision', () =
     '2.00萬'
   );
 });
+
+test('compact formatting preserves integer trailing zeros when fractionDigits is 0', () => {
+  assert.equal(compactTokens.formatCompactTokens(10_000, 'western', 'en', { fractionDigits: 0 }), '10K');
+  assert.equal(compactTokens.formatCompactTokens(20_000_000, 'western', 'en', { fractionDigits: 0 }), '20M');
+  assert.equal(compactTokens.formatCompactValue(100_000, 'localized', 'zh-TW', { fractionDigits: 0 }), '10萬');
+  assert.equal(compactTokens.formatCompactValue(10_500, 'western', 'en', { fractionDigits: 1 }), '10.5K');
+  assert.equal(compactTokens.formatCompactValue(10_000, 'western', 'en', { fractionDigits: 1 }), '10K');
+});
