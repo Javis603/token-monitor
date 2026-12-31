@@ -99,7 +99,7 @@ function render(provider, local, aggregate) {
 }
 
 test('follow resolves a local identity before using the newest shared reading', () => {
-  for (const id of ['claude', 'cursor', 'codex', 'antigravity']) {
+  for (const id of ['claude', 'codex', 'antigravity']) {
     const remote = { ...row(id, 'shared', 80, 40), sourceDeviceId: 'away' };
     const local = row(id, 'shared', 20, 10);
     const other = row(id, 'other', 0, 0);
@@ -127,4 +127,49 @@ test('the tray repaints when a missing bar changes between blank and dash', () =
   assert.deepEqual(saved.rows.map(r => r.percent), [77, null]);
   assert.deepEqual(followed.rows.map(r => r.percent), [77, null]);
   assert.notEqual(saved.key, followed.key);
+});
+
+test('temporary local quota failures retain identity but never relax reading quality', () => {
+  const shared = { ...row('claude', 'shared', 80, 40), sourceDeviceId: 'away' };
+  const other = row('claude', 'other', 10, 20);
+  for (const status of ['unavailable', 'rateLimited']) {
+    const local = { provider: 'claude', accountKey: 'shared', status, windows: [] };
+    const values = (records, readings) => render('claude', records, readings).rows.map(r => r.percent);
+    assert.deepEqual(values([local], [shared, other]), [80, 40]);
+    assert.deepEqual(values([local], [other]), [null, null]);
+    assert.deepEqual(values([local], [{ ...shared, stale: true }]), [null, null]);
+    assert.deepEqual(values([local], [{ ...shared, status }]), [null, null]);
+    assert.deepEqual(values([local, other], [shared]), [null, null]);
+    assert.deepEqual(values([{ ...local, removed: true }], [shared]), [null, null]);
+  }
+});
+
+test('Cursor keeps model pools in fixed positions and never substitutes Grok Bot', async () => {
+  const { fetchCursorLimits } = require('../../src/shared/limits/collector');
+  async function values(usage) {
+    const reading = await fetchCursorLimits({}, {
+      readActiveAccount: () => ({ id: 'test', userId: 'user', sessionToken: 'fixture' }),
+      probe: async () => ({ ok: true, usage: {
+        planInfo: { isMerged: false },
+        grokBot: { hasNonZeroIncludedLimit: true, usedPercent: 5 },
+        ...usage
+      } })
+    });
+    const remote = { ...reading, sourceDeviceId: 'away' };
+    const other = { ...reading, accountKey: 'other' };
+    for (const records of [[], [other], [reading, other]]) {
+      assert.ok(render('cursor', records, [remote]).rows.every(r => !r.available));
+    }
+    return render('cursor', [reading], [other, remote]).rows.map(r => r.percent);
+  }
+  assert.deepEqual(await values({ autoPercent: 20, apiPercent: 64 }), [80, 36]);
+  assert.deepEqual(await values({ autoPercent: 95, apiPercent: 0 }), [5, 100]);
+  assert.deepEqual(await values({ apiPercent: 100 }), [null, 0]);
+  assert.deepEqual(await values({ autoPercent: 20 }), [80, null]);
+  assert.deepEqual(await values({ requestsUsed: 1, requestsLimit: 4 }), [75, null]);
+  assert.deepEqual(await values({ hasOverallUsage: true, planPercent: 60 }), [40, null]);
+  for (const includedUsagePeriod of ['weekly', 'monthly']) {
+    assert.deepEqual(await values({ planInfo: { isMerged: true, includedUsagePeriod }, planPercent: 10 }), [90, null]);
+  }
+  assert.deepEqual(await values({}), [null, null]);
 });

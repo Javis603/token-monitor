@@ -1058,6 +1058,21 @@
       || '';
   }
 
+  // Cursor's weekly Grok Bot allowance is separate from its main quota.
+  // Bind by label so a missing or exhausted pool never moves the other bar.
+  function cursorBarSelectors(reading) {
+    const windows = reading?.windows || [];
+    const main = windows.find(w => (
+      (w.kind === 'billing' && ['Requests', 'Overall', 'Included usage'].includes(w.label))
+      || (w.kind === 'weekly' && w.label === 'Included usage')
+    ));
+    if (main) return [windowKey(main), null];
+    return ['Cursor Models', 'Other Models'].map(label => {
+      const pool = windows.find(w => w.kind === 'billing' && w.label === label);
+      return pool ? windowKey(pool) : null;
+    });
+  }
+
   // Resolve the account once for both rows. Missing data must never borrow
   // a window from a different account or silently revert to the saved tool.
   function followedBars(item, stats, options) {
@@ -1067,7 +1082,11 @@
     const local = (options.followLocalProviders || []).filter(row => providerId(row) === provider
       && !row.removed && activeAccountCandidate(row));
     const activeKey = options.followAccountKey ?? options.activeAccountKeys?.[provider];
-    const key = clean(activeKey || (local.length === 1 && usableProvider(local[0]) ? local[0].accountKey : ''));
+    // A transient probe failure can retain the login but supply no quota.
+    // Only the merged reading below must be fresh and usable.
+    const identity = local.length === 1 ? local[0] : null;
+    const localKey = ['ok', 'unavailable', 'rateLimited'].includes(identity?.status) ? identity.accountKey : '';
+    const key = clean(activeKey || localKey);
     const matches = key ? providersFromStats(stats).filter(row => providerId(row) === provider
       && clean(row.accountKey) === key) : [];
     const reading = matches.length === 1 ? matches[0] : null;
@@ -1082,9 +1101,10 @@
       }))
     };
     const scoped = { limits: { providers: normalizedReading ? [normalizedReading] : [] } };
-    const rows = ['session', 'weekly'].map((window, index) => {
+    const selectors = provider === 'cursor' ? cursorBarSelectors(normalizedReading) : ['session', 'weekly'];
+    const rows = selectors.map((window, index) => {
       const source = { provider, window, accountMode: 'active', valueMode: item.rows[index]?.valueMode || 'remaining' };
-      const selection = selectSource(scoped, source, { ...options, activeAccountKeys: { [provider]: key } });
+      const selection = window && selectSource(scoped, source, { ...options, activeAccountKeys: { [provider]: key } });
       return { followed: true, provider, source, selection, available: Boolean(selection), percent: selection?.percent ?? null };
     });
     return { ...item, rows, available: rows.some(row => row.available) };
