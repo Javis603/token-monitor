@@ -86,7 +86,7 @@ fn json_type(value: Option<&Value>) -> &'static str {
 // and header values can contain account data even when the page is invalid.
 fn page_shape(value: &Value) -> String {
     format!(
-        "root={}, data={}, pagination={}, pagination.hasMore={}, pagination.nextCursor={}, error={}, message={}",
+        "root={}, data={}, pagination={}, pagination.hasMore={}, pagination.nextCursor={}, error={}, message={}, availability={}, keys={}",
         json_type(Some(value)),
         json_type(value.get("data")),
         json_type(value.get("pagination")),
@@ -94,7 +94,48 @@ fn page_shape(value: &Value) -> String {
         json_type(value.pointer("/pagination/nextCursor")),
         json_type(value.get("error")),
         json_type(value.get("message")),
+        json_type(value.get("availability")),
+        object_keys(value),
     )
+}
+
+/// Top-level key names with their JSON types, e.g. `data:array,pagination:object`.
+///
+/// A provider-controlled key can identify an account even if it looks like a
+/// plain identifier. Report only known field names and the types of other fields.
+fn object_keys(value: &Value) -> String {
+    const MAX_KEYS: usize = 24;
+    const KNOWN_KEYS: &[&str] = &[
+        "data",
+        "pagination",
+        "error",
+        "message",
+        "availability",
+        "billingItems",
+        "nextPage",
+    ];
+
+    let Some(map) = value.as_object() else {
+        return json_type(Some(value)).to_owned();
+    };
+    if map.is_empty() {
+        return "none".to_owned();
+    }
+    let mut rendered: Vec<String> = map
+        .iter()
+        .take(MAX_KEYS)
+        .map(|(key, value)| {
+            if KNOWN_KEYS.contains(&key.as_str()) {
+                format!("{key}:{}", json_type(Some(value)))
+            } else {
+                format!("other:{}", json_type(Some(value)))
+            }
+        })
+        .collect();
+    if map.len() > MAX_KEYS {
+        rendered.push(format!("+{}", map.len() - MAX_KEYS));
+    }
+    rendered.join(",")
 }
 
 fn response_media_type(headers: &reqwest::header::HeaderMap) -> &'static str {
@@ -625,6 +666,38 @@ enum WindowWalk {
     Unavailable,
 }
 
+/// Cursor's `query-billing-items` answers some requests with a body that has
+/// neither `data` nor `pagination`: an `availability`-only envelope (observed
+/// values include `missing_team_id`), or a bare `{}`. Both are successful HTTP
+/// responses that carry no rows and no pagination, so neither is an invalid
+/// page to be repaired and neither is an empty window to be marked covered.
+///
+/// Any extra field (including an error) must go through normal page parsing.
+fn unserved_state(value: &Value) -> Option<String> {
+    let map = value.as_object()?;
+    if map.is_empty() {
+        return Some("empty-object".to_owned());
+    }
+    if map.len() != 1 {
+        return None;
+    }
+    // The state word is provider-controlled text, so it is clamped to a short
+    // identifier before it can reach a warning line.
+    value
+        .get("availability")
+        .and_then(Value::as_str)
+        .map(|state| {
+            if state.len() <= 48
+                && state.starts_with(|c: char| c.is_ascii_alphabetic())
+                && state.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                state.to_owned()
+            } else {
+                "unrecognised".to_owned()
+            }
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn fetch_billing_window(
     client: &reqwest::Client,
@@ -707,6 +780,17 @@ async fn fetch_billing_window(
                 })?;
         *remaining_bytes -= body.len();
         *pages += 1;
+        // Token Monitor retries an unfinished backfill on every sync, so stop at
+        // the first unserved window instead of asking for each remaining one.
+        if let Some(state) = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .as_ref()
+            .and_then(unserved_state)
+        {
+            bail!(
+                "Cursor Billing V2 served no rows for {start_text}..{end_text} (availability={state})"
+            );
+        }
         let Page {
             data, pagination, ..
         } = serde_json::from_slice(&body).map_err(|_| {
@@ -1878,6 +1962,8 @@ mod tests {
             br#"{"data":null,"data":[],"pagination":{"hasMore":false}}"#,
             br#"{"data":[null],"pagination":{"hasMore":false}}"#,
             br#"{"data":[{"product":"cursor"}],"pagination":{"hasMore":false}}"#,
+            br#"{"availability":"missing_team_id","error":"upstream failure"}"#,
+            br#"{"availability":"missing_team_id","unexpected":true}"#,
         ];
         for body in malformed {
             let (_url, _requests, _guard) = serve_billing_pages(vec![(200, body.to_vec())]);
@@ -1891,6 +1977,99 @@ mod tests {
             ));
             assert!(result.is_err(), "must reject malformed page: {result:?}");
         }
+        Ok(())
+    }
+
+    /// An `availability` envelope is neither a malformed page nor an empty
+    /// window. The walk stops after that one request, and the provider's state
+    /// word is clamped before it reaches the warning.
+    #[test]
+    fn availability_envelope_stops_the_walk_with_a_clamped_reason() -> Result<()> {
+        let runtime = tokio::runtime::Runtime::new()?;
+        let end = DateTime::from_timestamp_millis(AT).unwrap();
+        for (state, body) in [
+            (
+                "missing_team_id",
+                json!({"availability": "missing_team_id"}),
+            ),
+            ("empty-object", json!({})),
+            (
+                "unrecognised",
+                json!({"availability": "user_abc@example.com is not a team"}),
+            ),
+        ] {
+            let unserved = (200, body.to_string().into_bytes());
+            let (_url, requests, _guard) = serve_billing_pages(vec![unserved.clone(), unserved]);
+            let error = runtime
+                .block_on(fetch_billing(
+                    "user_test::token",
+                    &[],
+                    end,
+                    Some(end - DateDuration::days(14)),
+                    &BillingMeta::default(),
+                    Duration::from_secs(10),
+                ))
+                .expect_err("an unserved window must not count as covered")
+                .to_string();
+            assert!(error.contains(&format!("availability={state})")), "{error}");
+            assert!(!error.contains("Invalid"), "{error}");
+            assert!(!error.contains("example.com"), "{error}");
+            assert_eq!(requests.lock().unwrap().len(), 1);
+        }
+        Ok(())
+    }
+
+    /// Windows completed before an unserved one stay committed.
+    #[test]
+    fn an_unserved_window_keeps_earlier_completed_windows() -> Result<()> {
+        let runtime = tokio::runtime::Runtime::new()?;
+        let end = DateTime::from_timestamp_millis(AT).unwrap();
+        let older = event("older", "session", AT - 10 * 86_400_000, 5);
+        let (_url, _requests, _guard) = serve_billing_pages(vec![
+            (200, billing_page(vec![older], false, None)),
+            (200, br#"{"availability":"missing_team_id"}"#.to_vec()),
+        ]);
+        let fetched = runtime
+            .block_on(fetch_billing(
+                "user_test::token",
+                &[],
+                end,
+                Some(end - DateDuration::days(14)),
+                &BillingMeta::default(),
+                Duration::from_secs(10),
+            ))?
+            .expect("the first window completed");
+        assert_eq!(fetched.completed_windows.len(), 1);
+        assert_eq!(fetched.events.events.len(), 1);
+        let warning = fetched.walk_error.expect("the unserved window must warn");
+        assert!(warning.contains("availability=missing_team_id"));
+        Ok(())
+    }
+
+    /// A page with `data` is a page even if it also names an availability.
+    #[test]
+    fn a_page_with_data_is_never_an_availability_envelope() -> Result<()> {
+        let runtime = tokio::runtime::Runtime::new()?;
+        let end = DateTime::from_timestamp_millis(AT).unwrap();
+        let body = json!({
+            "availability": "missing_team_id",
+            "data": [event("a", "session", AT - 1_000, 7)],
+            "pagination": {"hasMore": false},
+        });
+        let (_url, _requests, _guard) =
+            serve_billing_pages(vec![(200, body.to_string().into_bytes())]);
+        let fetched = runtime
+            .block_on(fetch_billing(
+                "user_test::token",
+                &[],
+                end,
+                None,
+                &BillingMeta::default(),
+                Duration::from_secs(10),
+            ))?
+            .expect("v2 available");
+        assert_eq!(fetched.events.events.len(), 1);
+        assert_eq!(fetched.completed_windows.len(), 1);
         Ok(())
     }
 

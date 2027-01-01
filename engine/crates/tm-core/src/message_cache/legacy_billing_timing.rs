@@ -33,6 +33,7 @@ impl From<TimingMessage> for UnifiedMessage {
         Self {
             qoder_prompt_tokens: None,
             codex_response_id: None,
+            codex_thread_confirmed: false,
             qoder_inclusive_output_tokens: None,
             client: message.client.into(),
             model_id: message.model_id.into(),
@@ -135,6 +136,7 @@ impl From<BillingMessage> for UnifiedMessage {
         Self {
             qoder_prompt_tokens: None,
             codex_response_id: None,
+            codex_thread_confirmed: false,
             qoder_inclusive_output_tokens: None,
             client: message.client.into(),
             model_id: message.model_id.into(),

@@ -171,6 +171,173 @@ fn invalid_new_selectors_and_rates_are_visible_without_poisoning_good_rows() {
     );
 }
 
+fn gateway_card() -> Value {
+    let example: Value =
+        serde_json::from_str(include_str!("../../../examples/custom-pricing.json")).unwrap();
+    example["provider_overrides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["pricing_policy"] == "full_request_272k")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn gateway_272k_policy_is_explicit_and_preserves_reported_costs() {
+    let model = "vendor/gpt-6.1-sol";
+    let usage = TokenBreakdown {
+        input: 270_540,
+        cache_read: 7_936,
+        output: 630,
+        ..Default::default()
+    };
+    let card = gateway_card();
+    let svc = service(json!({"provider_overrides": [card]}));
+    // The exact same rates from a catalog are not proof of a gateway's policy.
+    let quote = svc
+        .lookup_with_source_and_provider(model, Some("custom"), Some("vendor"))
+        .unwrap();
+    let catalog = PricingService::new(
+        HashMap::from([("gpt-6.1-sol".into(), quote.pricing)]),
+        HashMap::new(),
+    );
+    for (id, provider, expected) in [
+        (model, "vendor", 0.5481736),
+        ("gpt-6.1-sol", "orcarouter", 0.5481736),
+        ("gpt-6.1-sol", "openai", 1.0931972),
+    ] {
+        let cost = catalog.calculate_cost_with_provider(id, Some(provider), &usage);
+        assert!((cost - expected).abs() < 1e-12, "{id} {provider}: {cost}");
+    }
+    let mut message = UnifiedMessage::new("test", "gpt-6.1-sol", "vendor", "s", 1, usage, 0.)
+        .with_pricing_model(model);
+    message.billing_identity =
+        BillingIdentity::from_explicit(Some(" Vendor "), BillingIdentityOrigin::ExplicitRecord);
+    let explain = svc.explain_message(&message);
+    assert!((explain.final_estimate - 1.0931972).abs() < 1e-12);
+    assert_eq!(explain.scope, "provider");
+    assert_eq!(explain.matched_model_id.as_deref(), Some(model));
+    assert_eq!(explain.price_source.as_deref(), Some("Custom"));
+    assert_eq!(explain.rate_basis, "above_272k_tokens");
+    assert_eq!(
+        serde_json::to_value(&explain).unwrap()["pricingPolicy"],
+        "full_request_272k"
+    );
+    assert!(explain.coverage && !explain.normalized && !explain.alias_applied);
+    for paid in [0., 0.45] {
+        message.cost = paid;
+        message.mark_provider_reported_cost();
+        let explain = svc.explain_message(&message);
+        assert_eq!(explain.final_estimate, paid);
+        assert_eq!(explain.scope, "reported");
+        assert_eq!(explain.pricing_policy, None);
+    }
+}
+
+#[test]
+fn gateway_272k_counts_disjoint_prompt_buckets_once_and_never_tiers_aggregates() {
+    let model = "vendor/gpt-6.1-sol";
+    let provider = Some("vendor");
+    let svc = service(json!({"provider_overrides": [gateway_card()]}));
+    for (input, output, cache_read, cache_write, expected) in [
+        (270_000, 10, 1_999, 1, 0.5403024),
+        (270_000, 10, 1_999, 2, 1.0805598),
+        (1, 300_000, 0, 0, 3.000002),
+        (300_000, 1_000, 0, 0, 1.215),
+    ] {
+        let usage = TokenBreakdown {
+            input,
+            output: output - 1,
+            reasoning: 1,
+            cache_read,
+            cache_write,
+            cache_write_1h: cache_write,
+        };
+        let (cost, source) = svc.calculate_cost_detailed_with_provider(model, provider, &usage);
+        assert_eq!(source, Some(tm_core::EstimateSource::Custom));
+        assert!((cost - expected).abs() < 1e-12, "{usage:?}: {cost}");
+    }
+    let usage = TokenBreakdown {
+        input: 300_000,
+        output: 1_000,
+        ..Default::default()
+    };
+    let (aggregate, _) =
+        svc.calculate_cost_detailed_for_multi_call_aggregate(model, provider, &usage);
+    assert!((aggregate - 0.61).abs() < 1e-12);
+}
+
+/// Token Monitor applies complete custom rates over reported spend after parsing.
+/// That path must not quote a request-wide card at its base rates.
+#[test]
+fn gateway_272k_policy_also_prices_reported_cost_overrides() {
+    let svc = service(json!({"provider_overrides": [gateway_card()]}));
+    for (input, multi_call, expected) in [
+        (270_540, false, 1.0931972),
+        (264_064, false, 0.5352216),
+        // Capy rows are daily buckets that can cover several requests.
+        (270_540, true, 0.5481736),
+    ] {
+        let usage = TokenBreakdown {
+            input,
+            cache_read: 7_936,
+            output: 630,
+            ..Default::default()
+        };
+        let client = if multi_call { "capy" } else { "test" };
+        let mut message = UnifiedMessage::new(client, "gpt-6.1-sol", "vendor", "s", 1, usage, 0.45)
+            .with_pricing_model("vendor/gpt-6.1-sol")
+            .with_billing(Some("vendor"), BillingIdentityOrigin::ExplicitRecord);
+        message.mark_provider_reported_cost();
+        assert_eq!(message.pricing_context().multi_call_aggregate, multi_call);
+        let cost = svc.calculate_custom_cost_for_message(&message).unwrap();
+        assert!(
+            (cost - expected).abs() < 1e-12,
+            "{input} {multi_call}: {cost}"
+        );
+    }
+}
+
+#[test]
+fn gateway_272k_never_matches_aliases_or_changes_other_custom_rates() {
+    let mut card = gateway_card();
+    card["model_id"] = json!("glm-4.7");
+    let mut ordinary = card["pricing"].clone();
+    ordinary
+        .as_object_mut()
+        .unwrap()
+        .remove("cache_creation_input_token_cost_per_million_tokens_above_272k_tokens");
+    let svc = service(json!({
+        "provider_overrides": [card, {"provider_id":"other", "model_id":"glm-4.7", "pricing":ordinary}],
+        "models": {"glm-4.7": ordinary},
+    }));
+    let usage = TokenBreakdown {
+        input: 300_000,
+        output: 1_000,
+        ..Default::default()
+    };
+    for (raw, billing, matched) in [
+        ("glm-4.7", Some("other"), Some("other")),
+        ("glm-4.7", None, None),
+        ("glm-4.7", Some("unknown"), None),
+        ("hf:zai-org/GLM-4.7", Some("vendor"), None),
+        ("big-pickle", Some("vendor"), None),
+    ] {
+        let context = PricingContext {
+            raw_model: raw,
+            upstream_hint: Some("vendor"),
+            ..PricingContext::explicit("glm-4.7", billing)
+        };
+        let estimate = svc.estimate_context(&context, &usage);
+        assert!((estimate.cost - 0.666).abs() < 1e-12, "{context:?}");
+        assert_eq!(
+            estimate.selected.unwrap().matched_provider_id.as_deref(),
+            matched
+        );
+    }
+}
+
 #[test]
 fn gateway_custom_rates_are_final_and_do_not_borrow_another_scope() {
     let svc = service(
@@ -382,7 +549,7 @@ fn checked_in_schema_and_examples_track_every_rate_dimension() {
         Path::new("example.json"),
     );
     assert!(example.diagnostics().is_empty());
-    assert_eq!(example.len(), 3);
+    assert_eq!(example.len(), 4);
     let props = schema["$defs"]["pricing"]["properties"]
         .as_object()
         .unwrap();

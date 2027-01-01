@@ -1,4 +1,3 @@
-#[cfg(target_os = "macos")]
 mod desktop;
 
 use anyhow::{Context, Result};
@@ -765,8 +764,9 @@ pub fn find_cursor_state_vscdb_for_usage(home_dir: &Path) -> Option<PathBuf> {
     find_cursor_state_vscdb(home_dir)
 }
 
-/// Read `cursorAuth/accessToken` from a Cursor `state.vscdb` SQLite DB.
-pub fn read_access_token_from_state_vscdb(db_path: &Path) -> Result<String> {
+/// Read `cursorAuth/accessToken` from a Cursor `state.vscdb` SQLite DB. An
+/// encrypted login is an error unless `unlock` is set.
+fn read_access_token_from_state_vscdb(db_path: &Path, unlock: bool) -> Result<String> {
     use rusqlite::{Connection, OpenFlags};
 
     // Keep this opener separate from sessions::utils::open_readonly_sqlite:
@@ -791,9 +791,7 @@ pub fn read_access_token_from_state_vscdb(db_path: &Path) -> Result<String> {
     if token.trim().is_empty() {
         anyhow::bail!("cursorAuth/accessToken is empty");
     }
-    #[cfg(target_os = "macos")]
-    let token = desktop::decode(token)?;
-    Ok(token)
+    desktop::decode(token, db_path, unlock)
 }
 
 /// Extract the Cursor `user_…` id from a JWT `sub` claim (e.g. `auth0|user_abc`).
@@ -846,12 +844,12 @@ pub fn session_token_from_access_token(access_token: &str) -> Result<String> {
 }
 
 /// Read the local Cursor desktop login and build a session token cookie value.
-pub fn read_local_cursor_session_token() -> Result<String> {
+fn read_local_cursor_session_token(unlock: bool) -> Result<String> {
     let home = home_dir()?;
     let db_path = find_cursor_state_vscdb(&home).ok_or_else(|| {
         anyhow::anyhow!("Cursor desktop state.vscdb not found (install Cursor and sign in first)")
     })?;
-    let access_token = read_access_token_from_state_vscdb(&db_path)?;
+    let access_token = read_access_token_from_state_vscdb(&db_path, unlock)?;
     session_token_from_access_token(&access_token)
 }
 
@@ -956,9 +954,10 @@ fn managed_cursor_accounts() -> bool {
 }
 
 /// Explicit non-interactive import. Never prompt for a pasted cookie or print a token.
-#[cfg(target_os = "macos")]
+/// This is the only path that unlocks an encrypted login on Windows.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn import_cursor_desktop() -> Result<()> {
-    let token = read_local_cursor_session_token()?;
+    let token = read_local_cursor_session_token(true)?;
     let id = store_desktop_credentials(&home_dir()?, &token, None, false)?;
     println!("{}", serde_json::json!({ "accountId": id }));
     Ok(())
@@ -972,7 +971,9 @@ fn ensure_credentials_from_local_cursor() -> Result<Option<String>> {
     if managed_cursor_accounts() {
         return Ok(None);
     }
-    match read_local_cursor_session_token() {
+    // macOS asks before it releases the Keychain item. DPAPI never asks, so an
+    // automatic read on Windows must leave an encrypted login alone.
+    match read_local_cursor_session_token(cfg!(target_os = "macos")) {
         Ok(token) => Ok(Some(upsert_credentials(&token, None)?)),
         Err(_) => Ok(None),
     }
@@ -3398,8 +3399,35 @@ mod tests {
             )?;
         }
 
-        let read = read_access_token_from_state_vscdb(&db_path)?;
+        let read = read_access_token_from_state_vscdb(&db_path, false)?;
         assert_eq!(read, access);
+        Ok(())
+    }
+
+    /// An automatic read must reject an encrypted login before it reaches the
+    /// Keychain or DPAPI, and the error must not echo the envelope.
+    #[test]
+    fn automatic_read_refuses_an_encrypted_login_without_leaking_it() -> Result<()> {
+        let temp_dir = TempDir::new()?;
+        let db_path = temp_dir.path().join("state.vscdb");
+        let envelope = "cursor-safe-storage:v1:djEwZml4dHVyZS1lbnZlbG9wZQ==";
+        {
+            let conn = rusqlite::Connection::open(&db_path)?;
+            conn.execute(
+                "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+                rusqlite::params!["cursorAuth/accessToken", envelope],
+            )?;
+        }
+
+        let error = read_access_token_from_state_vscdb(&db_path, false)
+            .expect_err("an encrypted login must not read as a token");
+        let rendered = format!("{error:#}");
+        assert!(rendered.contains("explicit import"), "{rendered}");
+        assert!(!rendered.contains("djEw"), "{rendered}");
         Ok(())
     }
 

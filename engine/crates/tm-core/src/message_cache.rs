@@ -86,7 +86,8 @@ const COPILOT_CACHE_FORMAT_VERSION: u32 = 25;
 const HINDSIGHT_CACHE_FORMAT_VERSION: u32 = 19;
 // Store confirmed response IDs outside the shared message layout. This
 // preserves unrelated clients' shards, especially retained Claude history.
-const CODEX_CACHE_FORMAT_VERSION: u32 = 21;
+// v22 stores whether the rollout confirms its thread beside each response ID.
+const CODEX_CACHE_FORMAT_VERSION: u32 = 22;
 const GROK_CACHE_FORMAT_VERSION: u32 = 23;
 const _: () = assert!(CODEX_CACHE_FORMAT_VERSION > CACHE_FORMAT_VERSION);
 // Store the append checkpoint only on Droid shards.
@@ -2622,7 +2623,8 @@ fn parser_version(client: ClientId) -> u32 {
         // bounded prefix samples. Never interpret a v26 whole-file digest as one.
         // v27->v28: user forks remember replayed tasks without embedded parent
         // metadata. The parse state gained `forked_child_pre_fork_task`.
-        ClientId::Codex => 28,
+        // v28->v29: split nested cached input out of headless prompt totals.
+        ClientId::Codex => 29,
         // v4->v5: jcode's assistant-message timestamp is now back-calculated
         // to the turn start (timestamp - tool_duration_ms) instead of using
         // the recorded (end-anchored) timestamp directly. Follow-up to #890.
@@ -2655,7 +2657,8 @@ fn parser_version(client: ClientId) -> u32 {
         // v15->v16: subtract inclusive reasoning_tokens from output_tokens in
         // Copilot session-store.db and session-state events so reasoning tokens are
         // not double-counted.
-        ClientId::Copilot => 17,
+        // v17->v18: recover VS Code Chat token counts stored in result.usage.
+        ClientId::Copilot => 18,
         // Devin CLI v1 could stop at a malformed chat_message. v2->v3:
         // message timestamp is now back-calculated to the turn start
         // (created_at - total_time_ms) instead of the recorded (end-anchored)
@@ -2726,7 +2729,8 @@ fn parser_version(client: ClientId) -> u32 {
         // v6 uses the context window reported by structured turn summaries.
         // v7 refreshes structured turns whose context samples match the request count.
         // v8 invalidates TUI aggregates built before SQLite snapshot context recovery.
-        ClientId::Kiro => 8,
+        // v9 reads the concrete model from IDE chat metadata before execution dedup.
+        ClientId::Kiro => 9,
         // Kimi v2 checks token buckets without an overflowing sum. v2->v3:
         // symbolic usage-record models now resolve from the latest llm.request.
         // v3->v4: non-positive wire timestamps (kimi-cli `timestamp`,
@@ -3001,6 +3005,7 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Capy => 2,
         ClientId::FactoryCloud => 1,
         ClientId::Sable => 1,
+        ClientId::Codeaf => 1,
         // v2 retains calls with an explicit zero cost and no token counts.
         // v2->v3: delegated sub-agent rows that repeat another record are
         // skipped, and rows written before `schema_version` are counted.
@@ -3008,6 +3013,9 @@ fn parser_version(client: ClientId) -> u32 {
         // v2 preserves explicit local zero costs and keys rows by full record and occurrence.
         ClientId::Empryo => 2,
         ClientId::DevinCloud => 1,
+        // v2: model path sanitization and distinct prefix-cache write tokens.
+        // v3: reject one-character names derived from filesystem paths.
+        ClientId::Vllm => 3,
         // Shared-family members are versioned by `SHARED_PARSER_FAMILIES`
         // through the roster lookup at the top of this function. Listing
         // them here keeps the match exhaustive at compile time; reaching
@@ -3287,6 +3295,7 @@ impl From<LegacyUnifiedMessageV7> for UnifiedMessage {
             hermes_last_active_ms: None,
             claude_entry_uuid: Default::default(),
             codex_response_id: None,
+            codex_thread_confirmed: false,
             grok_snapshot_updated_at: None,
             gemini_stats_aggregate: false,
             cache_hit_rate_incomplete: false,
@@ -3389,6 +3398,7 @@ impl From<LegacyUnifiedMessageV8> for UnifiedMessage {
             hermes_last_active_ms: None,
             claude_entry_uuid: Default::default(),
             codex_response_id: None,
+            codex_thread_confirmed: false,
             grok_snapshot_updated_at: None,
             gemini_stats_aggregate: false,
             cache_hit_rate_incomplete: false,
@@ -3489,6 +3499,7 @@ impl From<LegacyUnifiedMessageV9> for UnifiedMessage {
             hermes_last_active_ms: None,
             claude_entry_uuid: Default::default(),
             codex_response_id: None,
+            codex_thread_confirmed: false,
             grok_snapshot_updated_at: None,
             gemini_stats_aggregate: false,
             cache_hit_rate_incomplete: false,
@@ -3666,6 +3677,7 @@ impl From<LegacyUnifiedMessageV10> for UnifiedMessage {
             hermes_last_active_ms: None,
             claude_entry_uuid: Default::default(),
             codex_response_id: None,
+            codex_thread_confirmed: false,
             grok_snapshot_updated_at: None,
             gemini_stats_aggregate: false,
             cache_hit_rate_incomplete: false,
@@ -5575,6 +5587,28 @@ enum ShardReadStatus {
     Migrated(Vec<CachedSourceEntry>),
 }
 
+type CodexWireEntry = (CachedSourceEntry, Vec<(Option<String>, bool)>);
+
+fn codex_responses(entry: &CachedSourceEntry) -> Vec<(Option<&str>, bool)> {
+    entry
+        .messages
+        .iter()
+        .map(|message| {
+            (
+                message.codex_response_id.as_deref(),
+                message.codex_thread_confirmed,
+            )
+        })
+        .collect()
+}
+
+fn restore_codex_responses(entry: &mut CachedSourceEntry, responses: Vec<(Option<String>, bool)>) {
+    for (message, (id, confirmed)) in entry.messages.iter_mut().zip(responses) {
+        message.codex_response_id = id;
+        message.codex_thread_confirmed = confirmed;
+    }
+}
+
 fn read_shard(path: &Path, identity: CacheIdentity) -> ShardReadStatus {
     read_shard_with_limit(path, identity, MAX_CACHE_SHARD_BYTES)
 }
@@ -5781,22 +5815,19 @@ fn read_shard_with_limit_unchecked(
             // while Invalid would preserve the bad bytes on every scan.
             return ShardReadStatus::Stale;
         }
-        type CodexWireEntry = (CachedSourceEntry, Vec<Option<String>>);
         return match bincode::options()
             .with_limit(max_shard_bytes)
             .deserialize::<Vec<CodexWireEntry>>(envelope.payload)
         {
             Ok(entries) => {
                 let mut restored = Vec::with_capacity(entries.len());
-                for (mut entry, ids) in entries {
-                    if entry.messages.len() != ids.len() {
+                for (mut entry, responses) in entries {
+                    if entry.messages.len() != responses.len() {
                         return ShardReadStatus::Invalid(
                             "Codex response ID length mismatch".into(),
                         );
                     }
-                    for (message, id) in entry.messages.iter_mut().zip(ids) {
-                        message.codex_response_id = id;
-                    }
+                    restore_codex_responses(&mut entry, responses);
                     restored.push(entry);
                 }
                 ShardReadStatus::Loaded(restored)
@@ -6322,14 +6353,7 @@ fn write_shard_with_limit(
     } else if is_codex {
         let entries: Vec<_> = entries
             .iter()
-            .map(|entry| {
-                let ids: Vec<_> = entry
-                    .messages
-                    .iter()
-                    .map(|message| message.codex_response_id.as_deref())
-                    .collect();
-                (entry, ids)
-            })
+            .map(|entry| (entry, codex_responses(entry)))
             .collect();
         bincode::options()
             .with_limit(max_shard_bytes)
@@ -7328,7 +7352,7 @@ mod tests {
     #[test]
     fn historical_codex_cache_is_stale_before_decoding_old_state() {
         let identity = CacheIdentity::for_client(ClientId::Codex);
-        assert_eq!(identity.parser_version, 28);
+        assert_eq!(identity.parser_version, 29);
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("old.bin");
         for bytes in [
@@ -9000,7 +9024,8 @@ mod tests {
         // rows, so it has to be asserted rather than assumed.
         // v26 added upstream headless attribution hints. v27 changes the prefix digest.
         // v28 remembers pre-fork tasks in user forks without parent metadata.
-        assert_eq!(parser_version(ClientId::Codex), 28);
+        // v29 reparses headless captures with nested cached input counters.
+        assert_eq!(parser_version(ClientId::Codex), 29);
         assert_eq!(parser_version(ClientId::Claude), 2);
     }
 
@@ -9326,7 +9351,7 @@ mod tests {
             parser_namespace: identity.namespace.to_owned(),
             parser_version: identity.parser_version,
             payload: bincode::options()
-                .serialize(&vec![(&entry, Vec::<Option<String>>::new())])
+                .serialize(&vec![(&entry, Vec::<(Option<String>, bool)>::new())])
                 .unwrap(),
         };
         fs::write(&path, bincode::options().serialize(&envelope).unwrap()).unwrap();
@@ -9465,7 +9490,7 @@ mod tests {
 
     #[test]
     fn test_copilot_parser_version_invalidates_pre_coverage_entries() {
-        assert_eq!(parser_version(ClientId::Copilot), 17);
+        assert_eq!(parser_version(ClientId::Copilot), 18);
     }
 
     #[test]
@@ -9547,7 +9572,7 @@ mod tests {
         assert_eq!(parser_version(ClientId::DevinCli), 8);
         assert_eq!(parser_version(ClientId::Zcode), 4);
         assert_eq!(parser_version(ClientId::OpenCodeReview), 3);
-        assert_eq!(parser_version(ClientId::Kiro), 8);
+        assert_eq!(parser_version(ClientId::Kiro), 9);
     }
 
     #[test]
@@ -10973,7 +10998,7 @@ mod tests {
         cache.save_if_dirty();
         let warm = SourceMessageCache::load();
         let cached = warm.get(identity, &source).unwrap();
-        assert_eq!(cached.parser_version, 28);
+        assert_eq!(cached.parser_version, 29);
         assert_eq!(cached.messages, parsed);
     }
 
@@ -11085,7 +11110,7 @@ mod tests {
         let fresh_entry = fresh_cache
             .get(identity, &source)
             .expect("the production scan must persist the rebuilt shard");
-        assert_eq!(fresh_entry.parser_version, 28);
+        assert_eq!(fresh_entry.parser_version, 29);
         assert!(
             codex_cache_entry_matches_fingerprint(&fresh_entry, &fingerprint),
             "the rebuilt shard must carry valid incremental metadata"
@@ -11208,7 +11233,7 @@ mod tests {
         let fresh_entry = fresh_cache
             .get(identity, &source)
             .expect("the production scan must persist the rebuilt shard");
-        assert_eq!(fresh_entry.parser_version, 28);
+        assert_eq!(fresh_entry.parser_version, 29);
         assert!(
             codex_cache_entry_matches_fingerprint(&fresh_entry, &fingerprint),
             "the rebuilt shard must carry valid incremental metadata"
@@ -11300,7 +11325,7 @@ mod tests {
             assert_eq!(missing_usage_warnings(), 0);
         }
         let entry = SourceMessageCache::load().get(identity, &source).unwrap();
-        assert_eq!(entry.parser_version, 28);
+        assert_eq!(entry.parser_version, 29);
         let state = &entry.codex_incremental.as_ref().unwrap().state;
         assert!(state.has_entered_review_mode);
         assert!(!state.has_own_turn_context);
@@ -13831,6 +13856,73 @@ mod tests {
         assert_eq!(messages[0].tokens.cache_read, 12000);
         assert_eq!(messages[0].provider_id, "mistralai");
         assert_eq!(messages[0].billing_identity.id(), Some("mistral"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn vllm_parser_version_rebuilds_stale_receipts_from_unchanged_files() {
+        let home = TempDir::new().unwrap();
+        let _env = sandbox_cache_env(home.path());
+        let logs = home.path().join(".vllm/usage");
+        fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("archive.jsonl");
+        fs::write(&path, concat!(
+            r#"{"id":"kept","model":"/models/fixture-model","created":1783591200,"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":30,"created_cache_tokens":45}}}"#,
+            "\n",
+            r#"{"id":"path-only","model":"/models/x","created":1783591201,"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}}"#,
+            "\n",
+        )).unwrap();
+        let identity = CacheIdentity::for_client(ClientId::Vllm);
+        assert_eq!(identity.parser_version, 3);
+        let fingerprint = SourceFingerprint::from_path(&path).unwrap();
+        let parsed = crate::sessions::vllm::parse_vllm_file(&path);
+        assert_eq!(parsed.len(), 1);
+        for version in [1, 2] {
+            let predecessor = CacheIdentity::for_client_at_version(ClientId::Vllm, version);
+            let mut stale = parsed.clone();
+            if version == 1 {
+                stale[0].model_id = "/models/fixture-model".into();
+                stale[0].tokens.input += 45;
+                stale[0].tokens.cache_write = 0;
+            } else {
+                let mut path_only = parsed[0].clone();
+                path_only.session_id = "path-only".into();
+                path_only.dedup_key = Some("vllm:path-only".to_string());
+                path_only.model_id = "x".into();
+                stale.push(path_only);
+            }
+            let shard = cache_shard_path(identity, &path);
+            ensure_cache_dir(shard.parent().unwrap()).unwrap();
+            let entry = CachedSourceEntry::new(
+                predecessor,
+                &path,
+                fingerprint.clone(),
+                stale,
+                Vec::new(),
+                None,
+            );
+            write_shard_with_limit(&shard, predecessor, &[entry], MAX_CACHE_SHARD_BYTES).unwrap();
+
+            let scan = || {
+                crate::parse_all_messages_with_pricing_with_env_strategy(
+                    home.path().to_str().unwrap(),
+                    &["vllm".to_string()],
+                    None,
+                    false,
+                    &crate::scanner::ScannerSettings::default(),
+                )
+            };
+            let rebuilt = scan();
+            assert_eq!(rebuilt.len(), 1);
+            assert_eq!(rebuilt[0].model_id.as_str(), "fixture-model");
+            assert_eq!(rebuilt[0].tokens.input, 25);
+            assert_eq!(rebuilt[0].tokens.cache_write, 45);
+            let cache = SourceMessageCache::load();
+            let persisted = cache.get(identity, &path).unwrap();
+            assert_eq!(persisted.parser_version, 3);
+            assert_eq!(persisted.messages, rebuilt);
+            assert_eq!(scan(), rebuilt);
+        }
     }
 
     #[test]
@@ -17151,7 +17243,7 @@ mod tests {
                 payload: bincode::options()
                     .serialize(std::slice::from_ref(&(
                         &entry,
-                        vec![None::<String>; entry.messages.len()],
+                        vec![(None::<String>, false); entry.messages.len()],
                     )))
                     .unwrap(),
             })

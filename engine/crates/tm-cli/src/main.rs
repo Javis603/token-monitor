@@ -165,7 +165,7 @@ enum AmpSubcommand {
 
 #[derive(Subcommand)]
 enum CursorSubcommand {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[command(about = "Import the local Cursor session without prompting for a cookie")]
     ImportDesktop,
     #[command(about = "Logout from a Cursor account")]
@@ -606,7 +606,7 @@ fn parse_report_window(value: &str) -> Result<tm_core::ReportWindow> {
 }
 fn run_cursor_command(subcommand: CursorSubcommand) -> Result<()> {
     match subcommand {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         CursorSubcommand::ImportDesktop => cursor::import_cursor_desktop(),
         CursorSubcommand::Logout {
             name,
