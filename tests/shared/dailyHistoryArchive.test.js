@@ -1760,6 +1760,28 @@ function rescanFx(saved, rows, options = {}) {
   return captureDailyHistoryArchive(JSON.parse(JSON.stringify(saved)), graph('2026-07-18', rows), options);
 }
 
+test('Fx retires a pre-4.29 snapshot when the first session scan was provisional', () => {
+  const date = '2026-07-18';
+  const old = captureDailyHistoryArchive({}, graph(date, [
+    client('fx', 'fx-unknown', 2120, 0, 1, { providerId: 'unknown' })
+  ]));
+  const live = captureLiveDailyHistory(old, {
+    totalTokens: 2120, clients: { fx: 2120 }, clientModels: { fx: { 'fx-unknown': 2120 } }
+  }, { todayKey: date });
+  const pending = rescanFx(live, [fxRow('A', 'fx-unknown', 120)]);
+  for (const day of [pending.days[date], pending.liveDays[date]]) {
+    assert.equal(day.fxLegacy[0].tokens, 2120);
+    assert.equal(day.fxSessions.A[0].tokens, 120);
+  }
+  for (const [id, named, expected] of [['A', 120, 120], ['B', 230, 350]]) {
+    const saved = rescanFx(pending, [fxRow(id, 'named', named)]);
+    for (const day of [saved.days[date], saved.liveDays[date]]) {
+      assert.equal(Object.values(day.observations).reduce((sum, row) => sum + row.tokens, 0), expected);
+      assert.equal(day.fxLegacy, undefined);
+    }
+  }
+});
+
 function promotedFxDay() {
   const initial = rescanFx({}, [fxRow('A', 'fx-unknown', 120), fxRow('B', 'named', 300, 30)]);
   const saved = captureLiveDailyHistory(initial, {

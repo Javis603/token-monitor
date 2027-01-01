@@ -523,8 +523,12 @@ function reconcileFxDay(day, incoming, fresh, { target = day, archived = day, li
   }
 
   const sessions = new Map(Object.entries(day.fxSessions || {}));
-  const legacy = day.fxSessions ? day.fxLegacy || []
-    : [...legacyFxRows(day, incoming).values()].map(row => fxWithComponents(day, row));
+  // A provisional first scan can establish the ledger before named usage
+  // arrives. Keep migrating only the remaining pre-4.29 observations.
+  const legacyDay = day.fxSessions
+    ? { observations: Object.fromEntries((day.fxLegacy || []).map(row => [observationKey(row), row])) }
+    : day;
+  const legacy = [...legacyFxRows(legacyDay, incoming).values()].map(row => fxWithComponents(legacyDay, row));
   // Watch ticks can see sessions between graph scans. Only the verified
   // session's full replacement can retire its prior models.
   for (const [id, models] of Object.entries(liveSessions || {})) sessions.set(id, models);
