@@ -15,8 +15,6 @@
  * separate code path.
  */
 
-const { EnvHttpProxyAgent, fetch: undiciFetch } = require('undici');
-
 function cleanProxyUrl(value) {
   if (typeof value !== 'string') return '';
   let raw = value.trim();
@@ -87,8 +85,9 @@ function createOutboundFetch(env = process.env, deps = {}) {
   const proxyConfig = resolveProxyConfig(env);
   if (!proxyConfig.httpProxy && !proxyConfig.httpsProxy) return globalFetch();
 
-  const EnvHttpProxyAgentCtor = deps.EnvHttpProxyAgent || EnvHttpProxyAgent;
-  const fetchFn = deps.undiciFetch || undiciFetch;
+  const undici = require('undici');
+  const EnvHttpProxyAgentCtor = deps.EnvHttpProxyAgent || undici.EnvHttpProxyAgent;
+  const fetchFn = deps.undiciFetch || undici.fetch;
   // A configured-but-invalid proxy must fail closed. Silently falling back to
   // a direct request would violate operator intent and obscure configuration
   // errors on networks where direct access is forbidden.

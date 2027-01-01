@@ -7,14 +7,17 @@ import { createLeaderboardService, type BoardQuery, type JoinChoice, type Member
 
 const STATE_FILE = 'leaderboard.json';
 const MAX_AVATAR_BYTES = 256 * 1024;
+const MAX_AVATARS = 100;
+const AVATAR_TTL_MS = 60 * 60_000;
 
-type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' | 'localDeviceId' | 'loadDevices' | 'lookupPrice'> & {
+type Host = Pick<ServiceOptions, 'url' | 'socketDirect' | 'fetch' | 'openExternal' | 'language' | 'localDeviceId' | 'loadDevices' | 'lookupPrice'> & {
   userData: string;
   ipcMain: Pick<IpcMain, 'handle'>;
   getCredentialStore: () => { readLeaderboardKey(): string; writeLeaderboardKey(key: string): unknown };
   /** Whether a call comes from a page of the App that shows the leaderboard. */
   isOwnPage: (event: IpcMainInvokeEvent) => boolean;
   push: (status: object) => void;
+  historyState: () => 'disabled' | 'loading' | 'ready' | 'unavailable';
   onOpened: () => void;
 };
 
@@ -36,18 +39,47 @@ export function leaderboardUrl(value: string = SERVICE_URL): string {
   }
 }
 
+// Custom servers may only implement the HTTP API.
+export function leaderboardSessionsEnabled(url: string, flag?: string): boolean {
+  return flag === undefined ? url === SERVICE_URL : flag === '1';
+}
+
 function isAccountId(id: unknown): id is number {
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
 }
 
 /** A GitHub picture as a data URL: the renderer may not load remote images. */
-async function avatar(request: typeof fetch, id: unknown): Promise<string> {
-  if (!isAccountId(id)) return '';
+async function avatar(request: typeof fetch, id: number): Promise<string> {
   const response = await request(`https://avatars.githubusercontent.com/u/${id}?s=80&v=4`, { signal: AbortSignal.timeout(15_000) });
   const type = (response.headers.get('content-type') || '').split(';')[0];
   if (!response.ok || !/^image\/(?:png|jpeg|gif|webp)$/.test(type)) return '';
   const bytes = Buffer.from(await response.arrayBuffer());
-  return bytes.length <= MAX_AVATAR_BYTES ? `data:${type};base64,${bytes.toString('base64')}` : '';
+  return bytes.length > 0 && bytes.length <= MAX_AVATAR_BYTES ? `data:${type};base64,${bytes.toString('base64')}` : '';
+}
+
+/** Share pending downloads and two pages of recent pictures across desktop windows. */
+function sharedAvatars(request: typeof fetch) {
+  const pictures = new Map<number, { expires: number; source: Promise<string> }>();
+  return async (id: unknown) => {
+    if (!isAccountId(id)) return '';
+    const now = Date.now();
+    const held = pictures.get(id);
+    if (held) pictures.delete(id);
+    if (held && held.expires > now) {
+      pictures.set(id, held);
+      return held.source;
+    }
+    const source = avatar(request, id);
+    pictures.set(id, { expires: now + AVATAR_TTL_MS, source });
+    if (pictures.size > MAX_AVATARS) pictures.delete(pictures.keys().next().value!);
+    let result;
+    try {
+      result = await source;
+      return result;
+    } finally {
+      if (!result && pictures.get(id)?.source === source) pictures.delete(id);
+    }
+  };
 }
 
 function readState(file: string): Membership | null {
@@ -61,10 +93,10 @@ function readState(file: string): Membership | null {
 }
 
 /** Connects the leaderboard service to the desktop App and its renderer channels. */
-export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push, onOpened }: Host) {
+export function connectLeaderboard({ url, socketDirect, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, historyState, lookupPrice, isOwnPage, push, onOpened }: Host) {
   const file = path.join(userData, STATE_FILE);
   const service = url ? createLeaderboardService({
-    url, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
+    url, socketDirect, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
     credentials: {
       read: () => {
         // A damaged store is reported by its owner; here it only means signing in again.
@@ -75,9 +107,18 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     },
     readState: () => readState(file),
     writeState: (state) => (state ? credentialStore.writePrivateJsonAtomic(file, state) : fs.rmSync(file, { force: true })),
-    onChange: () => push(currentStatus())
+    onChange: pushStatus
   }) : null;
-  const currentStatus = () => (service ? { available: true, ...service.status() } : { available: false });
+  const currentStatus = (history = service && historyState()) => (service ? { available: true, ...service.status(), history } : { available: false });
+  let lastHistory = service && historyState();
+  function pushStatus(history = historyState()) {
+    lastHistory = history;
+    push(currentStatus(history));
+  }
+  function historyChanged() {
+    const next = service && historyState();
+    if (next && next !== lastHistory) pushStatus(next);
+  }
 
   // The renderer's arguments are checked here or where the service takes them.
   const actions: Record<string, (...args: any[]) => unknown> = {
@@ -92,7 +133,7 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     },
     board: (query: BoardQuery) => service?.board(query),
     person: (id, refresh) => isAccountId(id) ? service?.person(id, refresh === true) : undefined,
-    avatar: (id) => avatar(request, id),
+    avatar: sharedAvatars(request),
     openProfile: (login) => {
       const profile = githubProfileUrl(login);
       if (service && profile) return openExternal(profile);
@@ -138,7 +179,12 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
   service?.start();
   return {
     canInvite: () => service?.status().phase === 'out',
-    usageChanged: () => service?.usageChanged(),
+    historyChanged,
+    usageChanged() {
+      historyChanged();
+      service?.usageChanged();
+    },
+    disconnect: () => service?.disconnect(),
     stop: () => service?.stop()
   };
 }

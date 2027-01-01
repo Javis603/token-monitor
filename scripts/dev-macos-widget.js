@@ -360,8 +360,7 @@ async function signApp({ appPath, identity, config, developmentTeam, artifacts }
 function registerAndLaunch(appPath) {
   const reloader = path.join(appPath, 'Contents', 'Resources', 'TokenMonitorWidgetReloader');
   run(reloader, ['--mode', 'register-host']);
-  // ELECTRON_RUN_AS_NODE is useful for the packaged tokscale shim, but letting
-  // LaunchServices inherit it makes Electron execute the host as plain Node.
+  // Inheriting ELECTRON_RUN_AS_NODE makes Electron execute the host as plain Node.
   run('open', [appPath], { env: hostLaunchEnvironment() });
 }
 

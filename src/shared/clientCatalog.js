@@ -39,8 +39,8 @@
   // fresh install is affected; saved selections are untouched. Revisit if
   // tokscale ever marks claude-import sessions.
   //
-  // `forkOnly: true` means the client is parsed by Token Monitor's tokscale
-  // fork (crates/tokscale-core/src/token_monitor/ in Javis603/tokscale) and is
+  // `forkOnly: true` means the client is parsed in
+  // engine/crates/tm-core/src/token_monitor/ and is
   // unknown to upstream tokscale: the collector requests it with --client like
   // any other id, but it is absent from tokscale's --help client list and does
   // not honour TOKSCALE_EXTRA_DIRS. This is an axis of its own, not a

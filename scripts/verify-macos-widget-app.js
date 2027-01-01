@@ -219,6 +219,7 @@ function verifyTeamAppGroupSignature({ appPath, extensionPath, appGroup, execFil
 
 function verifyWidgetAppStructure(appPath) {
   const contents = path.join(appPath, 'Contents');
+  const engine = path.join(contents, 'Resources', 'engine', 'tm-engine');
   const extension = path.join(contents, 'PlugIns', 'TokenMonitorWidget.appex');
   const extensionExecutable = path.join(extension, 'Contents', 'MacOS', 'TokenMonitorWidget');
   const reloader = path.join(contents, 'Resources', 'TokenMonitorWidgetReloader');
@@ -226,6 +227,7 @@ function verifyWidgetAppStructure(appPath) {
   const configPath = path.join(contents, 'Resources', 'token-monitor-widget.json');
   for (const [label, filePath] of [
     ['app Contents', contents],
+    ['tm-engine', engine],
     ['Widget extension', extension],
     ['Widget extension executable', extensionExecutable],
     ['Widget reloader', reloader],
@@ -243,7 +245,7 @@ function verifyWidgetAppStructure(appPath) {
   }
   walk(appPath);
   if (forbidden.length) fail(`build intermediates were packaged: ${forbidden.map((value) => path.basename(value)).join(', ')}`);
-  return { contents, extension, extensionExecutable, reloader, reloadLibrary, configPath };
+  return { contents, engine, extension, extensionExecutable, reloader, reloadLibrary, configPath };
 }
 
 function verifyMacWidgetApp({
@@ -277,6 +279,7 @@ function verifyMacWidgetApp({
   const expectedArch = targetArch === 'x64' ? 'x86_64' : targetArch;
   if (!['arm64', 'x86_64'].includes(expectedArch)) fail(`unsupported verification architecture ${targetArch}`);
   exactArchitectures(path.join(paths.contents, 'MacOS', appInfo.CFBundleExecutable || 'Token Monitor'), expectedArch, spawnSyncImpl);
+  exactArchitectures(paths.engine, expectedArch, spawnSyncImpl);
   exactArchitectures(paths.extensionExecutable, expectedArch, spawnSyncImpl);
   exactArchitectures(paths.reloader, expectedArch, spawnSyncImpl);
   exactArchitectures(paths.reloadLibrary, expectedArch, spawnSyncImpl);
@@ -300,6 +303,11 @@ function verifyMacWidgetApp({
 
   if (!skipCodesign) {
     verifyCodesign(resolvedApp, execFileSyncImpl);
+    verifyCodesign(paths.engine, execFileSyncImpl);
+    // With '-' codesign prints entitlements to stdout and diagnostics to stderr.
+    const engineEntitlements = spawnSyncImpl('codesign', ['-d', '--entitlements', '-', paths.engine], { encoding: 'utf8' });
+    if (engineEntitlements.error || engineEntitlements.status !== 0) fail('cannot read tm-engine entitlements');
+    if (engineEntitlements.stdout.trim()) fail('tm-engine must have no entitlements');
     verifyCodesign(paths.extension, execFileSyncImpl);
     verifyCodesign(paths.reloader, execFileSyncImpl);
     verifyCodesign(paths.reloadLibrary, execFileSyncImpl);

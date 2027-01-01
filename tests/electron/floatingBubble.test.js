@@ -582,3 +582,45 @@ test('main floatingBubble:move handler uses authoritative layout bounds and avoi
   assert.match(handler, /applyFloatingBubbleBounds\(/);
   assert.doesNotMatch(handler, /mainWindow\.setPosition\(/);
 });
+
+test('collapsed content fits fractional page zoom once, bounded by the work area', () => {
+  const { floatingBubbleContentSize } = require('../../src/electron/floatingBubble.mts');
+  for (const zoom of [1, 1.25, 1.5, 2]) {
+    const size = floatingBubbleContentSize({ width: 457.25, height: 34 }, zoom, workArea);
+    assert.deepEqual(size, { width: Math.ceil(457.25 * zoom), height: Math.ceil(34 * zoom) });
+  }
+  assert.deepEqual(floatingBubbleContentSize({ width: 34, height: 34 }, 1, workArea), { width: 34, height: 34 });
+  assert.deepEqual(floatingBubbleContentSize({ width: 1600, height: 34 }, 2, workArea),
+    { width: 1440, height: 68 });
+  assert.equal(floatingBubbleContentSize({ width: NaN, height: 34 }, 1, workArea), null);
+});
+
+test('shrinking a right-docked bubble keeps its right edge flush', () => {
+  const previous = { x: 840, y: 64, width: 600, height: 34 };
+  assert.equal(collapsedFloatingBubbleBounds(previous, workArea, {
+    collapsedBounds: previous, handleWidth: 100
+  }).x, 1340);
+});
+
+test('text and generated images recover intrinsic width on a larger display without size preferences', () => {
+  const { floatingBubbleContentSize } = require('../../src/electron/floatingBubble.mts');
+  const source = fs.readFileSync(appPath, 'utf8');
+  const report = source.slice(source.indexOf('const BUBBLE_CONTENT_MIN_W'), source.indexOf('function currentFloatingBubbleBitmapHeight'));
+  const measure = source.slice(source.indexOf('function reportFloatingBubbleSize()'), source.indexOf('function refreshFloatingBubbleBitmapForDeviceScale()'));
+  const sizes = [];
+  const window = { innerWidth: 96, tokenMonitor: { setFloatingBubbleCollapsedSize: size => sizes.push(size) } };
+  for (const image of [null, { naturalWidth: 800, naturalHeight: 48 }]) {
+    const element = { style: {}, querySelector: () => image, getBoundingClientRect: () => ({ width: 380.25 }) };
+    require('node:vm').runInNewContext(report + measure + 'reportFloatingBubbleSize()', {
+      window, els: { floatingBubbleContent: element },
+      state: { floatingBubble: { collapsed: true }, settings: { floatingBubbleContent: image ? 'bars' : 'tokens' } }
+    });
+    const size = sizes.pop();
+    assert.equal(size.width, image ? 408 : 400.25);
+    const small = floatingBubbleContentSize(size, 1.25, { width: 320, height: 600 });
+    assert.equal(small.width, 320);
+    const large = floatingBubbleContentSize(size, 1.25, workArea);
+    assert.equal(floatingBubbleLayoutBounds(small, large).width, image ? 510 : 501);
+  }
+  assert.doesNotMatch(fs.readFileSync(indexPath, 'utf8'), /id="bubble(?:Width|Height)"/);
+});

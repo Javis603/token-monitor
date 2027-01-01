@@ -46,7 +46,8 @@ function settingsHarness(api = {}, providers = []) {
   const owner = require('../../src/electron/renderer/limits/providerOwners/workbuddy').create({
     ...context, initial: state, getSettings: () => state.settings,
     getAccountContext: () => ({ settings: state.settings }), preserveScroll: fn => fn(),
-    localProviderStatuses: id => context.localProviderStatuses(id)
+    localProviderStatuses: id => context.localProviderStatuses(id),
+    strictLocalProviderStatuses: id => (context.strictLocalProviderStatuses || context.localProviderStatuses)(id)
   });
   for (const key of Object.keys(owner.state)) Object.defineProperty(state, key, { configurable: true, get: () => owner.state[key], set: value => { owner.state[key] = value; } });
   const methods = { ...owner };
@@ -233,6 +234,7 @@ test('account pushes beat stale initial reads and both regional buttons call the
     onAccounts: (callback) => { push = callback; }, accounts: () => initial.promise,
     addAccount: async (realm) => { realms.push(realm); return { ok: false, errorCode: 'CANCELED' }; }
   });
+  h.run('start()');
   h.run('initWorkbuddyAccountSettings()');
   push([account]);
   initial.resolve([]);

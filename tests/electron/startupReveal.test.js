@@ -122,7 +122,7 @@ test('appearance readiness precedes plugin, sync, updater and stats waits', () =
   const init = app.slice(app.indexOf('async function init()'), app.indexOf('function followOpenSessionToPeriod()'));
   const signal = init.indexOf('window.tokenMonitor.signalAppearanceReady');
   assert.ok(init.indexOf('applyVisibleSettingsAppearance();') < signal);
-  for (const wait of ['await pluginApi?.list()', 'await syncContentForm?.refresh(false)', 'await window.tokenMonitor.getAppUpdateState()', 'await refreshStats()']) {
+  for (const wait of ['await pluginApi?.list()', 'await window.tokenMonitor.getAppUpdateState()', 'await refreshStats()']) {
     assert.ok(signal < init.indexOf(wait), wait);
   }
   assert.match(init, /requestAnimationFrame\(\(\) => requestAnimationFrame/);

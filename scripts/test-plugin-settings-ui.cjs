@@ -473,6 +473,7 @@ async function main() {
   const wrappers = appSource.match(/function initSettingsAnimationWrappers\(\) \{[\s\S]*?\n\}/)[0];
   const scrollChecks = await win.webContents.executeJavaScript(`(async () => {
     const template = new DOMParser().parseFromString(${JSON.stringify(appHtml)}, 'text/html');
+    const markup = template.getElementById('settingsMarkup'); markup.replaceWith(markup.content);
     document.body.innerHTML = '<main class="shell settings-open"><header style="height:32px;flex-shrink:0">Σ</header></main>';
     const shell = document.querySelector('.shell'), panel = template.getElementById('settingsPanel');
     panel.classList.remove('hidden'); shell.append(panel);

@@ -34,6 +34,53 @@ test('sending the same day again replaces it and an unchanged upload writes noth
   assert.equal((await board(service)).rows[0].tokens, 1500);
 });
 
+test('replacing today transfers just that date and matches a full multi-device recount', async t => {
+  const service = await createService(t);
+  const { db } = service;
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [
+    source(A, usage(100), usage(200, '2026-12-22'), usage(300, '2026-12-01')),
+    source(B, day(TODAY, { claude: 400 }, { 'gpt-5': 400 }), usage(500, '2026-12-21'))
+  ]);
+  const batch = t.mock.method(db, 'batch');
+  service.advance(300);
+  const trips = db.roundTrips;
+  assert.equal((await service.upload(key, [source(A, usage(600))])).body.changedDays, 1);
+  assert.equal(db.roundTrips - trips, 3, 'authenticate, take the snapshot and commit');
+  const snapshot = await batch.mock.calls[0].result;
+  const rows = snapshot.flatMap(answer => answer.results).filter(row => row.month);
+  assert.deepEqual(rows.map(row => Object.keys(JSON.parse(row.data))), [['23'], ['23']]);
+  const figures = () => db.sqlite.prepare('SELECT by_month, recent, day_t, week_t, month_t, all_t FROM accounts').get();
+  const saved = figures();
+  assert.deepEqual([saved.day_t, saved.week_t, saved.month_t, saved.all_t], [1000, 1700, 2000, 2000]);
+  const { refresh } = await load('boards.js');
+  assert.deepEqual(await refresh(db, [1], Date.now()), []);
+  assert.deepEqual(figures(), saved);
+});
+
+test('legacy summaries, backfills, new devices, clearing a day and rollover rebuild the correct totals', async t => {
+  const service = await createService(t, { now: '2026-12-31T12:00:00Z' });
+  const key = await service.join(1, 'ann', A);
+  const { sqlite } = service.db;
+  const send = async (sources, expected) => {
+    service.advance(300);
+    assert.equal((await service.upload(key, sources)).status, 200);
+    const { day_t, week_t, month_t, all_t } = sqlite.prepare('SELECT day_t, week_t, month_t, all_t FROM accounts').get();
+    assert.deepEqual([day_t, week_t, month_t, all_t], expected);
+  };
+  const today = tokens => usage(tokens, '2026-12-31');
+  await send([source(A, usage(100, '2026-12-30'), today(200))], [200, 300, 300, 300]);
+  sqlite.exec("UPDATE accounts SET recent = json_remove(recent, '$.before')");
+  await send([source(A, today(300))], [300, 400, 400, 400]);
+  await send([source(B, today(100))], [400, 500, 500, 500]);
+  await send([source(A, usage(500, '2026-12-30'))], [400, 900, 900, 900]);
+  await send([source(A, today(600))], [700, 1200, 1200, 1200]);
+  await send([source(B, day('2026-12-31', {}, {}))], [600, 1100, 1100, 1100]);
+  service.advance(5 * 3600);
+  await send([source(A, usage(200, '2027-01-01'))], [200, 1300, 200, 1300]);
+  await send([source(A, usage(300, '2027-01-01'))], [300, 1400, 300, 1400]);
+});
+
 test('devices add up, and a signed-in device outranks a relayed copy of itself', async (t) => {
   const service = await createService(t);
   const first = await service.join(1, 'ann', A);
@@ -47,6 +94,20 @@ test('devices add up, and a signed-in device outranks a relayed copy of itself',
   const { people, rows } = await board(service);
   assert.equal(people, 1);
   assert.equal(rows[0].tokens, 1800);
+});
+
+test('an ordinary HTTP account check validates its key and reads device choices in one trip', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.join(1, 'ann', B);
+  const trips = service.db.roundTrips;
+  const { body } = await service.call('GET', '/v1/me', { key });
+  assert.equal(service.db.roundTrips - trips, 1);
+  assert.deepEqual(body.signedIn, [B]);
+  assert.equal(body.login, 'ann');
+  assert.ok(!('choice' in body));
+  await service.call('DELETE', '/v1/token', { key });
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 401);
 });
 
 test('only eligible relays read older usage months', async t => {
@@ -112,6 +173,8 @@ test('the full-history migration drops date limits and unfinished sign-ins witho
     (3, 'active', 'e', 1, ''), (3, 'full', 'f', 1, '{"since":""}');
     INSERT INTO usage VALUES (1, 'a', '2026-12', '{}')`);
   migrate('0005_full_history.sql');
+  migrate('0006_replay_snapshots.sql');
+  assert.equal(db.prepare('SELECT replay_snapshots FROM accounts WHERE id = 1').get().replay_snapshots, '[]');
   assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'starts'").get(), undefined);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'keys'").get(), undefined);
   assert.deepEqual(db.prepare('SELECT hash FROM keys ORDER BY hash').all().map(row => row.hash), ['active']);
@@ -499,6 +562,38 @@ test('periods follow each person\'s own date and Monday weeks', async (t) => {
   assert.deepEqual(await tokens('all'), { east: 1110, west: 1100 });
 });
 
+test('publication keeps all three figures aligned across periods and hourly samples', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  // Distinct values reveal any shift in the positional D1 scan, including its optional last columns.
+  service.db.sqlite.exec(`UPDATE accounts SET
+    day_t = 101, day_c = 1000000, day_u = 11, week_t = 202, week_c = 2000000, week_u = 22,
+    month_t = 303, month_c = 3000000, month_u = 33, all_t = 404, all_c = 4000000, all_u = 44`);
+  for (let tick = 0; tick < 2; tick++) {
+    await service.rebuild();
+    for (const [i, period] of ['day', 'week', 'month', 'all'].entries()) {
+      const { rows: [row] } = (await service.call('GET', `/v1/board?period=${period}`)).body;
+      const n = i + 1;
+      assert.deepEqual([row.tokens, row.cost, row.unpricedTokens], [101 * n, n, 11 * n], period);
+    }
+    service.advance(60);
+  }
+});
+
+test('token ties use account id and cost ties use tokens then account id', async t => {
+  const service = await createService(t);
+  for (const id of [4, 3, 2, 1]) {
+    const key = await service.join(id, `user${id}`, A);
+    await service.upload(key, [source(A, usage(id === 1 ? 100 : 200))]);
+  }
+  service.db.sqlite.exec('UPDATE accounts SET month_c = CASE id WHEN 2 THEN 0 ELSE 1000000 END');
+  await service.rebuild();
+  const order = async sort => (await service.call('GET', `/v1/board?period=month&sort=${sort}`)).body.rows.map(row => row.id);
+  assert.deepEqual(await order('tokens'), [2, 3, 4, 1]);
+  assert.deepEqual(await order('cost'), [3, 4, 1]);
+});
+
 test('the same monthly page selects each person’s tool mix on their side of midnight', async (t) => {
   const service = await createService(t, { now: '2026-12-31T16:00:00Z' });
   const east = await service.join(1, 'east', A);
@@ -581,8 +676,32 @@ test('boards sort three ways, page by 50, and find neighbours, names and followe
   assert.equal((await service.call('GET', '/v1/board?period=forever')).status, 400);
 });
 
+test('a public read uses one D1 snapshot for ranks, visibility and detail', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'Ann', A);
+  await service.upload(key, [source(A, usage(1000))]);
+  await service.rebuild();
+  for (const path of ['board', 'board?around=1&limit=100&tools=1', 'board?near=1', 'people?ids=1,2', 'profiles/1']) {
+    const before = service.db.roundTrips;
+    const { status, body } = await service.call('GET', '/v1/' + path);
+    assert.equal(status, 200, path);
+    assert.equal(body.rows?.[0].id ?? body.id, 1, path);
+    assert.equal(service.db.roundTrips - before, 1, path);
+  }
+  service.db.sqlite.exec("UPDATE accounts SET status = 'review' WHERE id = 1");
+  const hidden = await service.call('GET', '/v1/board?around=1');
+  assert.deepEqual(hidden.body.rows, []);
+  assert.equal(hidden.body.around, undefined);
+  assert.deepEqual((await service.call('GET', '/v1/people?ids=1')).body.rows, []);
+  service.db.sqlite.exec("UPDATE meta SET value = 'old' WHERE key = 'board_format'");
+  assert.equal((await service.call('GET', '/v1/profiles/1')).status, 404);
+  assert.equal((await service.call('GET', '/v1/profiles/2')).status, 404);
+  service.db.sqlite.exec("UPDATE accounts SET status = 'ok' WHERE id = 1");
+  assert.equal((await service.call('GET', '/v1/profiles/1')).status, 503);
+});
+
 test('pages, neighbours, follows and daily ranks stay global across ranking parts and removals', async (t) => {
-  const { PART_SIZE: size } = await load('boards.js');
+  const { PART_SIZE: size, BOARD_FORMAT } = await load('boards.js');
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
   await service.upload(key, [source(A, usage(1_000_000))]);
@@ -605,7 +724,12 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   const boundaries = () => sqlite.prepare('SELECT first_id FROM rank_index ORDER BY first_id').all().map(row => row.first_id);
   assert.equal(parts(), 3);
   const front = () => JSON.parse(sqlite.prepare("SELECT data FROM boards WHERE key='month:0' AND sort='tokens'").get().data).front;
-  assert.equal(front().ids.length, 50);
+  assert.equal(front(), undefined, 'page reads need no duplicate first 50 places');
+  // Simulate a part published before the switch to selecting places in D1.
+  sqlite.exec(`UPDATE boards SET data = json_set(data, '$.front', json_object('ids', json_array(1)))
+    WHERE key = 'month:0' AND sort = 'tokens'`);
+  sqlite.prepare("INSERT INTO meta (key, value) VALUES ('board_format', ?)").run(BOARD_FORMAT);
+  assert.deepEqual(front().ids, [1]);
   const first = await page('offset=0&tools=1');
   assert.deepEqual(first.toolMix, await get('tools?period=month'));
   assert.deepEqual(first.rows, (await page('offset=0')).rows);
@@ -617,10 +741,30 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   assert.deepEqual(boundaries(), [1, size + 1, 2 * size + 1]);
   assert.deepEqual((await page('offset=' + (size - 2))).rows.map(row => row.id),
     Array.from({ length: 50 }, (_, i) => size - 1 + i));
+  const wide = await page(`offset=${size - 50}&limit=100&around=${size}`);
+  assert.equal(wide.limit, 100);
+  const selected = wide.rows.slice(25, 75);
+  const replayPath = 'people?replay=1&period=month&ids=' + selected.map(row => row.id).join(',');
+  const beforeReplay = service.db.roundTrips;
+  const replay = await get(replayPath);
+  assert.equal(service.db.roundTrips - beforeReplay, 1);
+  assert.deepEqual(replay.rows.map(row => [row.id, row.history.at(-1)[1]]), selected.map(row => [row.id, row.rank]));
+  assert.equal((await service.call('GET', '/v1/' + replayPath + ',1')).status, 400);
+  assert.deepEqual(wide.rows, [...(await page('offset=' + (size - 50))).rows, ...(await page('offset=' + size)).rows]);
+  assert.equal((await page('offset=0&limit=100')).rows.length, 100);
+  assert.equal((await page('offset=0&limit=101')).rows.length, 50);
   const batch = t.mock.method(service.db, 'batch');
   const nearby = await page('near=' + size);
   const snapshot = await batch.mock.calls[0].result;
+  const combined = await page(`offset=0&around=${size}&tools=1`);
+  const bundled = await batch.mock.calls[1].result;
   batch.mock.restore();
+  // Only the tool chart adds a statement. Page and pin share the ranking scan.
+  assert.equal(bundled.length, snapshot.length + 1);
+  assert.deepEqual(combined.rows, first.rows);
+  assert.deepEqual(combined.around.rows, nearby.rows);
+  assert.deepEqual(wide.around.rows, nearby.rows);
+  assert.deepEqual(combined.toolMix, first.toolMix);
   // Crossing two parts should still transfer only seven places.
   assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 4096);
   assert.deepEqual((await page('near=1')).rows.map(row => row.id), [1, 2, 3, 4]);
@@ -1141,7 +1285,7 @@ test('tokens and cost each have their own ranks, moves and history', async (t) =
   const bob = await service.join(2, 'bob', B);
   await service.upload(ann, [source(A, priced(TODAY, 2e6, 'claude-haiku-4-5'))]);
   await service.upload(bob, [source(B, priced(TODAY, 1e6, 'claude-opus-4-5'))]);
-  await service.rebuild();
+  const initial = (await board(service)).rows.find(row => row.id === 2);
   service.advance(86_400);
   await service.rebuild();
   await service.upload(bob, [source(B, priced('2026-12-24', 2e6, 'claude-haiku-4-5'))]);
@@ -1152,7 +1296,54 @@ test('tokens and cost each have their own ranks, moves and history', async (t) =
   const { body } = await service.call('GET', '/v1/profiles/2');
   assert.deepEqual([body.trend.tokens.month, body.trend.cost.month], [[['2026-12-22', 2], ['2026-12-23', 2], ['2026-12-24', 1]], [['2026-12-22', 1], ['2026-12-23', 1], ['2026-12-24', 1]]]);
   assert.deepEqual([body.periods.tokens.month.rank, body.periods.cost.month.rank, body.periods.cost.month.people], [1, 1, 2]);
+  const replay = query => service.call('GET', '/v1/people?replay=1&' + query);
+  for (const sort of ['tokens', 'cost']) {
+    const { body: batch } = await replay('period=month&ids=1,2&sort=' + sort);
+    const history = batch.rows.find(row => row.id === 2).history;
+    assert.deepEqual(history.map(([date, rank]) => [date, rank]), body.trend[sort].month);
+    assert.deepEqual(history.map(entry => entry.slice(2)), [
+      [1e6, initial.cost], [1e6, initial.cost], [3e6, body.periods.tokens.month.cost]
+    ]);
+  }
+  assert.equal((await replay('period=week&ids=2')).status, 400);
   assert.equal((await service.call('GET', '/v1/board?sort=output')).status, 400);
+});
+
+test('replay keeps only the last fortnight and starts monthly ranks at the UTC month boundary', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  service.advance(10 * 86400);
+  await service.upload(key, [source(A, usage(100, '2027-01-02'))]);
+  await service.rebuild();
+  const replay = async period => (await service.call('GET', '/v1/people?ids=1&replay=1&period=' + period)).body.rows[0].history;
+  assert.deepEqual(await replay('month'), [['2027-01-01', 1, 100, 0], ['2027-01-02', 1, 100, 0]]);
+  assert.deepEqual((await replay('all')).slice(-2), [['2027-01-01', 1, 200, 0], ['2027-01-02', 1, 200, 0]]);
+  service.db.sqlite.prepare("UPDATE accounts SET trend = ?, replay_snapshots = '[]'").run(
+    '2026-12-19,8,9,1,1;2026-12-20,7,8,1,1;2026-12-31,6,7,1,1;2027-01-01,4,5,1,1;');
+  assert.deepEqual(await replay('month'), [['2027-01-01', 4, null, null], ['2027-01-02', 1, 100, 0]]);
+  assert.deepEqual(await replay('all'), [
+    ['2026-12-20', 8, null, null], ['2026-12-31', 7, null, null], ['2027-01-01', 5, null, null], ['2027-01-02', 1, 200, 0]
+  ]);
+});
+
+test('daily rank publication retains 13 closes plus the current ranking for replay', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  for (let i = 0; i < 16; i++) {
+    await service.rebuild();
+    service.advance(60);
+    await service.rebuild();
+    service.advance(86400 - 60);
+  }
+  const { body } = await service.call('GET', '/v1/people?ids=1&replay=1&period=all');
+  const history = body.rows[0].history;
+  assert.equal(service.db.sqlite.prepare('SELECT json_array_length(replay_snapshots) AS n FROM accounts').get().n, 13);
+  assert.equal(history.length, 14);
+  assert.deepEqual(history[0], ['2026-12-25', 1, 100, 0]);
+  assert.deepEqual(history.at(-1), ['2027-01-07', 1, 100, 0]);
 });
 
 test('nearby rankings require the target to stay visible between rebuilds', async (t) => {
@@ -1169,6 +1360,8 @@ test('nearby rankings require the target to stay visible between rebuilds', asyn
   assert.equal((await service.upload(ann, [source(A, usage(600e9))])).body.status, 'review');
   const held = await nearby(1);
   assert.equal(held.status, 404);
+  const replay = await service.call('GET', '/v1/people?ids=1,2&replay=1');
+  assert.deepEqual(replay.body.rows.map(row => row.id), [2]);
   assert.deepEqual(held.body, { error: 'not_ranked' }, 'the published ranking still contains the hidden target');
   assert.equal(held.headers.get('cache-control'), 'no-store');
   assert.deepEqual((await nearby(2)).body.rows.map(row => row.id), [2]);
@@ -1207,6 +1400,29 @@ test('an approved day is looked at again once it doubles', async (t) => {
   await service.review(1, 'approve');
   assert.equal(await send(250e9), 'ok', 'a correction downwards is not');
   assert.equal(await send(450e9, 85e9), 'review', 'its output alone');
+});
+
+test('an approved rewrite is looked at again when it doubles, not on a later day', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const first = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'];
+  const second = ['2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08'];
+  const old = (dates, tokens) => dates.map(date => usage(tokens, date));
+  await service.upload(key, [source(A, ...old([...first, ...second], 1e9))]);
+  service.advance(300);
+  const rewrite = await service.upload(key, [source(A, ...old(first, 2.4e9))]);
+  assert.equal(rewrite.body.status, 'review');
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`rewrite:${TODAY}:1`]);
+  await service.review(1, 'approve');
+
+  service.advance(86400);
+  const nextDay = await service.upload(key, [source(A, ...old(second, 2.4e9))]);
+  assert.deepEqual([nextDay.body.status, (await service.call('GET', '/v1/me', { key })).body.reasons], ['ok', []], 'same size on a later day');
+
+  service.advance(86400);
+  const doubled = await service.upload(key, [source(A, ...old(second, 5.5e9))]);
+  assert.equal(doubled.body.status, 'review');
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, ['rewrite:2026-12-25:2']);
 });
 
 test('only the maintainer can open or use the review pages', async (t) => {
@@ -1370,6 +1586,44 @@ test('a surge must exceed both 5B and 20 times the median of preceding active da
   assert.equal(await send(usage(6e9 + 10)), 'review');
 });
 
+test('backfilling missing days in a known month counts usage without a rewrite hold', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const days = Array.from({ length: 25 }, (_, i) => usage(2.26e9, `2026-11-${String(i + 1).padStart(2, '0')}`));
+  await service.upload(key, [source(A, usage(2e9, '2026-11-30'))]);
+  service.advance(300);
+  const result = await service.upload(key, [source(A, ...days)]);
+  assert.equal(result.body.status, 'ok');
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 58.5e9);
+
+  // The newly stored days are now subject to the same checks as any other day.
+  service.advance(300);
+  await service.upload(key, [source(A, usage(9e9, days[0].date), usage(4e9, '2026-11-26'))]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`rewrite:${TODAY}:1`]);
+});
+
+test('a missing day in an existing month can still trigger a surge review', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const past = Array.from({ length: 7 }, (_, i) => usage(1e8, `2026-11-0${i + 1}`));
+  await service.upload(key, [source(A, ...past)]);
+  service.advance(300);
+  await service.upload(key, [source(A, usage(9e9, '2026-11-08'))]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, ['surge:2026-11-08:1']);
+});
+
+test('restoring a large drop on existing days still requires review', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const send = async tokens => service.upload(key, [source(A, usage(tokens, '2026-11-01'))]);
+  await send(38.05e9);
+  service.advance(300);
+  assert.equal((await send(1e9)).body.status, 'ok');
+  service.advance(300);
+  await send(38.08e9);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`rewrite:${TODAY}:4`]);
+});
+
 test('a sudden jump and rewritten old days are both held for review', async (t) => {
   const service = await createService(t);
   const normal = Array.from({ length: 10 }, (_, index) => usage(1e8, `2026-12-${String(index + 1).padStart(2, '0')}`));
@@ -1385,7 +1639,7 @@ test('a sudden jump and rewritten old days are both held for review', async (t) 
   await service.upload(bob, [source(B, ...normal.map(item => usage(1e9, item.date)))]);
   assert.deepEqual((await service.call('GET', '/v1/me', { key: bob })).body.reasons, [`rewrite:${TODAY}:1`]);
   assert.match((await service.review(1)).opened.text, /用了 9B，約為平日 100M 的 90 倍/);
-  assert.match((await service.review(2)).opened.text, /舊紀錄增加超過一倍/);
+  assert.match((await service.review(2)).opened.text, /這次上傳改動了超過 7 天的舊紀錄，這些紀錄的合計用量超過原來的兩倍/);
 });
 
 test('leaving removes every stored trace', async (t) => {
@@ -1952,14 +2206,16 @@ test('list highlights match legacy accounts and trim only the list trend', async
   await service.upload(key, [source(A, usage(100))]);
   await service.rebuild();
   const db = service.db.sqlite;
-  const trend = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')},${i % 2 ? i : 0},0,0,0`);
-  db.prepare('UPDATE accounts SET trend = ?').run(trend.join(';'));
+  const trend = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')},${i % 2 ? i : 0},0,0,${i + 101}`);
+  db.prepare('UPDATE accounts SET trend = ?').run('11-01,12,34,56,78;' + trend.join(';'));
   const history = (await service.call('GET', '/v1/profiles/1')).body.trend.tokens.month;
   assert.equal(history.length, 16);
   const list = async period => (await service.call('GET', '/v1/board?period=' + period)).body.rows[0];
   const periods = ['day', 'week', 'month', 'all'];
   const rows = await Promise.all(periods.map(list));
   assert.deepEqual(rows[2].trend, history.slice(-14).map(([, rank]) => rank));
+  const byCost = await board(service, 'period=all&sort=cost');
+  assert.deepEqual(byCost.rows[0].trend, [...Array.from({ length: 13 }, (_, i) => 118 + i), 1]);
   assert.equal(db.prepare("SELECT json_extract(recent, '$.board.all.model') AS model FROM accounts").get().model, 'gpt-6.1-sol');
   db.exec("UPDATE accounts SET recent = json_remove(recent, '$.board')");
   assert.deepEqual(await Promise.all(periods.map(list)), rows);

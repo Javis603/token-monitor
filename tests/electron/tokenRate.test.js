@@ -837,7 +837,7 @@ test('rolling back a rejected disable keeps the last shared speed card reading',
       throw new Error('settings write failed');
     }
   };
-  vm.runInNewContext(app.slice(app.indexOf('els.showLiveTokenRateInput.addEventListener('), app.indexOf('function saveLiveTokenRateScope(')), context);
+  vm.runInNewContext(app.slice(app.indexOf('els.showLiveTokenRateInput.addEventListener('), app.indexOf('els.liveTokenRateScopeInput?.addEventListener(')), context);
   await assert.rejects(change(), /settings write failed/);
   assert.equal(settings.showLiveTokenRate, true);
   assert.equal(context.widgetLiveRate, original);

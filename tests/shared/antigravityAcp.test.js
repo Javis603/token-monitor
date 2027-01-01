@@ -14,6 +14,7 @@ const {
   ANTIGRAVITY_ACP_SOURCE_ID
 } = require('../../src/shared/providers/antigravity/acpPaths');
 const { clientSourceChecks, visibleDiagnosticRoots } = require('../../src/shared/clientSourceObservations');
+const { antigravityDataPresent } = require('../../src/shared/providers/antigravity/selfSync');
 const { tokscaleExtraDirsEnv } = require('../../src/shared/customScanPaths');
 const { deriveClientHealth, startCollector } = require('../../src/shared/collector');
 const { normalizeClientHealth } = require('../../src/shared/clientHealth');
@@ -71,6 +72,15 @@ test('Insiders and relocated extension databases refresh local usage without tri
   assert.deepEqual(selfSyncSourceRootsForClients('antigravity', options), {});
   assert.ok(clientSourceChecks('antigravity', options).antigravity.some(check =>
     check.id === 'antigravity-extension-data' && check.exists));
+});
+
+test('an Insiders install permits a scheduled sync on macOS only', t => {
+  const { homeDir } = fixture(t);
+  assert.equal(antigravityDataPresent(homeDir, 'darwin'), false);
+  fs.mkdirSync(path.join(homeDir, '.gemini', 'antigravity-insiders'), { recursive: true });
+  assert.equal(antigravityDataPresent(homeDir, 'darwin'), true);
+  assert.equal(antigravityDataPresent(homeDir, 'linux'), false);
+  assert.equal(antigravityDataPresent(homeDir, 'win32'), false);
 });
 
 test('extension conversations created after startup are attributed without admitting sibling databases', t => {

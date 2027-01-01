@@ -5,8 +5,8 @@ const http = require('node:http');
 const test = require('node:test');
 const { MockAgent, getGlobalDispatcher, setGlobalDispatcher } = require('undici');
 
+const { AppProxyAgent } = require('../../src/electron/appProxyAgent');
 const {
-  AppProxyAgent,
   createDesktopHubFetch,
   createSessionProxyApplier,
   networkProxySource,

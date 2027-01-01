@@ -11,6 +11,7 @@ function planStructureError(plan) {
   }
   if (typeof plan.jobs?.timezones?.run !== 'boolean') return 'jobs.timezones.run must be a boolean';
   if (typeof plan.jobs?.widget?.run !== 'boolean') return 'jobs.widget.run must be a boolean';
+  if (typeof plan.jobs?.engine?.run !== 'boolean') return 'jobs.engine.run must be a boolean';
   return null;
 }
 
@@ -25,7 +26,7 @@ function evaluate(plan, needs) {
     rows.push({ job: 'plan', planned: 'run', actual: 'invalid', reason: `invalid plan structure: ${structureError}`, ok: false });
     return { ok: false, rows };
   }
-  for (const job of ['test', 'timezones', 'widget']) {
+  for (const job of ['test', 'timezones', 'widget', 'engine']) {
     const planned = job === 'test'
       ? Array.isArray(plan.jobs?.test?.legs) && plan.jobs.test.legs.length > 0
       : plan.jobs?.[job]?.run === true;

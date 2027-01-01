@@ -209,10 +209,6 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
   cursor: pointer;
 }
 
-.dash-device-menu-item.is-all {
-  grid-template-columns: minmax(0, 1fr) auto auto;
-}
-
 .dash-device-menu-item:hover {
   background: rgba(var(--overlay-rgb), 0.07);
 }
@@ -296,6 +292,7 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 .seg,
 .dash-tabs,
 .dash-range-group,
+.leaderboard-panel button.leaderboard-replay,
 .dash-trend-filter-trigger {
   position: relative;
   display: inline-flex;
@@ -399,11 +396,11 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
   box-shadow: none;
 }
 
-html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .seg-indicator, .seg-btn, .dash-tab, .range-btn) {
+html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .leaderboard-replay, .seg-indicator, .seg-btn, .dash-tab, .range-btn) {
   border-radius: 999px;
 }
 
-html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .seg-indicator) {
+html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .leaderboard-replay, .seg-indicator) {
   box-shadow: var(--liquid-glass-specular);
 }
 
@@ -1056,6 +1053,7 @@ html.native-high-contrast .dash-stage {
   flex-direction: column;
   /* While the frame still grows towards its content, only the bottom waits outside. */
   justify-content: safe center;
+  overflow-y: clip;
   background: transparent;
   border: none;
 }
@@ -1413,6 +1411,10 @@ html.native-high-contrast .dash-stage {
   border-radius: 8px;
 }
 
+.topo-node--subagent.is-compact {
+  padding-block: 4px;
+}
+
 .topo-node--subagent .topo-node-title,
 .topo-node--subagent .topo-node-val {
   font-size: calc(10.5px * var(--ui-text-scale, 1));
@@ -1421,6 +1423,17 @@ html.native-high-contrast .dash-stage {
 .topo-node--subagent .topo-node-val {
   font-weight: 550;
   opacity: 0.72;
+}
+
+.topo-node--subagent > .topo-node-sub > .topo-node-val {
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  opacity: 1;
+}
+
+.topo-node--subagent .topo-fold-device {
+  margin-inline-start: auto;
 }
 
 .topo-node--subagent.is-finished {
@@ -2020,7 +2033,7 @@ html.native-high-contrast .dash-stage {
   scrollbar-width: none;
 }
 .dash-heatmap-wrap::-webkit-scrollbar { display: none; }
-.dash-heatmap-wrap.is-motion-pending .heat-base-layer .heat,
+.dash-heatmap-wrap.is-motion-pending .heat-base-layer .heat-column,
 .dash-heatmap-wrap.is-motion-pending .iso-col { opacity: 0; }
 
 .dash-heatmap { display: block; width: 100%; height: auto; overflow: visible; }
@@ -2905,7 +2918,8 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 .dash-trend-filter-actions { display: flex; justify-content: space-between; gap: 6px; }
 .dash-trend-filter-empty { display: grid; place-items: center; height: 100%; color: var(--readable-muted, var(--muted)); }
 
-.dash-chart-wrap { height: 290px; min-height: 220px; }
+/* Keep chartSize() stable if the range changes while the card reveals its legend. */
+.dash-chart-wrap { flex: none; height: 290px; min-height: 220px; }
 .dash-chart { width: 100%; height: 100%; display: block; }
 .axis-base { stroke: rgba(var(--line-rgb), 0.18); stroke-width: 1; }
 .grid-line { stroke: rgba(var(--line-rgb), 0.07); stroke-width: 1; }
@@ -3489,8 +3503,13 @@ body.flat .dash-drawer {
 
 /* Responsive Stacking at Narrow Widths */
 @media (max-width: 960px) {
+  /* A grid track stops shrinking at zero, leaving the 14px gap to snap
+     shut. Flex lets the folding card take that gap with it. */
   .dash-hero-band,
-  .dash-visual-band,
+  .dash-visual-band {
+    display: flex;
+    flex-direction: column;
+  }
   .dash-lower-band {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -4016,8 +4035,14 @@ body.flat .dash-drawer {
 /* Community leaderboard: the shared page (styles.css) as a table */
 .dash-leaderboard .leaderboard-panel { flex: none; gap: var(--dash-card-gap); margin: 0; padding: 0; overflow: visible; }
 .dash-leaderboard.leaderboard-subpage > .dash-leaderboard-hero { display: none; }
-.dash-leaderboard .leaderboard-tools { padding: 0; border: 0; }
-.dash-leaderboard .leaderboard-scopes { margin-left: 0; }
+.dash-leaderboard .leaderboard-tools { padding: 0; border: 0; gap: 8px; }
+.dash-leaderboard .leaderboard-scopes { margin: 0 auto 0 0; gap: 2px; }
+.leaderboard-panel button.leaderboard-replay {
+  align-self: stretch;
+  gap: 5px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
 .dash-leaderboard .leaderboard-rise { max-width: none; height: 62px; margin: 6px 0 0 28px; }
 .dash-leaderboard .leaderboard-label .leaderboard-link { margin-left: auto; border: 0; background: transparent; font: inherit; cursor: pointer; }
 .dash-leaderboard .leaderboard-list { display: block; flex: none; padding: 0; overflow: visible; }
@@ -4166,7 +4191,7 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"], [data-page="sent"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }
 @media (max-width: 960px) {
   .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 1.875rem 1.5rem 32px minmax(130px, 1.3fr) 90px repeat(2, minmax(126px, 0.5fr)); }
-  .dash-leaderboard .leaderboard-row.is-wide:not(.is-plain) > :nth-child(6) { display: none; }
+  .dash-leaderboard .leaderboard-row.is-wide:not(.is-plain, .rank-label) > :nth-child(6) { display: none; }
   .dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 4; }
   .dash-leaderboard .is-plain .leaderboard-mix-bar { display: none; }
 }

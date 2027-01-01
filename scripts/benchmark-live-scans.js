@@ -9,7 +9,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { loadManifest, resolveManifestEntry, resolveTargetBinPath } = require('./vendoredTokscale');
+const { resolvePrepared } = require('./engine/ensure');
 const { liveScanEnvironment } = require('../src/shared/tokscaleProcess');
 
 const [client = 'codex', count = '1000', events = '80'] = process.argv.slice(2);
@@ -17,11 +17,11 @@ const sessions = Number(count);
 const turns = Number(events);
 assert.ok(client === 'codex' || client === 'claude');
 assert.ok(Number.isSafeInteger(sessions) && sessions > 0 && Number.isSafeInteger(turns) && turns > 0);
-const manifest = loadManifest();
-const { entry } = resolveManifestEntry(manifest);
-const bin = process.env.TOKSCALE_BENCH_BINARY || resolveTargetBinPath(entry);
-assert.equal(createHash('sha256').update(fs.readFileSync(bin)).digest('hex'), entry.sha256,
-  'Use the scanner pinned in scripts/vendor/tokscale.json');
+const selected = resolvePrepared({ override: '' });
+assert.equal(selected.source, 'cache', 'Run npm run ensure:engine to prepare a signed build');
+const bin = process.env.TOKSCALE_BENCH_BINARY || selected.path;
+assert.equal(createHash('sha256').update(fs.readFileSync(bin)).digest('hex'),
+  createHash('sha256').update(fs.readFileSync(selected.path)).digest('hex'), 'Use a copy of the signed engine');
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-live-scan-'));
 const dir = client === 'codex' ? path.join(home, '.codex', 'sessions') : path.join(home, '.claude', 'projects', 'bench');
 const day = new Date().toISOString().slice(0, 10);

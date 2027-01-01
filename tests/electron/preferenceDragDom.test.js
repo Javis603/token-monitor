@@ -234,7 +234,7 @@ test('the tool list skips unchanged row renders and refreshes only open health d
     body,
     /main\.addEventListener\('click', \(\) => \{[\s\S]*const open = state\.clientHealthExpanded !== id;[\s\S]*setClientHealthExpanded\(open \? id : '', \{ refreshPlaceholder: open \}\);/
   );
-  const wiring = app.slice(app.indexOf('const clientPreferenceRowDrag = '), app.indexOf('function renderToolPreferences('));
+  const wiring = app.slice(app.indexOf('clientPreferenceRowDrag = '), app.indexOf('function deferMainPreferenceRender('));
   assert.match(wiring, /setExpanded: setClientHealthExpanded,/);
   assert.doesNotMatch(wiring, /refreshPlaceholder/);
   assert.match(fill, /patchRenderedNode\(current, next\)/);
@@ -262,7 +262,7 @@ test('a press on the tool row own controls never arms a drag', () => {
   const app = readRendererFile('app.js');
   // The checkbox sits inside a label, which is a hit target of its own.
   assert.match(app, /const CLIENT_PREFERENCE_DRAG_EXCLUDED = 'button:not\(\.tool-preference-main\), input, select, textarea, a, label, \.accordion-animated-container';/);
-  const wiring = app.slice(app.indexOf('const clientPreferenceRowDrag = '), app.indexOf('function renderToolPreferences('));
+  const wiring = app.slice(app.indexOf('clientPreferenceRowDrag = '), app.indexOf('function deferMainPreferenceRender('));
   assert.match(wiring, /dragExcluded: CLIENT_PREFERENCE_DRAG_EXCLUDED,/);
   assert.match(wiring, /rowSelector: ':scope > \.tool-preference-row\[data-client\]',/);
   assert.match(wiring, /idKey: 'client',/);
@@ -421,7 +421,7 @@ test('keyboard reordering moves a view among the shown views and keeps hidden sl
 
 test('a view that becomes unavailable during a drag keeps its saved slot', () => {
   const app = readRendererFile('app.js');
-  const source = app.slice(app.indexOf('function createMainPreferenceRowDrag('), app.indexOf('const viewPreferenceRowDrag ='));
+  const source = app.slice(app.indexOf('function createMainPreferenceRowDrag('), app.indexOf('let viewPreferenceRowDrag,'));
   const context = {
     rowDragControllerApi: { createRowDragController: (options) => options },
     verticalDragSortApi: {},
@@ -600,12 +600,12 @@ test('main section holds views; appearance is its own section; window holds beha
   const hideAppIconOptionsIndex = presenceGroup.indexOf('id="hideAppIconOptions"');
   assert.ok(hideAppIconOptionsIndex > hideAppIconIndex, 'the app-icon note should belong to its toggle');
   assert.doesNotMatch(presenceGroup, /id="hideAppIconInput"[\s\S]{0,400}?settings-item-desc/);
-  // Electron exposes skipTaskbar on Windows and macOS only, so the row must not
-  // reach Linux, where it would save a setting that changes nothing. It starts
-  // hidden so an unknown platform never flashes an unsupported control.
+  // Windows, macOS, and Linux X11/XWayland can hide the Dock/taskbar entry,
+  // while native Wayland cannot. The row starts hidden so an unsupported
+  // environment never flashes a dead control before appInfo lands.
   assert.match(presenceGroup, /id="hideAppIconRow"[^>]*class="[^"]*hidden"/);
   const app = readRendererFile('app.js');
-  assert.match(app, /const supported = platform === 'win32' \|\| platform === 'darwin';/);
+  assert.match(app, /const supported = typeof state\.appInfo\?\.skipTaskbarSupported === 'boolean'\s*\?\s*state\.appInfo\.skipTaskbarSupported\s*:\s*\(platform === 'win32' \|\| platform === 'darwin'\);/);
   assert.match(app, /const applies = supported && showTrayIcon && !trayMode;/);
   assert.doesNotMatch(
     presenceGroup,

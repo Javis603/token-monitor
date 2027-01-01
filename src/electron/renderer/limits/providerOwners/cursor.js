@@ -208,10 +208,14 @@ async function startBrowserLogin() {
   setCursorManualExpanded(false);
   await refreshStats({ force: true });
 }
-function setup() {
+function start() {
   window.tokenMonitor.cursor.onAccounts(() => {
     if (!keychainBusy) void refreshCursorStatus({ force: true });
   });
+  // Discovery also lets the main process pick up the desktop login for Limits.
+  void refreshCursorStatus({ discover: true });
+}
+function setup() {
   const keychain = /** @type {HTMLInputElement | null} */ (document.getElementById('cursorKeychainInput'));
   keychain?.addEventListener('change', async () => {
     const enabled = keychain.checked;
@@ -277,10 +281,6 @@ function setup() {
     if (unchanged) setCursorManualExpanded(false);
     await refreshStats({ force: true });
   }));
-
-  refreshCursorStatus({ discover: true });
-
-
 }
- return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, onTrackToggle, setup };
+ return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, onTrackToggle, start, setup };
 });

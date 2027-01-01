@@ -44,7 +44,8 @@ function checkRow(row, fields, field) {
 
 const addInto = (target, key, row) => {
   const current = target[key];
-  target[key] = current ? current.map((value, index) => value + row[index]) : [...row];
+  if (!current) target[key] = [...row];
+  else for (let i = 0; i < current.length; i++) current[i] += row[i];
 };
 
 function checkRows(value, fields, field, rename) {
@@ -172,9 +173,9 @@ export function boardHighlights(mix) {
 
 // Summary: { t: [tokens, cost, output, unpriced, cache read, cache write, unclassified, messages],
 //   c: { tool: [tokens, cost, messages] }, m: { model: [tokens, cost] } }
-export function summarize(days) {
+// Share model lookups only within a synchronous pass over one price catalogue.
+export function summarize(days, resolved = new Map()) {
   const totals = [0, 0, 0, 0, 0, 0, 0, 0];
-  const resolved = new Map();
   const c = Object.create(null);
   const m = Object.create(null);
   for (const [tools, models] of days) {
@@ -184,7 +185,13 @@ export function summarize(days) {
       const model = resolved.get(name);
       const [cost, unpriced] = modelCost(model.price, row);
       dayCost += cost;
-      [row[0], cost, row[1], unpriced, row[2], row[3], row[4]].forEach((value, index) => { totals[index] += value; });
+      totals[0] += row[0];
+      totals[1] += cost;
+      totals[2] += row[1];
+      totals[3] += unpriced;
+      totals[4] += row[2];
+      totals[5] += row[3];
+      totals[6] += row[4];
       // Any other name may be private, so it is never listed.
       addInto(m, model.name || OTHER, [row[0], cost]);
     }

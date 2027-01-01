@@ -25,7 +25,7 @@ type Preferences = Pick<ReturnType<typeof createDefaultSettings>,
   | 'hiddenHomeLimitProviders' | 'limitProviderHiddenItems' | 'homeLimitAccountCount'
   | 'periodMonthMode' | 'modelRankingMetric' | 'sessionTitlesEnabled' | 'sessionContextMetric'
   | 'projectBreakdownMode' | 'heatmapMetric' | 'homeActiveDaysWindow'
-> & { periodTabOrder: string[] };
+> & { periodTabOrder: string[]; systemMonitorEnabled?: boolean };
 
 type Input = Partial<Record<keyof Preferences, unknown>>;
 
@@ -87,7 +87,8 @@ function normalize(input: Input, current: Preferences) {
     viewDisplayOrder: input.viewDisplayOrder === undefined ? current.viewDisplayOrder : viewOrder(input.viewDisplayOrder),
     hiddenViews: views.normalizeHiddenViews(hiddenViews, viewIds),
     homeModuleOrder: home.normalizeHomeModuleOrder(homeModuleOrder, homeModules).join(','),
-    hiddenHomeModules: home.normalizeHiddenHomeModules(hiddenHomeModules, homeModules),
+    hiddenHomeModules: home.normalizeHiddenHomeModules(hiddenHomeModules, homeModules,
+      (input.systemMonitorEnabled ?? current.systemMonitorEnabled) === true),
     homeModuleCounts: home.normalizeHomeModuleCounts(input.homeModuleCounts, current.homeModuleCounts),
     showHomeLimitBars: parseBoolean(input.showHomeLimitBars ?? current.showHomeLimitBars, false),
     showExactHomeTrendTokens: parseBoolean(input.showExactHomeTrendTokens ?? current.showExactHomeTrendTokens, false),

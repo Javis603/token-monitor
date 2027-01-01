@@ -1395,3 +1395,73 @@ test('on-demand Reasonix keeps zero-token rows when the transcript is readable',
   assert.deepEqual(rows.map(row => [row.key, row.value, row.sessionDetailAvailable]),
     [['session:reasonix:readable', 0, true]]);
 });
+
+test('OpenCode subagents resolved from session_v2 parent_id fold under their parent session row', (t) => {
+  let sqlite;
+  try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
+  if (!sqlite) { t.skip('node:sqlite unavailable'); return; }
+
+  const os = require('node:os');
+  const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-rows-subagent-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const dbPath = path.join(tmp, 'opencode.db');
+  const t0 = Date.UTC(2026, 9, 11, 12, 0, 0);
+  const db = new sqlite.DatabaseSync(dbPath);
+  try {
+    db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, fork_session_id TEXT, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)');
+    const ins = db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?)');
+    ins.run('ses_main', null, null, 'Refactor refresh pipeline', '/repo', t0, t0 + 1000);
+    ins.run('ses_explore', 'ses_main', null, 'Locate refresh hooks (@explore subagent)', '/repo', t0 + 2000, t0 + 3000);
+    ins.run('ses_plan', 'ses_main', null, 'Draft rollout plan (@plan subagent)', '/repo', t0 + 4000, t0 + 5000);
+    ins.run('ses_fork', null, 'ses_main', 'Alternative approach', '/repo', t0 + 6000, t0 + 7000);
+  } finally {
+    db.close();
+  }
+
+  const periods = {
+    today: {
+      sessions: {
+        'opencode:ses_main': { client: 'opencode', sessionId: 'ses_main', totalTokens: 100, costUsd: 1.0, models: { 'claude-sonnet': 100 } },
+        'opencode:ses_explore': { client: 'opencode', sessionId: 'ses_explore', totalTokens: 40, costUsd: 0.4, models: { 'claude-haiku': 40 } },
+        'opencode:ses_plan': { client: 'opencode', sessionId: 'ses_plan', totalTokens: 20, costUsd: 0.2, models: { 'claude-sonnet': 20 } },
+        'opencode:ses_fork': { client: 'opencode', sessionId: 'ses_fork', totalTokens: 50, costUsd: 0.5, models: { 'claude-sonnet': 50 } }
+      }
+    }
+  };
+
+  applySessionMetadata(periods, tmp, {
+    opencodeDeps: { dbPaths: [dbPath], sqlite, cache: false },
+    resolveProjects: false,
+    metadataCache: new Map(),
+    resolvedSessionKeys: new Set(),
+    attemptedSessionKeys: new Set()
+  });
+
+  const rows = sessionRowsForPeriod(periods.today, {
+    clientLabels: { opencode: 'OpenCode' },
+    now: new Date(t0 + 60_000),
+    subagentLabel: 'Subagent'
+  });
+  const grouped = groupSessionRows(rows, {
+    subagents: { countLabel: count => `${count} subagents` }
+  });
+
+  assert.deepEqual(grouped.map(row => row.key), [
+    'session:opencode:ses_fork',
+    'session-group:subagents:opencode:ses_main'
+  ]);
+  const group = grouped[1];
+  assert.equal(group.name, 'Refactor refresh pipeline');
+  assert.equal(group.subagentGroup, true);
+  assert.equal(group.subagentCount, 2);
+  assert.equal(group.groupDetail, '2 subagents');
+  assert.equal(group.value, 160);
+  assert.ok(Math.abs(group.cost - 1.6) < 1e-9);
+  assert.deepEqual(group.groupRows.map(row => [row.key, row.groupRole]), [
+    ['session:opencode:ses_main', 'main'],
+    ['session:opencode:ses_plan', 'subagent'],
+    ['session:opencode:ses_explore', 'subagent']
+  ]);
+});
