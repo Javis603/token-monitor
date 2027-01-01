@@ -111,7 +111,8 @@ test('a single targeted timeout keeps the snapshot and ordinary success resets t
 });
 
 test('failed catch-up backs off only the missed source and stop drains its next attempt', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  // Ten minutes pass below, so start at noon to stay within one local day.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-28T12:00:00').getTime() });
   const f = await fixture(t);
   f.slow.add('claude');
   await f.handle.refreshClient('claude');
