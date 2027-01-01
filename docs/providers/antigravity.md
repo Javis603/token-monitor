@@ -27,6 +27,8 @@ Token Monitor recognizes these native Antigravity roots under `~/.gemini/`:
 - `antigravity-ide`
 - `antigravity-backup`
 
+An `antigravity-insiders` directory also permits scheduled syncs on macOS. Its databases are scanned directly, so writes there do not start a sync. The Insiders language server writes its port and token to private `hub_*.json` files under `antigravity-insiders/daemon`. The engine uses a file only when it belongs to the current user, its PID runs an Insiders language server from `/Applications`, and that process owns the loopback listener. Each new connection rechecks socket ownership before the token is sent. Hubs that offer only HTTPS are skipped, because that client cannot verify the connected process.
+
 When Antigravity tracking is enabled and at least one native root exists, `maybeSyncAntigravity()` in `src/shared/providers/antigravity/selfSync.js` runs `tokscale antigravity sync` before the relevant scan. It is built once by the collector, which injects the process-wide self-sync throttle and the tokscale command resolver rather than letting this module create either. `tokscale` writes the normalized cache under its configured `antigravity-cache` directory.
 
 The widget publishes its first local usage scan from the existing cache before a due startup sync. The normal source catch-up queue then syncs Antigravity and runs a complete collection to pick up newly imported historical usage. Source changes after startup still use targeted Today scans. Explicit refreshes and one-shot collection still await the sync before scanning.

@@ -31,6 +31,7 @@ libc.workspace = true
 fs2.workspace = true
 leveldb-core = "0.1.2"
 snap = "1"
+flate2 = "1"
 crc32c = "0.6"
 
 [dev-dependencies]

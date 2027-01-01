@@ -138,3 +138,122 @@ fn sable_reports_exclusive_reasoning_in_single_and_windowed_json() {
         assert_eq!(totals["totalReasoning"], 10);
     }
 }
+
+const PARTIAL_PRICING: &str = "some usage is partial";
+
+/// A `group/auto` rollout that only a Magpie ledger row can resolve, and a
+/// custom rate for the model that row reports.
+fn write_gateway_rollout(home: &Path, name: &str, day: &str) {
+    let sessions = home.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(home.join("config")).unwrap();
+    fs::write(
+        home.join("config/custom-pricing.json"),
+        r#"{"models":{"fixture-model":{"input_cost_per_million_tokens":10,"output_cost_per_million_tokens":20}}}"#,
+    )
+    .unwrap();
+    let rows = [
+        json!({"type":"session_meta","payload":{"id":name,"model_provider":"gateway"}}),
+        json!({"type":"turn_context","payload":{"turn_id":"t","model":"group/auto"}}),
+        json!({"type":"token_usage_record","payload":{"turn_id":"t","thread_id":name,
+            "response_id":format!("resp-{name}"),"usage":{"input_tokens":500,"output_tokens":40}}}),
+        json!({"type":"event_msg","timestamp":format!("{day}T12:00:01Z"),"payload":{"type":"token_count",
+            "info":{"total_token_usage":{"input_tokens":500,"output_tokens":40}}}}),
+    ];
+    let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    fs::write(sessions.join(format!("{name}.jsonl")), text).unwrap();
+}
+
+fn ledger_row(name: &str) -> String {
+    json!({"agent":"codex","response_id":format!("resp-{name}"),"req":"group/auto",
+        "provider":"gateway","served":"fixture-model","in":500,"out":40,"status":200})
+    .to_string()
+}
+
+fn report_and_pricing_warning(home: &Path, args: &[&str]) -> (Value, bool) {
+    let output = engine(home).args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    (
+        serde_json::from_slice(&output.stdout).unwrap(),
+        stderr.contains(PARTIAL_PRICING),
+    )
+}
+
+#[test]
+fn incomplete_pricing_warning_tracks_final_magpie_attribution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    write_gateway_rollout(home, "s", "2026-01-02");
+    let ledger = home.join(".config/magpie/usage.jsonl");
+    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    fs::write(&ledger, ledger_row("s")).unwrap();
+    let args = ["models", "--json", "--client", "codex"];
+    for _ in 0..2 {
+        let (report, warned) = report_and_pricing_warning(home, &args);
+        assert_eq!(report["entries"][0]["model"], "fixture-model");
+        assert!(report["totalCost"].as_f64().unwrap() > 0.);
+        assert!(!warned, "the resolved row is fully priced");
+    }
+    fs::remove_file(ledger).unwrap();
+    let (report, warned) = report_and_pricing_warning(home, &args);
+    assert_eq!(report["entries"][0]["model"], "group/auto");
+    assert!(warned, "the unresolved route needs a warning");
+}
+
+/// A rotation can leave every response in `usage-archive/`. A report window
+/// drops unclaimed history early, so it has to see that ledger too.
+#[test]
+fn archived_magpie_ledger_resolves_models_in_windowed_reports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    write_gateway_rollout(home, "old", "2026-01-02");
+    write_gateway_rollout(home, "new", "2026-01-20");
+    let archive = home.join(".config/magpie/usage-archive");
+    fs::create_dir_all(&archive).unwrap();
+    fs::write(
+        archive.join("usage-000001.jsonl"),
+        format!("{}\n{}\n", ledger_row("old"), ledger_row("new")),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let (report, warned) = report_and_pricing_warning(
+            home,
+            &[
+                "models",
+                "--json",
+                "--client",
+                "codex",
+                "--since",
+                "2026-01-15",
+            ],
+        );
+        assert_eq!(report["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(report["entries"][0]["model"], "fixture-model");
+        assert_eq!(report["totalInput"], 500);
+        assert!(!warned);
+    }
+}
+
+/// Warm rows outside a model report's window skip pricing. They must not read
+/// as unpriced, while the local graph still reports gaps across its history.
+#[test]
+fn incomplete_pricing_warning_follows_the_report_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    write_gateway_rollout(home, "unresolved", "2026-01-02");
+    let models = ["models", "--json", "--client", "codex", "--since"];
+    for _ in 0..2 {
+        let (_, warned) =
+            report_and_pricing_warning(home, &[&models[..], &["2026-01-15"]].concat());
+        assert!(!warned, "the gap is outside the report");
+        let (_, warned) =
+            report_and_pricing_warning(home, &[&models[..], &["2026-01-01"]].concat());
+        assert!(warned, "the gap is inside the report");
+        let (_, warned) = report_and_pricing_warning(
+            home,
+            &["graph", "--client", "codex", "--since", "2026-01-15"],
+        );
+        assert!(warned, "the local graph reports historical gaps");
+    }
+}

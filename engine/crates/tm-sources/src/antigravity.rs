@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod insiders;
+
 use crate::process_liveness::pid_is_alive;
 use anyhow::{Context, Result};
 use fs2::FileExt;
@@ -240,7 +243,13 @@ fn antigravity_status_hint(
 fn antigravity_data_roots() -> Result<Vec<PathBuf>> {
     let gemini_dir = home_dir()?.join(".gemini");
     let mut roots = Vec::new();
-    for name in ["antigravity-ide", "antigravity", "antigravity-backup"] {
+    for name in [
+        "antigravity-ide",
+        "antigravity",
+        "antigravity-backup",
+        #[cfg(target_os = "macos")]
+        "antigravity-insiders",
+    ] {
         let root = gemini_dir.join(name);
         if !roots.contains(&root) {
             roots.push(root);
@@ -288,6 +297,8 @@ pub struct AntigravityConnection {
     pub pid: u32,
     pub port: u16,
     pub(crate) verify_peer: bool,
+    /// The application directory under `~/.gemini` that holds its databases.
+    pub(crate) data_dir: &'static str,
     pub csrf_token: String,
     pub fingerprint: String,
 }
@@ -643,10 +654,14 @@ fn sync_antigravity_cache_impl_with_deadline(
         .collect();
     // An IDE or a second daemon can serve the same session ID from a different
     // store. Only a single verified desktop peer can use the App's local DB.
-    let desktop_dir = if matches!(connections, [connection] if connection.verify_peer) {
-        Some(home_dir()?.join(".gemini/antigravity/conversations"))
-    } else {
-        None
+    let desktop_dir = match connections {
+        [connection] if connection.verify_peer => Some(
+            home_dir()?
+                .join(".gemini")
+                .join(connection.data_dir)
+                .join("conversations"),
+        ),
+        _ => None,
     };
     let mut next_manifest = AntigravityManifest {
         version: ANTIGRAVITY_MANIFEST_VERSION,
@@ -1914,6 +1929,7 @@ fn connections_from_candidates(
                 pid: candidate.pid,
                 port,
                 verify_peer: candidate.daemon_port.is_some(),
+                data_dir: "antigravity",
                 csrf_token: candidate.csrf_token.clone(),
                 fingerprint: format!("pid:{}:port:{}", candidate.pid, port),
             };
@@ -1935,6 +1951,11 @@ fn connections_from_candidates(
                 break;
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    if include_desktop_descriptors {
+        insiders::discover(&mut connections, deadline);
     }
 
     connections.sort_by(|left, right| {
@@ -2498,6 +2519,7 @@ fn probe_https_heartbeat(port: u16, csrf_token: &str, timeout: Duration) -> bool
         pid: 0,
         port,
         verify_peer: false,
+        data_dir: "antigravity",
         csrf_token: csrf_token.to_string(),
         fingerprint: format!("port:{port}"),
     };
@@ -2513,7 +2535,9 @@ fn probe_plain_http_heartbeat(
 ) -> bool {
     plain_http_probe_request(port, csrf_token, "Heartbeat", deadline)
         .is_some_and(|body| heartbeat_response_looks_well_formed(&body))
-        && probe_endpoint_identity(port, csrf_token, deadline)
+        && probe_endpoint_identity(|method| {
+            identity_probe_request(port, csrf_token, method, deadline)
+        })
 }
 
 fn heartbeat_value_looks_well_formed(value: &Value) -> bool {
@@ -2529,12 +2553,12 @@ fn heartbeat_response_looks_well_formed(body: &str) -> bool {
     serde_json::from_str::<Value>(slice).is_ok()
 }
 
-fn probe_endpoint_identity(port: u16, csrf_token: &str, deadline: Option<&SyncDeadline>) -> bool {
+fn probe_endpoint_identity(request: impl Fn(&str) -> Option<String>) -> bool {
     for method in [
         "GetCascadeTrajectoryGeneratorMetadata",
         "GetAllCascadeTrajectories",
     ] {
-        if let Some(body) = identity_probe_request(port, csrf_token, method, deadline) {
+        if let Some(body) = request(method) {
             if response_contains_antigravity_marker(&body) {
                 return true;
             }
@@ -2566,6 +2590,7 @@ fn https_identity_probe_request(
         pid: 0,
         port,
         verify_peer: false,
+        data_dir: "antigravity",
         csrf_token: csrf_token.to_string(),
         fingerprint: format!("port:{port}"),
     };
@@ -3641,6 +3666,8 @@ fn antigravity_https_client() -> &'static reqwest::Client {
             // unary Connect POST over loopback with nothing to multiplex.
             .http1_only()
             .danger_accept_invalid_certs(true)
+            // A loopback RPC must never forward the CSRF header to a redirect target.
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(DEFAULT_RPC_TIMEOUT)
             .build()
@@ -6083,6 +6110,7 @@ mod tests {
             pid: std::process::id(),
             port,
             verify_peer: true,
+            data_dir: "antigravity",
             csrf_token: "fixture-token".into(),
             fingerprint: "fixture".into(),
         };
@@ -6117,6 +6145,7 @@ mod tests {
             pid: i32::MAX as u32,
             port,
             verify_peer: true,
+            data_dir: "antigravity",
             csrf_token: "fixture-token".into(),
             fingerprint: "fixture".into(),
         };
@@ -6915,6 +6944,7 @@ mod tests {
             pid: std::process::id(),
             port,
             verify_peer: false,
+            data_dir: "antigravity",
             csrf_token: String::new(),
             fingerprint: format!("http-status-fixture:{port}"),
         };
@@ -7029,6 +7059,7 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
+            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
         };
@@ -7057,6 +7088,7 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
+            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
         };
@@ -7091,6 +7123,7 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
+            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
         };
@@ -7234,6 +7267,7 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
+            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
         }
@@ -7305,6 +7339,7 @@ mod tests {
         let connection = AntigravityConnection {
             pid,
             verify_peer: true,
+            data_dir: "antigravity",
             ..enrichment_test_connection(port)
         };
         let sync = |expected_requests| {
@@ -8084,6 +8119,7 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
+            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
         };
@@ -8109,6 +8145,7 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
+            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
         };
@@ -9499,6 +9536,7 @@ mod tests {
         });
         let connection = AntigravityConnection {
             verify_peer: true,
+            data_dir: "antigravity",
             ..enrichment_test_connection(port)
         };
         let mut desktop_conn = connection.clone();

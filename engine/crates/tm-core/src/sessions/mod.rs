@@ -12,6 +12,7 @@ pub mod capy;
 pub mod cherrystudio;
 pub mod claudecode;
 pub mod cline;
+pub mod codeaf;
 pub mod codebuddy;
 pub mod codebuff;
 pub mod codex;
@@ -76,6 +77,7 @@ pub mod trae;
 pub mod unsloth;
 pub(crate) mod utils;
 pub mod vibe;
+pub mod vllm;
 pub mod warp;
 pub mod workbuddy;
 pub mod zcode;
@@ -254,6 +256,11 @@ pub struct UnifiedMessage {
     /// from replay identity and persisted only in the Codex cache envelope.
     #[serde(skip)]
     pub codex_response_id: Option<String>,
+    /// The rollout's own metadata names the same thread as its filename. Forks
+    /// put their parent in `dedup_key`, so the key cannot prove this.
+    /// Persisted beside `codex_response_id`.
+    #[serde(skip)]
+    pub codex_thread_confirmed: bool,
     /// Grok's explicit observation time for an agent-host usage snapshot, not a turn timestamp.
     /// Persisted once per source file in the Grok cache envelope.
     #[serde(skip)]
@@ -619,6 +626,7 @@ impl UnifiedMessage {
             machine_label: None,
             claude_entry_uuid: ClaudeEntryUuid::Unknown,
             codex_response_id: None,
+            codex_thread_confirmed: false,
             grok_snapshot_updated_at: None,
             gemini_stats_aggregate: false,
             cache_hit_rate_incomplete: false,
@@ -661,12 +669,12 @@ impl UnifiedMessage {
             billing_provider: self.billing_identity.id(),
             upstream_hint: Some(&self.provider_id),
             service_tier: self.service_tier.as_deref(),
-            // Full-request tiers require one request. Grok turns, Capy
+            // Full-request tiers require one request. Grok and Code AF turns, Capy
             // buckets, cloud analytics and unsplit Gemini or Hermes rows
             // can cover several calls. A Hermes round trip drops its log key
             // and also prices as an aggregate.
             multi_call_aggregate: self.gemini_stats_aggregate
-                || (self.client == "grok" && self.message_count > 1)
+                || (matches!(self.client.as_str(), "grok" | "codeaf") && self.message_count > 1)
                 || self.client == "capy"
                 || self.client == "devin-cloud"
                 || self.client == "factory-cloud"
