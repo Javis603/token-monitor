@@ -1,6 +1,7 @@
 #![deny(clippy::all)]
 
 mod aggregator;
+pub mod archive;
 pub mod bucket_tz;
 mod cc_mirror;
 pub mod claude_desktop;
@@ -1677,12 +1678,72 @@ trait MessageSink {
         true
     }
 
+    /// One scanned file and what it held, before copies in other files are
+    /// merged. Only the usage archive needs to know which file a value is from.
+    fn observe_source(&mut self, _observation: SourceObservation<'_>) {}
+
     fn accept_with_estimate_source(
         &mut self,
         message: UnifiedMessage,
         _source: Option<EstimateSource>,
     ) {
         self.accept(message);
+    }
+}
+
+/// See [`MessageSink::observe_source`].
+struct SourceObservation<'a> {
+    client: ClientId,
+    path: &'a Path,
+    /// `None` when `messages` may not be everything the file holds.
+    extent: Option<SourceExtent>,
+    messages: &'a [UnifiedMessage],
+    /// Keys in `messages` that the source cache kept after the file lost them.
+    retained: &'a HashSet<String>,
+}
+
+/// The file state a complete read accounts for.
+#[derive(Debug, Clone, Copy)]
+struct SourceExtent {
+    size: u64,
+    modified_ns: u64,
+}
+
+/// Fills in a [`SourceExtent`] from inside a loader's callbacks. The loader's
+/// outcome cannot stand in for it: a failed read served from the cache looks
+/// like a warm hit there.
+#[derive(Default)]
+struct ExtentProbe(std::cell::Cell<Option<SourceExtent>>);
+
+impl ExtentProbe {
+    fn fingerprinted(
+        &self,
+        cached: Option<&message_cache::SourceFingerprint>,
+        status: Option<message_cache::FingerprintStatus>,
+    ) -> Option<message_cache::FingerprintStatus> {
+        let current = match &status {
+            Some(message_cache::FingerprintStatus::Changed(fingerprint)) => Some(fingerprint),
+            Some(message_cache::FingerprintStatus::Unchanged) => cached,
+            None => None,
+        };
+        self.0.set(current.map(|fingerprint| SourceExtent {
+            size: fingerprint.size,
+            modified_ns: fingerprint.modified_ns,
+        }));
+        status
+    }
+
+    /// The fingerprint was taken before the parse, so a file that shrank in
+    /// between ends early. One that grew is covered up to the recorded size.
+    fn parsed(&self, bytes_read: Option<u64>) {
+        let size = self.0.get().map_or(0, |extent| extent.size);
+        if bytes_read.is_none_or(|read| read < size) {
+            self.0.set(None);
+        }
+    }
+
+    fn extent(self) -> Option<SourceExtent> {
+        self.0.into_inner()
     }
 }
 
@@ -1705,6 +1766,10 @@ impl<S: MessageSink> MessageSink for ScopedMessageSink<'_, S> {
 
     fn uses_observed_zed_usage(&self) -> bool {
         self.sink.uses_observed_zed_usage()
+    }
+
+    fn observe_source(&mut self, observation: SourceObservation<'_>) {
+        self.sink.observe_source(observation);
     }
 
     fn accept(&mut self, message: UnifiedMessage) {
@@ -1783,6 +1848,10 @@ impl<S: MessageSink> MessageSink for CustomPricingSink<'_, S> {
     }
     fn needs_antigravity_recount(&self) -> bool {
         self.sink.needs_antigravity_recount()
+    }
+
+    fn observe_source(&mut self, observation: SourceObservation<'_>) {
+        self.sink.observe_source(observation);
     }
 
     fn accept(&mut self, message: UnifiedMessage) {
@@ -2891,6 +2960,9 @@ fn parse_all_messages_streaming<S: MessageSink>(
         claude_checkpoint: Option<sessions::claudecode::ClaudeCheckpoint>,
         droid_checkpoint: Option<sessions::droid::DroidCheckpoint>,
         retire_cache: bool,
+        /// The read failed partway. Report `messages`, but leave the previous
+        /// cache entry alone so the next scan reads the file again.
+        incomplete: bool,
     }
 
     /// Continues a changed file's parse from the entry cached for it, or
@@ -3040,6 +3112,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             mut claude_checkpoint,
             droid_checkpoint,
             retire_cache,
+            incomplete,
         } = resumed.unwrap_or_else(|| parse(path, Some(&fingerprint)));
         if !cacheable && preserve_cached_on_failure {
             if let Some(entry) = cached {
@@ -3090,7 +3163,8 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 }
             }
         }
-        let cache_entry = if !cacheable || retire_cache || (messages.is_empty() && !cache_empty) {
+        let unusable = !cacheable || retire_cache || incomplete;
+        let cache_entry = if unusable || (messages.is_empty() && !cache_empty) {
             None
         } else {
             Some(match history {
@@ -3216,6 +3290,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         entry: &message_cache::CachedSourceEntry,
         fingerprint: &message_cache::SourceFingerprint,
         claude_home: &Path,
+        probe: &ExtentProbe,
     ) -> Option<SourceParse> {
         let checkpoint = entry.claude_checkpoint.as_ref()?;
         if entry.fingerprint.related_files != fingerprint.related_files {
@@ -3232,9 +3307,11 @@ fn parse_all_messages_streaming<S: MessageSink>(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(path.to_path_buf());
+        probe.parsed(parsed.bytes_read);
         Some(SourceParse {
             messages: parsed.messages,
             cacheable: true,
+            incomplete: parsed.bytes_read.is_none(),
             claude_checkpoint: parsed.checkpoint,
             ..SourceParse::default()
         })
@@ -4370,9 +4447,10 @@ fn parse_all_messages_streaming<S: MessageSink>(
     let claude_home = PathBuf::from(home_dir);
     let claude_paths = scan_result.get(ClientId::Claude);
     source_cache.preload_namespace(ClientId::Claude.as_str(), claude_paths);
-    let mut claude_outcomes: Vec<CachedParseOutcome> = claude_paths
+    let (mut claude_outcomes, claude_extents): (Vec<CachedParseOutcome>, Vec<_>) = claude_paths
         .par_iter()
         .map(|path| {
+            let probe = ExtentProbe::default();
             // Claude Code rewrites a transcript in place on resume/compact,
             // so a file can lose assistant turns it already published. The
             // retaining loader keeps those turns in the cache entry, even
@@ -4392,10 +4470,13 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 price_window,
                 sessions::claudecode::dedup_key_is_globally_stable,
                 |path, cached| {
-                    message_cache::SourceFingerprint::check_claude_code_path_with_home_samples_only(
-                        path,
+                    probe.fingerprinted(
                         cached,
-                        Some(&claude_home),
+                        message_cache::SourceFingerprint::check_claude_code_path_with_home_samples_only(
+                            path,
+                            cached,
+                            Some(&claude_home),
+                        ),
                     )
                 },
                 |path| {
@@ -4403,9 +4484,11 @@ fn parse_all_messages_streaming<S: MessageSink>(
                         path,
                         Some(&claude_home),
                     );
+                    probe.parsed(parsed.bytes_read);
                     SourceParse {
                         messages: parsed.messages,
                         cacheable: parsed.cacheable,
+                        incomplete: parsed.bytes_read.is_none(),
                         claude_checkpoint: parsed.checkpoint,
                         ..SourceParse::default()
                     }
@@ -4413,13 +4496,27 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 Some(&|path: &Path,
                        entry: &message_cache::CachedSourceEntry,
                        fingerprint: &message_cache::SourceFingerprint| {
-                    resume_claude_source(path, entry, fingerprint, &claude_home)
+                    resume_claude_source(path, entry, fingerprint, &claude_home, &probe)
                 }),
             );
             machine_labeler.label_messages(path, &mut outcome.messages);
-            outcome
+            (outcome, probe.extent())
         })
-        .collect();
+        .unzip();
+    // Before deleted transcripts join from the cache: those have no file to ask.
+    for ((path, outcome), extent) in claude_paths
+        .iter()
+        .zip(&claude_outcomes)
+        .zip(claude_extents)
+    {
+        sink.observe_source(SourceObservation {
+            client: ClientId::Claude,
+            path,
+            extent,
+            messages: &outcome.messages,
+            retained: &outcome.retained_message_keys,
+        });
+    }
     if include_all || include_synthetic || clients.iter().any(|client| client == "claude") {
         let enabled = HashSet::from([ClientId::Claude]);
         let mut history_roots = vec![PathBuf::from(
@@ -5685,24 +5782,49 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
-    let reasonix_outcomes: Vec<CachedParseOutcome> = scan_result
+    let reasonix_outcomes: Vec<(CachedParseOutcome, Option<SourceExtent>)> = scan_result
         .get(ClientId::Reasonix)
         .par_iter()
         .map(|path| {
-            let mut outcome = load_or_parse_source_with_fingerprint(
+            let probe = ExtentProbe::default();
+            let mut outcome = load_or_parse_source_with_fingerprint_and_policy(
                 message_cache::CacheIdentity::for_client(ClientId::Reasonix),
                 path,
                 &source_cache,
                 pricing,
                 price_window,
-                message_cache::SourceFingerprint::check_reasonix_path_samples_only,
-                sessions::reasonix::parse_reasonix_file,
+                HistoryRetention::LiveFileOnly,
+                |path, cached| {
+                    probe.fingerprinted(
+                        cached,
+                        message_cache::SourceFingerprint::check_reasonix_path_samples_only(
+                            path, cached,
+                        ),
+                    )
+                },
+                |path, _| {
+                    let (messages, bytes_read) =
+                        sessions::reasonix::parse_reasonix_file_checked(path);
+                    probe.parsed(bytes_read);
+                    (messages, bytes_read.is_some())
+                },
             );
             machine_labeler.label_messages(path, &mut outcome.messages);
-            outcome
+            (outcome, probe.extent())
         })
         .collect();
-    for outcome in reasonix_outcomes {
+    for (path, (outcome, extent)) in scan_result
+        .get(ClientId::Reasonix)
+        .iter()
+        .zip(reasonix_outcomes)
+    {
+        sink.observe_source(SourceObservation {
+            client: ClientId::Reasonix,
+            path,
+            extent,
+            messages: &outcome.messages,
+            retained: &outcome.retained_message_keys,
+        });
         all_messages.extend(outcome.messages);
         if let Some(entry) = outcome.cache_entry {
             source_cache.insert(entry);
@@ -11739,6 +11861,41 @@ fn orca_replica_names(scan: &scanner::ScanResult) -> HashSet<&std::ffi::OsStr> {
 
 type AntigravitySourceParser = fn(&Path) -> Vec<UnifiedMessage>;
 type AntigravitySourceParserWithV1 = fn(&Path) -> (Vec<UnifiedMessage>, Vec<UnifiedMessage>, bool);
+
+#[cfg(test)]
+mod extent_probe_tests {
+    use super::*;
+
+    #[test]
+    fn an_extent_needs_every_byte_the_fingerprint_saw() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "0123456789").unwrap();
+        let size = |reads: &[Option<u64>]| {
+            let probe = ExtentProbe::default();
+            probe.fingerprinted(
+                None,
+                message_cache::SourceFingerprint::check_reasonix_path_samples_only(
+                    file.path(),
+                    None,
+                ),
+            );
+            for read in reads {
+                probe.parsed(*read);
+            }
+            probe.extent().map(|extent| extent.size)
+        };
+        assert_eq!(size(&[]), Some(10), "a warm hit reads nothing");
+        assert_eq!(size(&[Some(10)]), Some(10));
+        assert_eq!(size(&[Some(14)]), Some(10), "grew before the parse");
+        assert_eq!(size(&[Some(6)]), None, "shrank before the parse");
+        assert_eq!(size(&[None]), None, "the read failed");
+
+        let probe = ExtentProbe::default();
+        probe.fingerprinted(None, None);
+        probe.parsed(Some(10));
+        assert!(probe.extent().is_none(), "never fingerprinted");
+    }
+}
 
 #[cfg(test)]
 mod antigravity_cache_tests;

@@ -458,6 +458,9 @@ pub(crate) struct ClaudeParse {
     pub messages: Vec<UnifiedMessage>,
     pub checkpoint: Option<ClaudeCheckpoint>,
     pub cacheable: bool,
+    /// Bytes read to reach the end of the file, or `None` when the read failed
+    /// first. `u64::MAX` when the whole document was decoded at once.
+    pub bytes_read: Option<u64>,
 }
 
 /// Where a parse of a transcript stopped, and enough to prove that a later
@@ -796,6 +799,7 @@ fn parse_claude_file_internal(
             messages: Vec::new(),
             checkpoint: None,
             cacheable: true,
+            bytes_read: Some(u64::MAX),
         };
     }
 
@@ -820,6 +824,7 @@ fn parse_claude_file_internal(
                 messages: json_messages,
                 checkpoint: None,
                 cacheable: true,
+                bytes_read: Some(u64::MAX),
             };
         }
     }
@@ -976,6 +981,7 @@ fn parse_claude_lines(
     // current offset: a message stamped with the file's mtime (which moves as
     // the file grows), a headless message, or a read error.
     let mut checkpoint_blocked = context.is_json;
+    let mut read_failed = false;
     let compressed = is_compressed_transcript(path);
     let line_limit = compressed.then_some(MAX_CLAUDE_ARCHIVE_LINE_BYTES);
 
@@ -991,9 +997,12 @@ fn parse_claude_lines(
                 ends_with_newline = raw_line.last() == Some(&b'\n');
             }
             Err(_) if compressed => return ClaudeParse::default(),
+            // The failed read consumed nothing, so trying again could repeat it
+            // forever.
             Err(_) => {
                 checkpoint_blocked = true;
-                continue;
+                read_failed = true;
+                break;
             }
         }
         // A line that is not UTF-8 is skipped, as `BufRead::lines` would.
@@ -1456,6 +1465,11 @@ fn parse_claude_lines(
         messages,
         checkpoint,
         cacheable: true,
+        bytes_read: (!read_failed).then_some(if compressed {
+            u64::MAX
+        } else {
+            consumed_offset
+        }),
     }
 }
 
@@ -2623,6 +2637,42 @@ mod tests {
     use crate::paths::json_path_literal;
     use std::io::Write;
     use tempfile::{NamedTempFile, TempDir};
+
+    #[test]
+    fn a_read_error_ends_the_parse_and_is_reported() {
+        struct Broken;
+        impl std::io::Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk"))
+            }
+        }
+        let line = b"{\"type\":\"assistant\",\"timestamp\":\"2026-03-30T12:00:00Z\",\"requestId\":\"r\",\"message\":{\"id\":\"m\",\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}\n";
+        let path = Path::new("session.jsonl");
+        let parse = |reader: &mut dyn std::io::Read| {
+            parse_claude_lines(
+                path,
+                &ClaudeFileContext::new(path, None),
+                BufReader::new(reader),
+                ClaudeParseStart {
+                    prefix_hasher: Some(Sha256::new()),
+                    consumed_offset: 0,
+                    messages: Vec::new(),
+                    state: ClaudeParseState::default(),
+                    turn_row: None,
+                },
+                &mut ParentSubagentTypeCache::new(),
+            )
+        };
+        let whole = parse(&mut &line[..]);
+        assert_eq!(whole.messages.len(), 1);
+        assert_eq!(whole.bytes_read, Some(line.len() as u64));
+        let broken = parse(&mut std::io::Read::chain(&line[..], Broken));
+        assert_eq!(broken.messages.len(), 1);
+        assert!(broken.bytes_read.is_none() && broken.checkpoint.is_none());
+
+        let missing = parse_claude_file_with_checkpoint(Path::new("missing.jsonl"), None);
+        assert!(missing.bytes_read.is_none());
+    }
 
     #[test]
     fn compressed_transcript_reader_enforces_total_limit() {

@@ -2636,15 +2636,16 @@ fn uses_anthropic_haiku_55_full_request_100k_pricing(result: &LookupResult) -> b
 
 fn compute_anthropic_haiku_55_full_request_100k_cost(
     result: &LookupResult,
+    request: &TokenBreakdown,
     usage: &TokenBreakdown,
     apply_request_tier: bool,
 ) -> f64 {
     let mut pricing = result.pricing.clone();
-    let prompt_tokens = usage
+    let prompt_tokens = request
         .input
         .max(0)
-        .saturating_add(usage.cache_read.max(0))
-        .saturating_add(usage.cache_write.max(0));
+        .saturating_add(request.cache_read.max(0))
+        .saturating_add(request.cache_write.max(0));
 
     // Anthropic documents the request-wide switch and every threshold bucket:
     // https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing
@@ -2814,11 +2815,15 @@ fn uses_xai_full_request_200k_pricing(result: &LookupResult, provider_id: Option
 
 fn compute_xai_full_request_200k_cost(
     result: &LookupResult,
+    request: &TokenBreakdown,
     usage: &TokenBreakdown,
     apply_request_tier: bool,
 ) -> f64 {
     let mut pricing = result.pricing.clone();
-    let prompt_tokens = usage.input.max(0).saturating_add(usage.cache_read.max(0));
+    let prompt_tokens = request
+        .input
+        .max(0)
+        .saturating_add(request.cache_read.max(0));
 
     // xAI's boundary is inclusive: a prompt that reaches 200k selects the
     // high rates for the entire request. Its public usage schema and current
@@ -2936,11 +2941,15 @@ fn uses_google_gemini_full_request_200k_pricing(
 
 fn compute_google_gemini_full_request_200k_cost(
     result: &LookupResult,
+    request: &TokenBreakdown,
     usage: &TokenBreakdown,
     apply_request_tier: bool,
 ) -> f64 {
     let mut pricing = result.pricing.clone();
-    let prompt_tokens = usage.input.max(0).saturating_add(usage.cache_read.max(0));
+    let prompt_tokens = request
+        .input
+        .max(0)
+        .saturating_add(request.cache_read.max(0));
 
     // Google documents an exclusive 200k boundary: prompts <= 200k pay base
     // rates, and prompts > 200k re-rate the entire request (input, output
@@ -2979,7 +2988,7 @@ pub(super) fn compute_cost_for_lookup(
     provider_id: Option<&str>,
     usage: &TokenBreakdown,
 ) -> f64 {
-    compute_cost_for_lookup_inner(result, provider_id, usage, false)
+    compute_cost_of_part(result, provider_id, usage, usage, false)
 }
 
 pub(super) fn compute_cost_for_multi_call_aggregate(
@@ -2987,12 +2996,15 @@ pub(super) fn compute_cost_for_multi_call_aggregate(
     provider_id: Option<&str>,
     usage: &TokenBreakdown,
 ) -> f64 {
-    compute_cost_for_lookup_inner(result, provider_id, usage, true)
+    compute_cost_of_part(result, provider_id, usage, usage, true)
 }
 
-fn compute_cost_for_lookup_inner(
+/// Price `usage`, which is all or part of `request`. The whole request selects a
+/// request-wide tier, so a part without the prompt still pays the right rate.
+pub(super) fn compute_cost_of_part(
     result: &LookupResult,
     provider_id: Option<&str>,
+    request: &TokenBreakdown,
     usage: &TokenBreakdown,
     multi_call_aggregate: bool,
 ) -> f64 {
@@ -3010,22 +3022,28 @@ fn compute_cost_for_lookup_inner(
     if uses_anthropic_haiku_55_full_request_100k_pricing(result) {
         return compute_anthropic_haiku_55_full_request_100k_cost(
             result,
+            request,
             usage,
             !multi_call_aggregate,
         );
     }
     if uses_xai_full_request_200k_pricing(result, provider_id) {
-        return compute_xai_full_request_200k_cost(result, usage, !multi_call_aggregate);
+        return compute_xai_full_request_200k_cost(result, request, usage, !multi_call_aggregate);
     }
     if uses_google_gemini_full_request_200k_pricing(result, provider_id) {
-        return compute_google_gemini_full_request_200k_cost(result, usage, !multi_call_aggregate);
+        return compute_google_gemini_full_request_200k_cost(
+            result,
+            request,
+            usage,
+            !multi_call_aggregate,
+        );
     }
 
-    let total_input = usage
+    let total_input = request
         .input
         .max(0)
-        .saturating_add(usage.cache_read.max(0))
-        .saturating_add(usage.cache_write.max(0));
+        .saturating_add(request.cache_read.max(0))
+        .saturating_add(request.cache_write.max(0));
     let kunavo = result.source == "Models.dev"
         && super::models_dev::uses_kunavo_272k_card(&result.matched_key);
     if !kunavo && !uses_openai_full_request_272k_pricing(result, provider_id) {
@@ -8886,6 +8904,60 @@ mod tests {
             assert!(!uses_anthropic_haiku_55_full_request_100k_pricing(&result));
             let cost = compute_cost_for_lookup(&result, Some("anthropic"), &usage);
             assert!((cost - expected).abs() < 1e-12, "model {model}: {cost}");
+        }
+    }
+
+    #[test]
+    fn parts_of_a_request_are_priced_at_the_tier_of_the_whole() {
+        for (result, provider) in [
+            (
+                anthropic_haiku_55_100k_result("claude-haiku-5-5", "LiteLLM"),
+                "anthropic",
+            ),
+            (xai_200k_result("xai/grok-4.3", "LiteLLM"), "xai"),
+            (openai_272k_result("gpt-5.5", "LiteLLM"), "openai"),
+            (
+                gemini_200k_result("gemini-3.1-pro-preview", "LiteLLM"),
+                "google",
+            ),
+        ] {
+            // Only the whole prompt passes the threshold of every provider.
+            let request = TokenBreakdown {
+                input: 150_000,
+                output: 10_000,
+                cache_read: 98_000,
+                cache_write: 97_000,
+                ..Default::default()
+            };
+            let none = TokenBreakdown::default;
+            let parts = [
+                TokenBreakdown {
+                    input: request.input,
+                    ..none()
+                },
+                TokenBreakdown {
+                    output: request.output,
+                    ..none()
+                },
+                TokenBreakdown {
+                    cache_read: request.cache_read,
+                    ..none()
+                },
+                TokenBreakdown {
+                    cache_write: request.cache_write,
+                    ..none()
+                },
+            ];
+            let sum = |tier_of_whole: bool| -> f64 {
+                let price = |part: &TokenBreakdown| {
+                    let request = if tier_of_whole { &request } else { part };
+                    compute_cost_of_part(&result, Some(provider), request, part, false)
+                };
+                parts.iter().map(price).sum()
+            };
+            let whole = compute_cost_for_lookup(&result, Some(provider), &request);
+            assert!((sum(true) - whole).abs() < 1e-9, "{provider}");
+            assert!(sum(false) < whole - 1e-3, "{provider}");
         }
     }
 
