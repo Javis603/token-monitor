@@ -18,6 +18,7 @@ interface IDesktopCompositorInterop {
 // stdin is a private parent pipe, and EOF or parent exit removes every HWND.
 class DockBackdrop {
     delegate IntPtr WindowProc(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam);
+    delegate void WinEventProc(IntPtr hook, uint type, IntPtr hwnd, int objectId, int childId, uint thread, uint time);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct WindowClass {
         public uint size, style;
@@ -40,6 +41,7 @@ class DockBackdrop {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClassExW(ref WindowClass data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint ex, string cls, string name, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr data);
     [DllImport("user32.dll")] static extern IntPtr DefWindowProcW(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
@@ -54,6 +56,8 @@ class DockBackdrop {
     [DllImport("user32.dll")] static extern void PostQuitMessage(int code);
     [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern UIntPtr SetTimer(IntPtr hwnd, UIntPtr id, uint delay, IntPtr proc);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, WinEventProc proc, uint process, uint thread, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
     [DllImport("CoreMessaging.dll")] static extern int CreateDispatcherQueueController(QueueOptions options, out IntPtr controller);
@@ -82,18 +86,24 @@ class DockBackdrop {
         NativeCurveGeometry geometry;
         string shapeKey;
 
-        public Surface(Command command) {
-            owner = new IntPtr(long.Parse(command.hwnd));
+        public Surface(Command command, IntPtr content) {
+            owner = content;
             // No redirection bitmap: transparent pixels belong to the desktop.
-            // TOOLWINDOW/NOACTIVATE/TRANSPARENT keep this underlay out of input,
-            // Alt-Tab and the taskbar. HWND material APIs must NOT be added here.
-            hwnd = CreateWindowExW(0x00200000 | 0x08000000 | 0x80 | 0x20 | 0x8,
+            // TOOLWINDOW/NOACTIVATE keep this underlay out of Alt-Tab and the
+            // taskbar. Only LAYERED with TRANSPARENT passes input on to another
+            // process: neither TRANSPARENT alone, HTTRANSPARENT nor a disabled
+            // window does, and a card's glass spans the work area's full height,
+            // so it would take every press on a rail along the top or bottom.
+            // HWND material APIs must NOT be added here.
+            hwnd = CreateWindowExW(0x00200000 | 0x08000000 | 0x00080000 | 0x80 | 0x20 | 0x8,
                 ClassName, "Token Monitor Dock Backdrop", 0x80000000,
                 command.x, command.y, command.width, command.height,
                 IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
             if (hwnd == IntPtr.Zero) throw new Exception("Cannot create backdrop window");
             EnableWindow(hwnd, false);
             try {
+                // A layered window is not shown until it has its attributes.
+                if (!SetLayeredWindowAttributes(hwnd, 0, 255, 0x2)) throw new Exception("Cannot show backdrop window"); // LWA_ALPHA
                 int enabled = 1;
                 Marshal.ThrowExceptionForHR(DwmSetWindowAttribute(hwnd, 17, ref enabled, 4));
                 IntPtr raw;
@@ -112,7 +122,6 @@ class DockBackdrop {
         }
 
         public void Update(Command command) {
-            if (!IsWindow(owner)) throw new Exception("Dock content window no longer exists");
             // Electron's DIP round-trip can add 1–2 physical pixels, especially
             // on small cards at 125/150% DPI. Follow the real content HWND, not
             // a second conversion of its already-rounded getBounds() result.
@@ -164,14 +173,19 @@ class DockBackdrop {
             }
         }
 
-        // A stalled parent must not leave detached glass at a previous position.
         public bool OwnerExists() { return IsWindow(owner); }
-        public void HideIfDetached() {
-            if (!IsWindowVisible(hwnd)) return;
+        // Moves with the content window. False when only an update can bring the two
+        // together again: a new size comes with a new shape.
+        public bool Follow() {
             Rect a, b;
             if (!IsWindowVisible(owner) || !GetWindowRect(owner, out a) || !GetWindowRect(hwnd, out b)
-                || a.left != b.left || a.top != b.top || a.right != b.right || a.bottom != b.bottom)
-                ShowWindow(hwnd, 0);
+                || a.right - a.left != b.right - b.left || a.bottom - a.top != b.bottom - b.top) return false;
+            return a.left == b.left && a.top == b.top
+                || SetWindowPos(hwnd, IntPtr.Zero, a.left, a.top, 0, 0, 0x10 | 0x200 | 0x4 | 0x1); // NOACTIVATE | NOOWNERZORDER | NOZORDER | NOSIZE
+        }
+        // A stalled parent must not leave detached glass at a previous position.
+        public void HideIfDetached() {
+            if (IsWindowVisible(hwnd) && !Follow()) ShowWindow(hwnd, 0);
         }
         public void Dispose() {
             if (hwnd != IntPtr.Zero) { ShowWindow(hwnd, 0); DestroyWindow(hwnd); hwnd = IntPtr.Zero; }
@@ -187,7 +201,9 @@ class DockBackdrop {
 
     const string ClassName = "TokenMonitorDockBackdrop";
     const uint UpdateMessage = 0x8001, EndMessage = 0x8002;
+    const uint LocationChange = 0x800B;
     static readonly WindowProc callback = Proc;
+    static readonly WinEventProc moved = OwnerMoved;
     static readonly ConcurrentQueue<string> input = new ConcurrentQueue<string>();
     static readonly Dictionary<string, Surface> surfaces = new Dictionary<string, Surface>();
     static readonly JavaScriptSerializer json = new JavaScriptSerializer();
@@ -196,21 +212,41 @@ class DockBackdrop {
     static Process parent;
 
     static void Report(object message) { Console.WriteLine(json.Serialize(message)); Console.Out.Flush(); }
+    static void Remove(string id) {
+        Surface surface;
+        if (surfaces.TryGetValue(id, out surface)) { surfaces.Remove(id); surface.Dispose(); }
+    }
     static void Apply(string line) {
         var command = json.Deserialize<Command>(line);
         if (command.op == "dispose") {
-            Surface old;
-            if (surfaces.TryGetValue(command.id, out old)) { surfaces.Remove(command.id); old.Dispose(); }
+            Remove(command.id);
             return;
         }
         if (command.op != "update" || command.width <= 0 || command.height <= 0
             || command.width > 32768 || command.height > 32768 || command.commands == null
             || String.IsNullOrEmpty(command.shapeKey)) throw new Exception("Invalid backdrop update");
+        // Dock windows close while their last updates are still on the way here, and can go
+        // at any point of applying one. That ends this surface, not the helper they share.
+        var owner = new IntPtr(long.Parse(command.hwnd));
+        if (!IsWindow(owner)) { Remove(command.id); return; }
         Surface surface;
         bool created = !surfaces.TryGetValue(command.id, out surface);
-        if (created) { surface = new Surface(command); surfaces.Add(command.id, surface); }
-        surface.Update(command);
+        try {
+            if (created) { surface = new Surface(command, owner); surfaces.Add(command.id, surface); }
+            surface.Update(command);
+        } catch {
+            if (IsWindow(owner)) throw;
+            Remove(command.id);
+            return;
+        }
         if (created) Report(new { type = "attached", id = command.id, hwnd = surface.hwnd.ToInt64().ToString() });
+    }
+
+    // Updates take a frame or more to come through the pipe, in which a dragged window would
+    // leave its glass behind. Windows reports the move itself at once.
+    static void OwnerMoved(IntPtr hook, uint type, IntPtr hwnd, int objectId, int childId, uint thread, uint time) {
+        if (objectId != 0 || hwnd == IntPtr.Zero) return; // OBJID_WINDOW
+        foreach (var surface in surfaces.Values) if (surface.owner == hwnd) surface.Follow();
     }
 
     static IntPtr Proc(IntPtr hwnd, uint message, UIntPtr wparam, IntPtr lparam) {
@@ -226,9 +262,8 @@ class DockBackdrop {
             if (message == 0x113) {
                 if (parent.HasExited) PostQuitMessage(0);
                 foreach (var id in new List<string>(surfaces.Keys)) {
-                    var surface = surfaces[id];
-                    if (!surface.OwnerExists()) { surfaces.Remove(id); surface.Dispose(); }
-                    else surface.HideIfDetached();
+                    if (!surfaces[id].OwnerExists()) Remove(id);
+                    else surfaces[id].HideIfDetached();
                 }
                 return IntPtr.Zero;
             }
@@ -241,6 +276,7 @@ class DockBackdrop {
     }
 
     [STAThread] static int Main(string[] args) {
+        IntPtr hook = IntPtr.Zero;
         try {
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
             parent = Process.GetProcessById(int.Parse(args[0]));
@@ -253,6 +289,8 @@ class DockBackdrop {
             host = CreateWindowExW(0, ClassName, "", 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, instance, IntPtr.Zero);
             if (host == IntPtr.Zero) throw new Exception("Cannot create backdrop message window");
             SetTimer(host, new UIntPtr(1), 500, IntPtr.Zero);
+            hook = SetWinEventHook(LocationChange, LocationChange, IntPtr.Zero, moved, (uint)parent.Id, 0, 0); // OUTOFCONTEXT
+            if (hook == IntPtr.Zero) throw new Exception("Cannot follow dock windows");
             var reader = new Thread(() => {
                 try {
                     using (var stream = new StreamReader(Console.OpenStandardInput())) {
@@ -278,6 +316,7 @@ class DockBackdrop {
             try { Report(new { type = "error", message = error.Message }); } catch { }
             return 1;
         } finally {
+            if (hook != IntPtr.Zero) UnhookWinEvent(hook);
             foreach (var surface in surfaces.Values) surface.Dispose();
             if (host != IntPtr.Zero) DestroyWindow(host);
             if (compositor != null) compositor.Dispose();

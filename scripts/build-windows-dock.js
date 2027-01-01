@@ -33,11 +33,35 @@ function compileWindowsDock({ output, sources, target = 'winexe' }) {
   return output;
 }
 
-function buildWindowsDock({ root = path.resolve(__dirname, '..') } = {}) {
-  return compileWindowsDock({
+function windowsDockFiles(root = path.resolve(__dirname, '..')) {
+  return {
     output: path.join(root, 'build', 'windows-dock', 'TokenMonitor.DockBackdrop.exe'),
     sources: ['NativeCurve.cs', 'DockBackdrop.cs'].map((file) => path.join(root, 'src', 'windows-dock', file))
-  });
+  };
+}
+
+function buildWindowsDock({ root } = {}) {
+  return compileWindowsDock(windowsDockFiles(root));
+}
+
+function windowsDockOutdated({ root } = {}) {
+  const { output, sources } = windowsDockFiles(root);
+  const built = fs.statSync(output, { throwIfNoEntry: false })?.mtimeMs ?? -Infinity;
+  return sources.some((file) => fs.statSync(file).mtimeMs > built);
+}
+
+// A checkout that moves on leaves the helper it was built with behind. The dock still
+// runs on its tint alone, so a build that fails is reported and does not stop the app.
+function ensureWindowsDock({ root, platform = process.platform, build = buildWindowsDock, warn = console.warn } = {}) {
+  if (platform !== 'win32') return false;
+  try {
+    if (!windowsDockOutdated({ root })) return false;
+    build({ root });
+    return true;
+  } catch (error) {
+    warn(`Windows Dock helper is missing or outdated and could not be built: ${error.message}`);
+    return false;
+  }
 }
 
 // electron-builder also invokes this for direct CLI builds; --prepackaged uses
@@ -46,5 +70,8 @@ async function beforePack(context) {
   if (context.electronPlatformName === 'win32') buildWindowsDock({ root: context.packager.projectDir });
 }
 
-if (require.main === module) console.log(buildWindowsDock());
-module.exports = { buildWindowsDock, compileWindowsDock, default: beforePack };
+if (require.main === module) {
+  if (process.argv.includes('--if-outdated')) ensureWindowsDock();
+  else console.log(buildWindowsDock());
+}
+module.exports = { buildWindowsDock, compileWindowsDock, ensureWindowsDock, windowsDockOutdated, default: beforePack };

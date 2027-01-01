@@ -89,7 +89,7 @@ function sanitizeNativeWaveBars(raw) {
 function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
   rendererDir, preloadPath, platform = process.platform, getSystemColorScheme, readScreens = readMacNotchScreens,
   nativeGlass = () => false, liquidGlass = () => null, createGlass, createNativeWave, applyShapeMask,
-  onWebSurfaceChanged = () => {}, onSwitchCodexAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, keepStationaryAcrossSpaces = () => false, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
+  onWebSurfaceChanged = () => {}, onSwitchAccount, onToggleRateMode, onCapabilitiesChanged = () => {}, installNonActivatingInput = () => {}, keepStationaryAcrossSpaces = () => false, blurAvailable = () => false, applyBlurMask, primaryButtonDown = () => null, naturalScrolling = () => true, monitorScrollGesture, prefersReducedMotion = () => false, isFullScreen = () => false, performHaptic = () => false, canRefreshLimits = () => false, onRefreshLimits,
   logger = () => {} }) {
   const surfaces = ['notch'];
   const windows = {}, ready = {}, shapes = {}, glass = {}, nativeMaterial = {}, lastSent = {};
@@ -1054,9 +1054,9 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     refreshInFlight.epoch = refreshEpoch;
     return refreshInFlight.promise;
   });
-  ipcMain.handle('topNotch:switchCodexAccount', async (event, payload) => {
+  ipcMain.handle('topNotch:switchAccount', async (event, payload) => {
     if (!ownedSender(event.sender)) return { ok: false, error: 'Unknown surface' };
-    return onSwitchCodexAccount?.(String(payload?.accountId || '')) || { ok: false, error: 'Unavailable' };
+    return onSwitchAccount?.(String(payload?.provider || ''), String(payload?.accountId || '')) || { ok: false, error: 'Unavailable' };
   });
   return { sync, stop, poll, isRunning: () => running,
     isInteracting: () => Boolean(running && (expanded || peeked || motion || pointerInside)),
@@ -1099,7 +1099,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       }
       visibility();
     },
-    dispose() { stop(); for (const [channel, handler] of Object.entries(handlers)) ipcMain.removeListener(channel, handler); ipcMain.removeHandler('topNotch:switchCodexAccount'); ipcMain.removeHandler('topNotch:refreshLimits'); }
+    dispose() { stop(); for (const [channel, handler] of Object.entries(handlers)) ipcMain.removeListener(channel, handler); ipcMain.removeHandler('topNotch:switchAccount'); ipcMain.removeHandler('topNotch:refreshLimits'); }
   };
 }
 module.exports = { createNotchController, normalizeNotchStyle, normalizeNotchShape, normalizeNotchHoverAction, normalizeNotchHoverDelay,

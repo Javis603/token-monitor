@@ -351,9 +351,9 @@
 
   /** @param {any} provider @param {any} options */
   function accountControlOptions(provider, options) {
-    const active = options.showActiveBadge && codexAccounts.matchesActive(provider);
+    const active = codexAccounts.matchesActive(provider);
     const target = options.allowSystemSwitch && !active ? codexAccounts.switchTarget(provider) : null;
-    return { active: Boolean(active), switchAccount: codexAccounts.canSwitchSystemAccount() ? target : null };
+    return { active: Boolean(options.showActiveBadge && active), switchAccount: codexAccounts.canSwitchSystemAccount() ? target : null };
   }
 
   return { accountControlOptions, renderWindows, codexCanonicalWindow, codexAdditionalWindowLabel, codexAdditionalWindowPeriodLabel, codexResetForecastDate, codexResetForecastTimeUntil, codexResetForecastAge, codexResetForecastSourceAuthor, codexResetForecastPercent, codexResetForecastType, codexResetForecastTooltip, renderCodexResetForecast, appendCodexResetForecast, codexResetForecastExpired, codexAccountTitle, rowPolicy, groupPolicy, accountTitle, decorateRow, historyWindowVisible };

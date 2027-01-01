@@ -279,10 +279,12 @@ test('third-party profile rows keep metadata on line two and rename on line one'
   const { rows } = await thirdPartyRows({ work: { canonicalAccountKey: 'saved', baseUrl: 'https://quota.example.com', adapter: 'newapi-account', enabled: false } });
   const copy = rows[0].querySelector('.slot-copy');
   const nameLine = rows[0].querySelector('.slot-name-line');
+  const meta = rows[0].querySelector('.slot-meta');
   const rename = rows[0].querySelector('.slot-rename-button');
   const detail = rows[0].querySelector('.slot-detail');
   assert.equal(rename.parentElement, nameLine);
-  assert.deepEqual(copy.children.slice(0, 2), [nameLine, detail]);
+  assert.equal(detail.parentElement, meta);
+  assert.deepEqual(copy.children.slice(0, 2), [nameLine, meta]);
   assert.equal(detail.textContent, 'New API · Account · quota.example.com');
   assert.equal(rows[0].querySelector('.slot-status').textContent, 'Paused');
   assert.match(styles, /grid-template-columns: minmax\(0, max-content\) auto minmax\(0, 1fr\);/);

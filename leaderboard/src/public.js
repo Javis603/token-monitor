@@ -2,7 +2,7 @@
 // never spread an account row into a response.
 import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import { HttpError } from './http.js';
-import { BOARD_FORMAT, MONTH_MIX, PAGE, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
+import { BOARD_FORMAT, MONTH_MIX, PAGE, PART_SIZE, PERIODS, REPLAY_DAYS, SORTS, rankSlot, trendColumn } from './boards.js';
 import { priceQuery } from './prices.js';
 import { parseRows } from './upload.js';
 import { addDays, addSummaries, allTimeTypes, boardHighlights, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
@@ -163,8 +163,8 @@ function accountFields(period, now, clock = '?2') {
   return { fields, params: period === 'month' ? [Math.floor(now / 1000)] : [] };
 }
 
-function accountsQuery(db, ids, period, now) {
-  const { fields, params } = accountFields(period, now);
+function accountsQuery(db, ids, period, now, replay = false) {
+  const { fields, params } = replay ? { fields: PERSON + ', trend, replay_snapshots', params: [] } : accountFields(period, now);
   return db.prepare(`SELECT ${fields} FROM accounts
     WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?1))`).bind(JSON.stringify(ids), ...params);
 }
@@ -181,10 +181,10 @@ function publicRow(account, row, period, column, now) {
 
 // List sparklines only need the last 14 ranks. Profiles keep the dated series.
 // Start at the newest end so a short line doesn't split the entire history.
-function trendOf(text, column, rank, today) {
+function trendOf(text, column, rank, today, limit = today ? Infinity : 14) {
   const points = [];
   if (rank) points.push(today ? [today, rank] : rank);
-  for (let end = text.length; end > 0 && (today || points.length < 14);) {
+  for (let end = text.length; end > 0 && points.length < limit;) {
     const separator = text.lastIndexOf(';', end - 1);
     const entry = text.slice(separator + 1, end);
     // Read just the requested rank after the YYYY-MM-DD field.
@@ -270,21 +270,36 @@ export async function getPeople(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const wanted = new Set((url.searchParams.get('ids') || '').split(',').map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
-  if (wanted.size > MOST_FOLLOWED) throw new HttpError(400, 'too_many_ids');
+  const replay = url.searchParams.get('replay') === '1';
+  const column = trendColumn(sort, period);
+  if (replay && !column) throw new HttpError(400, 'invalid_period');
+  if (wanted.size > (replay ? PAGE : MOST_FOLLOWED)) throw new HttpError(400, 'too_many_ids');
   const ids = [...wanted];
-  const bulk = ids.length > INDEXED_FOLLOWS;
+  // Replay is bounded to one page. Look up those ranks without scanning unrelated boards.
+  const bulk = !replay && ids.length > INDEXED_FOLLOWS;
   const query = bulk ? followedParts(db, period, sort, ids) : peopleQuery(db, period, sort, ids);
   // The headline describes the whole ranking, even when this reader has no nearby rank.
   const totals = db.prepare('SELECT sum(people) AS people, sum(tokens) AS tokens, sum(cost) AS cost FROM boards WHERE key GLOB ? AND sort = ?')
     .bind(period + ':*', sort);
   const { builtAt, version, boards: [results, [all], people] } = await readRankings(db, [
-    query, totals, accountsQuery(db, ids, period, now)
+    query, totals, accountsQuery(db, ids, period, now, replay)
   ]);
   const ranked = bulk ? followedRows(results, wanted)
     : results.map(row => ({ id: row.id, ...figures(row.rank, JSON.parse(row.stats)) }));
   const byId = new Map(people.map(account => [account.id, account]));
-  const column = trendColumn(sort, period);
-  const rows = ranked.filter(row => byId.has(row.id)).map(row => publicRow(byId.get(row.id), row, period, column, now));
+  const day = replay ? localDay(builtAt, 0) : '';
+  const start = replay ? addDays(day, 1 - REPLAY_DAYS) : '';
+  const rows = ranked.filter(row => byId.has(row.id)).map(row => {
+    const account = byId.get(row.id);
+    if (!replay) return publicRow(account, row, period, column, now);
+    const totals = new Map(JSON.parse(account.replay_snapshots).map(([date, monthT, monthC, allT, allC]) =>
+      [date, period === 'month' ? [monthT, dollars(monthC)] : [allT, dollars(allC)]]));
+    totals.set(day, [row.tokens, row.cost]);
+    const history = trendOf(account.trend, column, row.rank, day, REPLAY_DAYS)
+      .filter(([date]) => date >= start && (period !== 'month' || date.slice(0, 7) === day.slice(0, 7)))
+      .map(([date, rank]) => [date, rank, ...(totals.get(date) ?? [null, null])]);
+    return { ...identity(account, now), history };
+  });
   return { period, sort, builtAt, version, people: all.people ?? 0, tokens: all.tokens ?? 0, cost: dollars(all.cost ?? 0), rows };
 }
 

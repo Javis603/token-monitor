@@ -2820,6 +2820,8 @@ test('main limits cache reuses unchanged data and repaints when token units chan
     els: { limitsPanel: { children: [], replaceChildren(...nodes) { this.children = nodes; paints++; } } },
     currentLocale: () => 'zh-TW',
     limitDetailTooltipShouldHoldRender: () => false,
+    antigravityAccountControl: { deferRender: () => false, stateSignature: () => [] },
+    legacyAccountOwners: { antigravity: { cli: { accounts: [] } } },
     codexAccountControl: { deferRender: () => false, stateSignature: () => [] },
     enabledLimitProviderSet: () => new Set(['muse']),
     providersByLimitProviderId: records => new Map([['muse', records]]),
@@ -3067,15 +3069,11 @@ test('deepseek source label and capability tags', () => {
   assert.deepEqual(presentation.limitProviderCapabilityTags('deepseek'), ["API key/Web"]);
 });
 
-test('deepseek status copy: notConfigured -> Add API key, unauthorized -> Update API key', () => {
-  assert.deepEqual(
-    presentation.limitProviderStatusLabel({ provider: 'deepseek', status: 'notConfigured' }),
-    { label: 'Add API key', tone: 'setup' }
-  );
-  assert.deepEqual(
-    presentation.limitProviderStatusLabel({ provider: 'deepseek', status: 'unauthorized' }),
-    { label: 'Update API key', tone: 'setup' }
-  );
+test('API-key setup status copy: notConfigured -> Add API key, unauthorized -> Update API key', () => {
+  for (const provider of ['deepseek', 'vercel']) {
+    assert.deepEqual(presentation.limitProviderStatusLabel({ provider, status: 'notConfigured' }), { label: 'Add API key', tone: 'setup' });
+    assert.deepEqual(presentation.limitProviderStatusLabel({ provider, status: 'unauthorized' }), { label: 'Update API key', tone: 'setup' });
+  }
 });
 
 test('OpenRouter uses API-key setup copy and pay-as-you-go capability tags', () => {
@@ -3492,6 +3490,7 @@ test('the add action switches directly from editing to a new editor', () => {
     subscriptionSettingsVersion: () => version,
     cancelSubscriptionEditorClose() {},
     isSettingsPanelOpen: () => true,
+    mountSettings() {},
     mountSubscriptionEditor: (start) => { mounted.push({ ...start }); return editor; },
     positionSubscriptionEditor() {},
     openSubscriptionEditor: () => opened.push(true),
@@ -3831,6 +3830,7 @@ test('switching to another edit during a close keeps the new editor and drops th
     subscriptionSettingsVersion: () => ({ hub: '', updatedAt: 'v1' }),
     isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen(open) { details.hidden = !open; },
+    mountSettings() {},
     mountSubscriptionEditor: (start) => { log.push(`mount ${start.id}`); return null; },
     unmountSubscriptionEditor: () => log.push('unmount'),
     positionSubscriptionEditor() {},
@@ -4880,7 +4880,9 @@ test('widget decisions follow the visible notice until a new Hub has actually re
   vm.runInContext([
     functionBody(app, 'subscriptionSettingsVersion'),
     functionBody(app, 'renderSubscriptionOrphanNotice'),
-    app.slice(app.indexOf('async function decideOrphanedSubscriptions('), app.indexOf('els.subscriptionScopeTabs?.addEventListener'))
+    'async ' + functionBody(app, 'decideOrphanedSubscriptions'),
+    functionBody(app, 'bindSubscriptionSettings'),
+    'bindSubscriptionSettings();'
   ].join('\n'), context);
   context.renderSubscriptionOrphanNotice();
   context.state.settings.subscriptionsHub = 'b';

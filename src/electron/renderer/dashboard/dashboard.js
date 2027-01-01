@@ -360,9 +360,9 @@ function animateCandles() {
 }
 
 function revealHeatmapEntry() {
-  els.heatmap?.querySelectorAll('[data-motion-hidden]').forEach(cell => {
-    cell.removeAttribute('data-motion-hidden');
-    cell.removeAttribute('opacity');
+  els.heatmap?.querySelectorAll('[data-motion-hidden]').forEach(column => {
+    column.removeAttribute('data-motion-hidden');
+    column.removeAttribute('opacity');
   });
   els.heatmap?.classList.remove('is-motion-pending');
 }
@@ -382,11 +382,9 @@ function animateHeatmapEntry() {
       els.heatmap.classList.remove('is-motion-pending');
       return;
     }
-    if (!document.hasFocus()) {
-      window.addEventListener('focus', startWhenVisible, { once: true });
-      return;
-    }
-    if (refreshRunning) {
+    // The document reports visible before the window is first shown, and a shown
+    // window may never get focus. Main reveals it once the Dashboard is ready.
+    if (!dashboardReady || refreshRunning) {
       setTimeout(startWhenVisible, 16);
       return;
     }
@@ -420,27 +418,23 @@ function animateHeatmapEntry() {
         return;
       }
 
-      const cells = Array.from(els.heatmap.querySelectorAll('.heat-base-layer .heat'));
-      if (!cells.length) {
+      const columns = Array.from(els.heatmap.querySelectorAll('.heat-base-layer .heat-column'));
+      if (!columns.length) {
         els.heatmap.classList.remove('is-motion-pending');
         return;
       }
-      const columns = cells.map((cell) => Number(cell.getAttribute('x') || 0));
-      const first = Math.min(...columns);
-      const last = Math.max(...columns);
-      const delaySpan = HEATMAP_MOTION_MS - HEAT_CELL_MOTION_MS;
-      cells.forEach((cell, index) => {
-        const position = last > first ? (columns[index] - first) / (last - first) : 0;
-        const animation = cell.animate([{ opacity: 0 }, { opacity: 1 }], {
+      const columnDelay = (HEATMAP_MOTION_MS - HEAT_CELL_MOTION_MS) / Math.max(1, columns.length - 1);
+      columns.forEach((column, index) => {
+        const animation = column.animate([{ opacity: 0 }, { opacity: 1 }], {
           duration: HEAT_CELL_MOTION_MS,
-          delay: position * delaySpan,
+          delay: index * columnDelay,
           easing: 'ease',
           fill: 'both'
         });
         animation.finished.then(() => {
-          if (!cell.isConnected) return;
-          cell.removeAttribute('data-motion-hidden');
-          cell.removeAttribute('opacity');
+          if (!column.isConnected) return;
+          column.removeAttribute('data-motion-hidden');
+          column.removeAttribute('opacity');
           animation.cancel();
         }).catch(() => {});
       });
@@ -1443,7 +1437,7 @@ function renderDeviceSelector(fleet) {
     state.selectedDeviceId = 'all';
   }
   const triggerLabel = active?.name || t('dashboard.fleet.all');
-  const triggerKind = active?.deviceKind || 'desktop';
+  const triggerKind = active ? (active.deviceKind || 'desktop') : 'fleet';
 
   els.deviceTrigger.innerHTML = `<span class="device-kind-icon device-kind-${escapeHtml(triggerKind)}" aria-hidden="true"></span>`
     + `<span class="dash-device-trigger-label">${escapeHtml(triggerLabel)}</span>`
@@ -1470,6 +1464,7 @@ function renderDeviceMenu(fleet) {
   const aggregate = fleet.aggregateAccounting;
   const hasFleetShares = aggregate?.hasShares === true;
   const allItem = `<button type="button" class="dash-device-menu-item is-all${allSelected ? ' is-selected' : ''}" data-device="all" data-key="all" role="menuitemradio" aria-checked="${allSelected}">`
+    + '<span class="device-kind-icon device-kind-fleet" aria-hidden="true"></span>'
     + `<span class="dash-device-menu-meta"><span class="dash-device-menu-name">${escapeHtml(t('dashboard.fleet.all'))}</span><span class="dash-device-menu-sub">${escapeHtml(t('settings.sync.panel.onlineCount', { online: fleet.fleetTotals.onlineCount, total: machines.length }))}</span></span>`
     + `<span class="dash-device-menu-val">${escapeHtml(formatAccountingValue(aggregate?.accountingStatus, formatCompact(aggregate?.tokens ?? fleet.fleetTotals.tokens)))}</span>`
     + `<span class="dash-device-menu-share">${hasFleetShares ? '100%' : '—'}</span>`
@@ -3177,7 +3172,9 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (canvas && canvas !== existingCanvas && typeof ResizeObserver === 'function') {
     topologyResizeObserver?.disconnect();
     topologyResizeObserver = new ResizeObserver(() => {
-      if (state.stageView === 'flow' && state.flowView) layoutTopologyLinks(state.flowView);
+      // Hidden by another view or tab. The next layout creates the beams again.
+      if (!canvas.clientWidth) destroyTopologyBeams();
+      else if (state.stageView === 'flow' && state.flowView) layoutTopologyLinks(state.flowView);
     });
     topologyResizeObserver.observe(canvas);
   }
@@ -3228,9 +3225,8 @@ function ensureSkylineController() {
     }
   });
   if (skylineController && typeof ResizeObserver === 'function' && !skylineResizeObserver) {
-    skylineResizeObserver = new ResizeObserver(() => {
-      if (state.stageView === '3d' && state.tab === 'activity') skylineController?.resize?.();
-    });
+    // Also runs when the stage is hidden or shown, to release or repaint the canvas.
+    skylineResizeObserver = new ResizeObserver(() => skylineController?.resize?.());
     skylineResizeObserver.observe(els.skylineCanvasHost);
   }
   return skylineController;

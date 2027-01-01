@@ -53,7 +53,7 @@ function renderMimoStatus() {
     readings: () => host.localProviderStatuses('mimo'),
     status: { element: () => document.getElementById('mimoAccountStatus'), empty: () => t('settings.mimo.notConfigured') }
   });
-  accountList.update(accounts.map((account, index) => ({ ...account, canPause: account.removable !== false, accountName: mimoSettingsAccountTitle(account, index) })), host.localProviderStatuses('mimo'));
+  accountList.update(accounts.map((account, index) => ({ ...account, defaultSourceIconKind: account.removable === false ? 'desktop' : 'web', canPause: account.removable !== false, accountName: mimoSettingsAccountTitle(account, index) })), host.localProviderStatuses('mimo'));
   accountShellApi.render({ error: errorEl, errorText: state.mimoAccountError });
   emptyEl.classList.add('hidden');
   renderSettingsSummaries();
@@ -63,6 +63,14 @@ function setMimoAddExpanded(expanded) {
   document.getElementById('mimoAddToggle')?.setAttribute('aria-expanded', String(next));
   document.getElementById('mimoAddDetails')?.classList.toggle('hidden', !next);
   document.getElementById('mimoManualPanel')?.classList.toggle('expanded', next);
+}
+// Account data other views read. Runs at startup; setup binds Settings later.
+function start() {
+  window.tokenMonitor.mimo.onAccounts((accounts) => {
+    state.settings.mimoManagedAccounts = accounts || [];
+    renderMimoStatus();
+  });
+  void refreshMimoAccounts();
 }
 function setup() {
   const mimoToggle = document.getElementById('mimoSettingsToggle');
@@ -80,13 +88,6 @@ function setup() {
     addToggle?.addEventListener('click', () => setMimoAddExpanded(addDetails?.classList.contains('hidden')));
     setMimoAccountExpanded(false);
     renderMimoStatus();
-
-    window.tokenMonitor.mimo.onAccounts((accounts) => {
-      state.settings.mimoManagedAccounts = accounts || [];
-      renderMimoStatus();
-    });
-
-    void refreshMimoAccounts();
 
     document.getElementById('mimoOpenConsoleButton').addEventListener('click', async () => {
       const result = await window.tokenMonitor.mimo.openConsole();
@@ -145,5 +146,5 @@ function setup() {
 
 
 }
- return { state, setMimoAccountExpanded, refreshReadings: () => accountList?.refreshReadings(), refreshMimoAccounts, mimoSettingsAccountTitle, renderMimoStatus, setup };
+ return { state, setMimoAccountExpanded, refreshReadings: () => accountList?.refreshReadings(), refreshMimoAccounts, mimoSettingsAccountTitle, renderMimoStatus, start, setup };
 });

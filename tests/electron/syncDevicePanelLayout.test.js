@@ -223,7 +223,8 @@ test('sync mode enhances the native source with shared icons and translated desc
     document: { querySelectorAll: () => [] },
     t: key => key
   });
-  vm.runInContext(appSource.slice(start, end), context);
+  context.bindHoverMarquee = () => {};
+  vm.runInContext(appSource.slice(start, end) + '\nsetupSyncControls();', context);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].select, context.els.hubModeOptions);
   for (const value of ['local', 'client', 'host', 'icloud']) {
@@ -247,6 +248,9 @@ function hubPairingFixture(loadPairingQr, mode = 'host') {
   const tailscale = { address: '100.79.20.30', interface: 'Tailscale' };
   const url = mode === 'client' ? 'https://hub.example.com' : `http://${lan.address}:17321`;
   const button = new Element();
+  button.isConnected = true;
+  let onPairPhone;
+  button.addEventListener = (event, handler) => { if (event === 'click') onPairPhone = handler; };
   let onClose;
   const dialog = {
     open: false,
@@ -264,13 +268,14 @@ function hubPairingFixture(loadPairingQr, mode = 'host') {
       hubInfo: { listening: true, listeningPort: 17321, lanAddresses: [lan, tailscale] }
     },
     els: {
-      hubModeOptions: { value: mode }, hubStatusRow: {}, syncConnectionPairPhone: button,
+      hubModeOptions: { value: mode, addEventListener() {} }, saveSettingsButton: new Element(),
+      hubStatusRow: {}, syncConnectionPairPhone: button,
       hubAddressList: new Element(), hubPairingDialog: dialog,
       hubPairingAddress: {}, hubPairingQr: {}, hubPairingHelp: {}, hubPairingInternetHelp: {},
       hubPairingError: {}, hubSecretInput: { value: 'synthetic-host-secret' },
       hubUrlInput: { value: 'https://draft.example.com' }, secretInput: { value: 'synthetic-draft-secret' },
-      syncConnectionEditor: editor, syncDeviceSettings: editor, syncConnectionEdit: {},
-      syncConnectionCancel: {}, syncConnectionIdentity: {}, syncConnectionEndpoint: {},
+      syncConnectionEditor: editor, syncDeviceSettings: editor, syncConnectionEdit: new Element(),
+      syncConnectionCancel: new Element(), syncConnectionIdentity: {}, syncConnectionEndpoint: {},
       syncUploadIntervalRow: {}, syncConnectionSaveError: {},
     },
     clientConnectionEditing: false, hubSaveBusy: false, hubSaveError: false,
@@ -282,6 +287,7 @@ function hubPairingFixture(loadPairingQr, mode = 'host') {
     isRendererWindowHidden: () => false, syncPluginTrayDemand() {}, syncPluginLimitsDemand() {},
     recapInvite: { putAside() {} }, leaderboardView: null,
     loadPairingQr, renderIcloudStatus() {}, setHoverMarqueeText() {}, syncHubProfileControls() {},
+    cancelClientConnectionEdit() {},
     syncDevicePanelApi: panelApi, isSettingsSurfaceVisible: () => context.visiblyOpen && !context.state.floatingBubble.collapsed,
     t: (key, values) => values?.url ? `${key} ${values.url}` : key
   });
@@ -293,8 +299,9 @@ function hubPairingFixture(loadPairingQr, mode = 'host') {
   const connection = functionSource('syncHubConnectionUi', 'syncHubProfileControls');
   const bubbleState = appSource.slice(appSource.indexOf('function applyFloatingBubbleState('),
     appSource.indexOf('const BUBBLE_CONTENT_VALUES'));
-  vm.runInContext(status + pairing + connection + bubbleState, context);
-  return { url, dialog, context, button, lan, tailscale };
+  const bindings = functionSource('bindConnectionSettings', 'beginHubProfileAdd');
+  vm.runInContext(status + pairing + connection + bubbleState + bindings + '\nbindConnectionSettings();', context);
+  return { url, dialog, context, button, lan, tailscale, clickPairPhone: () => onPairPhone({ currentTarget: button }) };
 }
 
 test('Host Hub pairing still offers private Wi-Fi and Tailscale', async () => {
@@ -387,9 +394,9 @@ test('an unchanged Host status refresh keeps the pending pairing request', async
   assert.equal(hubPairingQr.width, 100);
 });
 
-test('client Pair phone encodes only the saved public HTTPS address and secret', async () => {
+test('client Pair phone bound from Settings encodes only the saved public HTTPS address and secret', async () => {
   const rendered = [];
-  const { url, dialog, context, button } = hubPairingFixture(async () => ({
+  const { url, dialog, context, button, clickPairPhone } = hubPairingFixture(async () => ({
     drawHubPairingQr(_canvas, payload) {
       const { url, secret } = JSON.parse(payload);
       rendered.push([url, secret]);
@@ -400,7 +407,8 @@ test('client Pair phone encodes only the saved public HTTPS address and secret',
   assert.equal(button['aria-label'], `settings.sync.pairPhoneAt ${url}`);
   await context.showHubPairingQr(context.els.hubUrlInput.value, { isConnected: true });
   assert.equal(dialog.open, false);
-  await context.showHubPairingQr(url, { isConnected: true });
+  clickPairPhone();
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(rendered, [[url, 'synthetic-client-secret']]);
   assert.equal(context.els.hubPairingAddress.textContent, url);
   assert.equal(context.els.hubPairingHelp.hidden, true);

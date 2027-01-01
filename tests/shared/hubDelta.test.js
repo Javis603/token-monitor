@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { statsPatch, applyStatsPatch } = require('../../src/shared/hubDelta');
+const { sameJsonValue, statsPatch, applyStatsPatch } = require('../../src/shared/hubDelta');
 const { createStatsStreamReceiver, encodeSseEvent, prepareSseFanout, sseFrameForClient, sseClientKinds, wantsDeltaEvents, wantsFreshnessEvents } = require('../../src/shared/hubProtocol');
 const wire = value => JSON.parse(JSON.stringify(value));
 function stats(n = 1) {
@@ -174,4 +174,171 @@ test('seeded stream replay preserves full snapshot equivalence over membership, 
     assert.deepEqual(receiver.receive('delta',wire({baseRevision:i-1,revision:i,patch:statsPatch(before,after)})),after);
     before=after;
   }
+});
+
+test('sameJsonValue matches JSON wire semantics without stringifying plain rows', t => {
+  const nullProto = Object.assign(Object.create(null), { a: 1, b: { c: 2 } });
+  const protoOwned = JSON.parse('{"__proto__":{"polluted":false},"k":1}');
+  const protoOwnedSame = JSON.parse('{"__proto__":{"polluted":false},"k":1}');
+  const protoOwnedDiff = JSON.parse('{"__proto__":{"polluted":true},"k":1}');
+
+  const equalPairs = [
+    [0, -0],
+    [NaN, null],
+    [Infinity, -Infinity],
+    [undefined, () => {}],
+    [{ a: 1, b: 2 }, { b: 2, a: 1 }],
+    [{ a: 1, b: undefined, c: () => {}, d: Symbol('s') }, { a: 1 }],
+    [{ a: 1, b: { c: 2 } }, nullProto],
+    [[1, undefined, NaN, Infinity, () => {}, Symbol('x')], [1, null, null, null, null, null]],
+    // eslint-disable-next-line no-sparse-arrays
+    [[1, , 3], [1, null, 3]],
+    [protoOwned, protoOwnedSame],
+    [new Date('2026-10-28T00:00:00.000Z'), '2026-10-28T00:00:00.000Z'],
+    [new Number(42), 42],
+    [{ a: 1, b: { toJSON() { return undefined; } } }, { a: 1 }],
+    [{ a: { toJSON(key) { return key; } } }, { a: 'a' }],
+    [[{ toJSON() { return undefined; } }], [null]],
+    [new Uint8Array([1, 2]), { 0: 1, 1: 2 }]
+  ];
+  for (const [left, right] of equalPairs) {
+    assert.equal(sameJsonValue(left, right), true);
+    assert.equal(sameJsonValue(right, left), true);
+  }
+
+  const unequalPairs = [
+    [undefined, null],
+    [1, '1'],
+    [{}, []],
+    [{ a: 1 }, { a: 1, b: 2 }],
+    [{ a: 1, b: 2 }, { a: 1 }],
+    [protoOwned, protoOwnedDiff],
+    [protoOwned, { k: 1 }],
+    [{ a: { toJSON(key) { return key; } } }, { a: 'wrong' }],
+    [[1, 2], [1, 2, 3]]
+  ];
+  for (const [left, right] of unequalPairs) {
+    assert.equal(sameJsonValue(left, right), false);
+    assert.equal(sameJsonValue(right, left), false);
+  }
+  assert.equal({}.polluted, undefined);
+
+  const stringifySpy = t.mock.method(JSON, 'stringify');
+  const before = {
+    periods: {
+      today: {
+        totalTokens: 100,
+        sessions: {
+          keep: { client: 'codex', totalTokens: 50, modelTokenComponents: Object.assign(Object.create(null), { 'gpt-5': { totalTokens: 50 } }) },
+          change: { client: 'codex', totalTokens: 50 },
+          drop: { client: 'codex', totalTokens: 10 }
+        },
+        projects: {
+          p1: { totalTokens: 50 },
+          p2: { totalTokens: 50 }
+        }
+      }
+    }
+  };
+  const after = {
+    periods: {
+      today: {
+        totalTokens: 110,
+        sessions: {
+          keep: { client: 'codex', totalTokens: 50, modelTokenComponents: { 'gpt-5': { totalTokens: 50 } } },
+          change: { client: 'codex', totalTokens: 60 },
+          added: { client: 'codex', totalTokens: 5 }
+        },
+        projects: {
+          p1: { totalTokens: 50 },
+          p2: { totalTokens: 60 }
+        }
+      }
+    }
+  };
+  const patch = statsPatch(before, after);
+  assert.equal(stringifySpy.mock.callCount(), 0);
+  stringifySpy.mock.restore();
+  assert.deepEqual(applyStatsPatch(wire(before), wire(patch)), wire(after));
+  assert.equal(patch.some(entry => entry.path === '/periods/today/sessions/keep'), false);
+  assert.equal(patch.some(entry => entry.path === '/periods/today/projects/p1'), false);
+});
+
+test('prepareSseFanout defers full stats serialization for synced v4 delta subscribers', () => {
+  const original = JSON.stringify;
+  const statsSerializations = [];
+  JSON.stringify = (value, replacer, space) => {
+    if (value && typeof value === 'object' && value.type === 'stats') statsSerializations.push(value.reason);
+    return original(value, replacer, space);
+  };
+  try {
+    const before = stats(1);
+    const after = stats(2);
+    const v4Synced = { deltaEvents: true, freshnessEvents: true, streamRevision: 1 };
+    const v4Late = { deltaEvents: true, freshnessEvents: true, streamRevision: null };
+
+    const changed = prepareSseFanout({
+      reason: 'ingest', stats: after, previousStats: before,
+      at: '2026-10-28T10:00:02.000Z', revision: 2, hasDeltaClients: true
+    });
+    assert.match(sseFrameForClient(changed, v4Synced), /^event: delta/);
+    assert.deepEqual(statsSerializations, []);
+    // First out-of-sync read materializes and memoizes the exact full stats frame.
+    const lateFrame = sseFrameForClient(changed, v4Late);
+    assert.match(lateFrame, /^event: stats/);
+    assert.equal(sseFrameForClient(changed, v4Late), lateFrame);
+    assert.deepEqual(statsSerializations, ['ingest']);
+
+    statsSerializations.length = 0;
+    const renewed = prepareSseFanout({
+      reason: 'ingest', stats: after, previousStats: after,
+      lastContentKey: changed.contentKey, at: '2026-10-28T10:00:03.000Z',
+      revision: 3, hasDeltaClients: true, hasFreshnessClients: true
+    });
+    assert.match(sseFrameForClient(renewed, { deltaEvents: true, streamRevision: 2 }), /^event: freshness/);
+    assert.match(sseFrameForClient(renewed, { freshnessEvents: true }), /^event: freshness/);
+    assert.deepEqual(statsSerializations, []);
+    assert.match(sseFrameForClient(renewed, v4Late), /^event: stats/);
+    assert.deepEqual(statsSerializations, ['ingest']);
+  } finally {
+    JSON.stringify = original;
+  }
+});
+
+test('prepareSseFanout keeps exact selection when content key adds synthetic clock fields', () => {
+  const makeUnstamped = (count, changedTokens) => ({
+    periods: {
+      today: {
+        sessions: Object.fromEntries(Array.from({ length: count }, (_, i) => [
+          `s${i}`, { totalTokens: i === 0 ? changedTokens : 1, liveActivity: { state: 'waiting' } }
+        ]))
+      }
+    }
+  });
+  const before = makeUnstamped(80, 1);
+  const after = makeUnstamped(80, 2);
+  const input = { reason: 'ingest', at: '2026-10-28T10:00:00.000Z', revision: 2 };
+  const expectedDelta = encodeSseEvent('delta', {
+    type: 'delta', reason: input.reason, baseRevision: 1, revision: 2,
+    patch: statsPatch(before, after), at: input.at
+  });
+  const frames = prepareSseFanout({ ...input, previousStats: before, stats: after, hasDeltaClients: true });
+  assert.equal(frames.delta, Buffer.byteLength(expectedDelta) < Buffer.byteLength(frames.stats) ? expectedDelta : undefined);
+});
+
+test('statsPatch compares deeply nested session rows with trailing undefined properties linearly', () => {
+  const buildChain = (depth, leaf) => {
+    let node = { leaf, u: undefined };
+    for (let i = 0; i < depth; i += 1) node = { c: node, u: undefined };
+    return node;
+  };
+  const before = { periods: { today: { sessions: { s1: buildChain(24, 1) } } } };
+  const equalAfter = { periods: { today: { sessions: { s1: buildChain(24, 1) } } } };
+  const changedAfter = { periods: { today: { sessions: { s1: buildChain(24, 2) } } } };
+  const started = performance.now();
+  assert.deepEqual(statsPatch(before, equalAfter), []);
+  assert.deepEqual(statsPatch(before, changedAfter), [
+    { op: 'replace', path: '/periods/today/sessions/s1', value: changedAfter.periods.today.sessions.s1 }
+  ]);
+  assert.ok(performance.now() - started < 500, 'nested omitted-property diff should stay linear');
 });

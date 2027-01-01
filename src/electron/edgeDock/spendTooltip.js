@@ -143,7 +143,7 @@ function createSpendTooltip({ platform, rendererDir, installNonActivatingInput, 
     await sender.executeJavaScript(`window.positionTooltip(${JSON.stringify(position)})`);
     if (win !== tooltip || request?.id !== payload.id) return;
     tooltip.showInactive();
-    tooltip.setAlwaysOnTop(true, platform === 'win32' ? 'pop-up-menu' : 'floating');
+    tooltip.setAlwaysOnTop(true, platform === 'win32' ? 'pop-up-menu' : 'status');
   }
 
   function track(point) {

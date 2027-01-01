@@ -33,8 +33,13 @@ function antigravityDataRoots(home = os.homedir()) {
   return ANTIGRAVITY_DATA_ROOTS.map((name) => path.join(home, '.gemini', name));
 }
 
-function antigravityDataPresent(home) {
-  return antigravityDataRoots(home).some((dir) => {
+// The engine can also reach an Insiders language server, on macOS only. Its
+// databases are scanned directly, so the root permits a scheduled sync but is
+// not a source root: a conversation write there must not spawn one.
+function antigravityDataPresent(home = os.homedir(), platform = process.platform) {
+  const roots = antigravityDataRoots(home);
+  if (platform === 'darwin') roots.push(path.join(home, '.gemini', 'antigravity-insiders'));
+  return roots.some((dir) => {
     try { return fs.statSync(dir).isDirectory(); } catch (_) { return false; }
   });
 }

@@ -8,7 +8,8 @@ const { execFile } = require('node:child_process');
 const { abortError } = require('../../probeDeadline');
 const { _quotaSummaryWindows } = require('./probe');
 
-/** @typedef {{ env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
+/** @typedef {{version?: Promise<string>, help?: Promise<string>, signal?: AbortSignal}} CliCapabilities */
+/** @typedef {{ capabilities?: CliCapabilities, env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
 
 function parseCliUsage(/** @type {string} */ stdout) {
   const report = JSON.parse(stdout);
@@ -66,14 +67,17 @@ function runAgy(command, args, timeout, deps) {
   });
 }
 
-/** @param {CliDeps} [deps] */
-async function readAntigravityCliQuota(deps = {}) {
+/** @param {CliDeps} [deps] @param {string} [expectedEmail] */
+async function readAntigravityCliQuota(deps = {}, expectedEmail) {
   const env = deps.env || process.env;
   const command = findAgy(env);
   if (!command) return null;
   const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
   const cliDeps = { ...deps, env: childEnv };
-  const version = await runAgy(command, ['--version'], 3000, cliDeps);
+  // Share only executable metadata within a refresh. The lifetime of these
+  // commands belongs to the batch, not the first account that needs them.
+  const capabilities = deps.capabilities ?? { signal: deps.signal };
+  const version = await (capabilities.version ??= runAgy(command, ['--version'], 3000, { ...cliDeps, signal: capabilities.signal }));
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
   if (!match) return null;
   const [major, minor, patch] = match.slice(1).map(Number);
@@ -82,14 +86,26 @@ async function readAntigravityCliQuota(deps = {}) {
   const usageArgs = major > 1 || minor > 5 || (minor === 5 && patch >= 22)
     ? ['usage', '--json']
     : ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull];
+  // Saved profiles require file-store isolation and the dedicated usage
+  // command. Serialize status and usage so token renewals cannot race.
+  if (expectedEmail) {
+    if (usageArgs[0] !== 'usage' || await readLoginEmail(command, cliDeps) !== expectedEmail) return null;
+    const reading = parseCliUsage(await runAgy(command, usageArgs, 20_000, cliDeps));
+    // The isolated caller re-reads the actual credential after usage.
+    return reading && { ...reading, accountEmail: expectedEmail };
+  }
   // The usage report has no identity. Ask the same CLI once alongside it.
   // An older or signed-out CLI can still supply device-scoped quota.
   const cancel = new AbortController();
   const signal = deps.signal ? AbortSignal.any([deps.signal, cancel.signal]) : cancel.signal;
-  const [stdout, accountEmail] = await Promise.all([
-    runAgy(command, usageArgs, 20_000, cliDeps),
-    readLoginEmail(command, { ...cliDeps, signal }).catch(() => null)
-  ]).finally(() => cancel.abort());
+  const usage = runAgy(command, usageArgs, 20_000, cliDeps);
+  const status = readLoginEmail(command, { ...cliDeps, signal }).catch(() => null);
+  const [stdout, accountEmail] = await Promise.all([usage, status]).finally(() => {
+    // On usage failure wait for the status process to exit before allowing
+    // a new sign-in to replace the live credential.
+    cancel.abort();
+    return status;
+  });
   deps.signal?.throwIfAborted();
   const reading = parseCliUsage(stdout);
   if (!reading) throw new Error('Antigravity CLI returned no usable quota');
@@ -108,7 +124,8 @@ async function readAntigravityCliEmail(deps = {}) {
 /** @param {string} command @param {CliDeps} cliDeps */
 async function readLoginEmail(command, cliDeps) {
   // Never start interactive login on builds without the status flag.
-  const help = await runAgy(command, ['help', 'login'], 3000, cliDeps);
+  const capabilities = cliDeps.capabilities ?? { signal: cliDeps.signal };
+  const help = await (capabilities.help ??= runAgy(command, ['help', 'login'], 3000, { ...cliDeps, signal: capabilities.signal }));
   if (!/^\s*--status\b/m.test(help)) return null;
   const status = await runAgy(command, ['login', '--status'], 12000, cliDeps);
   const match = /^Signed in as ([^@\s]+@[^@\s]+) \(Google OAuth\)\.?$/i.exec(status.trim());

@@ -46,17 +46,9 @@ async function checkHub({ hubUrl, secret }) {
 }
 
 async function scannerVersion() {
-  const collector = require('../shared/collector');
-  if (require('./command').installed) {
-    const scanner = await require('../../scripts/ensure-vendored-tokscale').ensureVendoredTokscale({
-      cacheDir: require('../shared/config').sharedDataDir(), checkOnly: true, log() {}
-    });
-    if (scanner.status === 'missing') return 'Not cached yet. The first scan downloads the verified build.';
-    if (scanner.status === 'mismatch') throw new Error('Scanner checksum mismatch.');
-    if (scanner.targetBinPath) collector.useAgentScanner(scanner.targetBinPath);
-  }
-  const { bin, prefixArgs, env } = collector.tokscaleCommand();
-  return execFileSync(bin, [...prefixArgs, '--version'], { env, timeout: 5000, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const scanner = await require('../../scripts/engine/ensure').ensureEngine({ checkOnly: true });
+  if (scanner.source === 'missing') return 'Not cached yet. The first scan downloads the verified build.';
+  return execFileSync(scanner.path, ['--version'], { timeout: 5000, encoding: 'utf8', stdio: 'pipe' }).trim();
 }
 
 async function doctor(settings) {
@@ -72,8 +64,8 @@ async function doctor(settings) {
   } catch {
     failed = true;
     console.error(require('./command').installed
-      ? 'Scanner unavailable. Run tm preview to refresh the verified build and check optional dependencies.'
-      : 'Scanner unavailable. Run npm ci and check the platform package.');
+      ? 'Scanner unavailable. Run tm preview to refresh the verified build.'
+      : 'Scanner unavailable. Run npm run ensure:engine.');
   }
   await checkHub(settings);
   console.log('Hub access verified. No usage uploaded.');

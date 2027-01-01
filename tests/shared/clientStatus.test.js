@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { statusFromSignals, deriveClientStatus, clientDataDirPresence } = require('../../src/shared/collector');
+const { statusFromSignals, deriveClientStatus, clientDataDirPresence, clientDiagnosticRoots } = require('../../src/shared/collector');
 const { normalizeDeviceRecord, aggregateDevices } = require('../../src/shared/usage');
 
 test('statusFromSignals maps the three states from existing signals', () => {
@@ -45,17 +45,15 @@ test('clientDataDirPresence detects Cline VS Code task storage', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'client-status-cline-'));
   const clineTasks = path.join(base, '.config', 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks');
   const clineServerTasks = path.join(base, '.vscode-server', 'data', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks');
-  const originalHome = os.homedir;
+  const options = { homeDir: base, env: {} };
   try {
-    os.homedir = () => base;
-    assert.equal(clientDataDirPresence('cline').cline, false);
+    assert.equal(clientDataDirPresence('cline', options).cline, false);
     fs.mkdirSync(clineTasks, { recursive: true });
-    assert.equal(clientDataDirPresence('cline').cline, true);
+    assert.equal(clientDataDirPresence('cline', options).cline, true);
     fs.rmSync(clineTasks, { recursive: true, force: true });
     fs.mkdirSync(clineServerTasks, { recursive: true });
-    assert.equal(clientDataDirPresence('cline').cline, true);
+    assert.equal(clientDataDirPresence('cline', options).cline, true);
   } finally {
-    os.homedir = originalHome;
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
@@ -81,26 +79,18 @@ test('deriveClientStatus reads dir presence and usage together', () => {
 test('clientDataDirPresence detects Antigravity via the CLI conversations dir', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'client-status-agy-'));
   const cliDir = path.join(base, '.gemini', 'antigravity-cli', 'conversations');
-  const originalHome = os.homedir;
-  const prevGeminiHome = process.env.GEMINI_CLI_HOME;
-  const prevConfigDir = process.env.TOKSCALE_CONFIG_DIR;
+  const options = { homeDir: base, env: { TOKSCALE_CONFIG_DIR: path.join(base, '.config', 'tokscale') } };
   try {
-    delete process.env.GEMINI_CLI_HOME;
-    // The tokscale Antigravity cache lives under the native Roaming folder on
-    // Windows, outside the stubbed home, so point it into the fixture.
-    process.env.TOKSCALE_CONFIG_DIR = path.join(base, '.config', 'tokscale');
-    os.homedir = () => base;
-    assert.equal(clientDataDirPresence('antigravity').antigravity, false);
+    assert.equal(clientDataDirPresence('antigravity', options).antigravity, false);
     fs.mkdirSync(cliDir, { recursive: true });
-    assert.equal(clientDataDirPresence('antigravity').antigravity, true);
+    assert.equal(clientDataDirPresence('antigravity', options).antigravity, true);
+    const roots = clientDiagnosticRoots('antigravity', options).antigravity;
+    assert.deepEqual(roots.find(root => root.id === 'antigravity-cli-data'), {
+      id: 'antigravity-cli-data', dir: cliDir, exists: true
+    });
     // CLI-only home, no countable usage yet: must read waiting, not missing.
-    assert.deepEqual(deriveClientStatus('antigravity', { clients: {} }), { antigravity: 'waiting' });
+    assert.deepEqual(deriveClientStatus('antigravity', { clients: {} }, options), { antigravity: 'waiting' });
   } finally {
-    os.homedir = originalHome;
-    if (prevGeminiHome === undefined) delete process.env.GEMINI_CLI_HOME;
-    else process.env.GEMINI_CLI_HOME = prevGeminiHome;
-    if (prevConfigDir === undefined) delete process.env.TOKSCALE_CONFIG_DIR;
-    else process.env.TOKSCALE_CONFIG_DIR = prevConfigDir;
     fs.rmSync(base, { recursive: true, force: true });
   }
 });

@@ -173,6 +173,26 @@ function pullPayload(base, head) {
   return { pull_request: { base: { sha: base }, head: { sha: head } } };
 }
 
+test('main push compares before and after directly, including removed engine files', t => {
+  const repo = tempRepo(t);
+  write(path.join(repo.dir, 'engine', 'Cargo.toml'), '[workspace]\n');
+  git(repo.dir, ['add', 'engine']);
+  git(repo.dir, ['commit', '-q', '-m', 'engine']);
+  const before = git(repo.dir, ['rev-parse', 'HEAD']);
+  const output = path.join(repo.dir, 'output.txt');
+  const env = mainEnv(repo.dir, { before, after: repo.base }, output);
+  env.GITHUB_EVENT_NAME = 'push';
+  assert.equal(main(env, repo.dir), 0);
+  const result = fs.readFileSync(output, 'utf8');
+  assert.match(result, /^engineChanged=true$/m);
+  assert.match(result, /^engine=false$/m);
+  const initial = path.join(repo.dir, 'initial.txt');
+  const first = mainEnv(repo.dir, { before: '0'.repeat(40), after: before }, initial);
+  first.GITHUB_EVENT_NAME = 'push';
+  assert.equal(main(first, repo.dir), 0);
+  assert.match(fs.readFileSync(initial, 'utf8'), /^engineChanged=true$/m);
+});
+
 test('main plans a real git docs-only diff with rename and deletion', t => {
   const repo = tempRepo(t);
   const output = path.join(repo.dir, 'output.txt');
@@ -225,6 +245,7 @@ function planned(run) {
     jobs: {
       test: { legs: ['test (ubuntu-latest, 24)'] },
       timezones: { run: run.timezones, reason: 'tz reason' },
+      engine: { run: false, reason: 'unchanged' },
       widget: { run: run.widget, reason: 'widget reason' }
     }
   };
@@ -235,6 +256,7 @@ function results(testResult, timezonesResult, widgetResult, planResult = 'succes
     plan: { result: planResult },
     test: { result: testResult },
     timezones: { result: timezonesResult },
+    engine: { result: 'skipped' },
     widget: { result: widgetResult }
   };
 }

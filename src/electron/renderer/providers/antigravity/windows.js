@@ -75,8 +75,16 @@
   }
 
   const rowPolicy = /** @param {any} provider @param {any} color @param {any} options2 @returns {any} */ (provider, color, { grouped }) => ({
-    options: grouped ? { showIcon: false } : {}
+    options: { allowSystemSwitch: true, ...(grouped ? { showActiveBadge: true, showIcon: false } : {}) }
   });
 
-  return { renderWindows, antigravityQuotaGroups, rowPolicy };
+  /** @param {any} provider @param {any} options */
+  function accountControlOptions(provider, options) {
+    if (!options.allowSystemSwitch || !deps.antigravityAccounts || !provider.accountKey) return null;
+    const { control, matchesActive, switchTarget } = deps.antigravityAccounts;
+    const active = matchesActive(provider);
+    return { control, active: Boolean(options.showActiveBadge && active), switchAccount: active ? null : switchTarget(provider) };
+  }
+
+  return { renderWindows, antigravityQuotaGroups, rowPolicy, accountControlOptions };
 });

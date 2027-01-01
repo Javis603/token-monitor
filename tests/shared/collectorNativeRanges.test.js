@@ -76,6 +76,26 @@ function baseOptions(extra = {}) {
   };
 }
 
+test('a stateful collection engine receives the full window plan and history request', async () => {
+  const { collectUsageOnce, collectHistoryOnce } = freshCollector();
+  const engine = {
+    requests: [],
+    async scan({ clients, windows }) {
+      this.requests.push([clients, windows.slice(0, 3).map(window => window.name)]);
+      return windowReports(windows);
+    },
+    async graph({ clients }) {
+      this.requests.push([clients, 'graph']);
+      return { contributions: [] };
+    }
+  };
+  const summary = await collectUsageOnce(baseOptions({ runTokscale: undefined, engine }));
+  assert.equal(summary.today.totalTokens, 100);
+  assert.equal(summary.allTime.totalTokens, 5100);
+  await collectHistoryOnce({ clients: 'claude', engine });
+  assert.deepEqual(engine.requests, [['claude', ['today', 'month', 'allTime']], ['claude', 'graph']]);
+});
+
 test('a full tick composes each native range from its past days and Today', async () => {
   const { collectUsageOnce } = freshCollector();
   const summary = await collectUsageOnce(baseOptions({

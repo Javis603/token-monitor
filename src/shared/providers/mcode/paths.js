@@ -6,8 +6,8 @@ const path = require('node:path');
 
 // MiniMax Code (CLI and desktop app) writes every Session through its shared
 // local runtime to `<data-dir>/v2/sessions/<yyyy>/<mm>/<dd>/<dir>/`. Token
-// Monitor's tokscale fork reads that history as a supplement to upstream's
-// `mcode` client (crates/tokscale-core/src/token_monitor/mcode.rs), and this
+// Monitor's engine reads that history as a supplement to upstream's
+// `mcode` client (engine/crates/tm-core/src/token_monitor/mcode.rs), and this
 // mirrors the data directories it reads: a non-empty MINIMAX_DATA_DIR, else
 // MAVIS_DATA_DIR, is the only one, as it is for MiniMax Code itself; otherwise
 // `.minimax`, the earlier `.mavis`, and each `-<profile>` variant of either.

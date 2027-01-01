@@ -25,6 +25,8 @@ app.whenReady().then(async () => {
   const fixtureHtml = await win.webContents.executeJavaScript(`(()=>{
     const source=new DOMParser().parseFromString(${JSON.stringify(html)},'text/html');
     for(const script of source.querySelectorAll('script')) script.remove();
+    const markup=source.getElementById('settingsMarkup');
+    markup.replaceWith(markup.content);
     const base=source.createElement('base');
     base.href=${JSON.stringify(pathToFileURL(`${renderer}/`).href)};
     source.head.prepend(base);

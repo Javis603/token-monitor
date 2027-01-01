@@ -24,7 +24,7 @@ The daily History archive keeps previously captured totals. Live scans assign le
 
 ## Source precedence
 
-The scanner contract follows upstream `3542e1c129d2c5f4c69970c10b9398c0a54e73b2`. The installed build is pinned in `scripts/vendor/tokscale.json`.
+The scanner contract follows upstream `3542e1c129d2c5f4c69970c10b9398c0a54e73b2`. The engine workspace determines the installed build.
 
 A raw absolute `GOOSE_PATH_ROOT` is authoritative: only `<root>/data/sessions/sessions.db` is scanned, even if it is absent. Do not trim the value or fall through to default databases. Relative and whitespace-prefixed values are ignored.
 
@@ -52,6 +52,6 @@ The checksum-matched macOS arm64 binary rewrites the SHM wal-index during read-o
 
 ## Verification
 
-Run `node --test tests/shared/gooseSources.test.js tests/shared/tokscaleTokenContracts.test.js`, then `node scripts/verify-vendored-tokscale.js` against the checksum-verified pinned binary. The gate exercises cumulative fallback/zero semantics, inferred reasoning, call-date and legacy creation-date filters, ordered path shadowing, authoritative overrides, Windows/explicit-home discovery, rejected extra directories and uncheckpointed WAL writes. Real Linux, Windows and WSL execution remain separate platform acceptance checks.
+Run `node --test tests/shared/gooseSources.test.js tests/shared/tokscaleTokenContracts.test.js`, then `npm run ensure:engine && node --test tests/engine/parity.test.js` against the checksum-verified pinned binary. The gate exercises cumulative fallback/zero semantics, inferred reasoning, call-date and legacy creation-date filters, ordered path shadowing, authoritative overrides, Windows/explicit-home discovery, rejected extra directories and uncheckpointed WAL writes. Real Linux, Windows and WSL execution remain separate platform acceptance checks.
 
-Sources: [approved integration boundary](https://github.com/Javis603/token-monitor/issues/980#issuecomment-6149136487), [pinned parser](https://github.com/Javis603/tokscale/blob/e113fcd66967f7e8606e142c035a7a0ef55e8228/crates/tokscale-core/src/sessions/goose.rs), [aligned scanner](https://github.com/junhoyeo/tokscale/blob/3542e1c129d2c5f4c69970c10b9398c0a54e73b2/crates/tokscale-core/src/scanner.rs). The SVG mark and README raster use the maintainer-supplied Goose artwork.
+Sources: [approved integration boundary](https://github.com/Javis603/token-monitor/issues/980#issuecomment-6149136487), [engine parser](../../engine/crates/tm-core/src/sessions/goose.rs), [aligned scanner](https://github.com/junhoyeo/tokscale/blob/3542e1c129d2c5f4c69970c10b9398c0a54e73b2/crates/tokscale-core/src/scanner.rs). The SVG mark and README raster use the maintainer-supplied Goose artwork.

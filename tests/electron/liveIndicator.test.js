@@ -90,7 +90,7 @@ test('sync status has distinct static connection icons and only a visible waitin
 
 test('offscreen observer updates visibility and is released on unload', () => {
   const start = app.indexOf('const syncPanelSignalObserver =');
-  const end = app.indexOf('// The sync settings status', start);
+  const end = app.indexOf('\n}', start);
   let observer;
   let onUnload;
   const signal = { dataset: {} };
