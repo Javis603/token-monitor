@@ -14,10 +14,9 @@
  * }} Request
  * @typedef {Request & {flags?: string[], windows?: Window[], liveScan?: boolean, workspaces?: boolean}} Scan
  * @typedef {Request & {day?: string}} Graph
- * @typedef {{ capabilities(): Promise<Set<string> | null>,
- *   scan(input: Scan): Promise<unknown>, graph(input: Graph): Promise<unknown>,
+ * @typedef {{ scan(input: Scan): Promise<unknown>, graph(input: Graph): Promise<unknown>,
  *   pricing(modelId: string, timeoutMs?: number): Promise<unknown>,
- *   invalidate(): void, close(): void }} CollectionEngine
+ *   close(): void }} CollectionEngine
  */
 
 const { createCliAdapter } = require('./cliAdapter');

@@ -3,23 +3,25 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
-const { withoutWindowedScan } = require('../helpers/tokscaleWithoutWindows');
+const { scanOutput } = require('../helpers/engineReports');
 
 test('resident period/history scans and model lookups explicitly prohibit pricing network requests', async t => {
   const childProcess = require('node:child_process');
   const calls = [];
-  t.mock.method(childProcess, 'spawn', withoutWindowedScan((_bin, args) => {
+  t.mock.method(childProcess, 'spawn', (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
     child.kill = () => {};
     setImmediate(() => {
-      child.stdout.emit('data', JSON.stringify({ entries: [], contributions: [], pricing: { inputCostPerToken: 1 } }));
+      const result = args.includes('pricing') ? JSON.stringify({ pricing: { inputCostPerToken: 1 } })
+        : args.includes('graph') ? JSON.stringify({ contributions: [] }) : scanOutput(args);
+      child.stdout.emit('data', result);
       child.emit('close', 0);
     });
     return child;
-  }));
+  });
   const collectorPath = require.resolve('../../src/shared/collector');
   delete require.cache[collectorPath];
   const { startCollector, lookupModelPricing } = require(collectorPath);
@@ -43,9 +45,9 @@ test('resident period/history scans and model lookups explicitly prohibit pricin
   await lookupModelPricing('gpt-5', 1500);
   const pricingCalls = calls.slice(pricingStart);
   const reads = calls.filter(args => args.includes('--json') || args.includes('graph'));
-  assert.ok(reads.length >= 6, 'three periods, history, watch and pricing were exercised');
+  assert.ok(reads.length >= 4, 'full scan, history, watch and pricing were exercised');
   assert.ok(reads.every(args => args.includes('--offline')), JSON.stringify(reads));
-  for (const flag of ['--today', '--month', '--since', 'graph']) {
+  for (const flag of ['--window', 'graph']) {
     assert.ok(fullCalls.some(args => args.includes(flag)), `initial collection includes ${flag}`);
   }
   assert.ok(watchCalls.some(args => args.includes('--today')), 'watch tick scans today');

@@ -1,3 +1,4 @@
+mod capabilities;
 mod client_diagnostics;
 mod filters;
 mod graph;
@@ -7,7 +8,7 @@ mod serve;
 mod token_monitor;
 
 use anyhow::{bail, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{parser::ValueSource, Args, FromArgMatches, Parser, Subcommand};
 use filters::{build_client_filter, ClientFlags};
 use tm_core::{BucketTimezone, ReportOptions, ReportWindow, ScopedLocalReport};
 use tm_sources::{amp, antigravity, cursor, preflight::Preflight, settings};
@@ -74,7 +75,7 @@ struct Models {
         long,
         value_name = "STRATEGY",
         default_value = "client,model",
-        help = "Grouping strategy for JSON output: model, client,model, client,provider,model, workspace,model, session,model, client,session,model, machine,model, client,workspace,session,model"
+        help = format!("Grouping strategy for JSON output: {}", capabilities::group_by_modes().join(", "))
     )]
     group_by: String,
 
@@ -87,6 +88,16 @@ struct Models {
 #[derive(Subcommand)]
 enum Commands {
     Models(Models),
+    #[command(about = "Describe this engine build and its supported reports as JSON")]
+    Capabilities {
+        #[arg(long, help = "Output as JSON (default)")]
+        json: bool,
+    },
+    #[command(about = "Report local client counts and coverage diagnostics as JSON")]
+    Clients {
+        #[arg(long, required = true)]
+        json: bool,
+    },
     #[command(about = "Serve offline NDJSON reports on stdin and stdout (ndjson-serve-v1)")]
     Serve,
     #[command(about = "Show pricing for a model")]
@@ -259,6 +270,44 @@ pub struct DateRangeFlags {
     #[arg(long, help = "Filter by year (YYYY)")]
     pub year: Option<String>,
 }
+impl Cli {
+    fn parse_with_filter_placement(mut matches: clap::ArgMatches) -> Result<Self> {
+        let explicit_group_by = matches.value_source("group_by") == Some(ValueSource::CommandLine);
+        let cli = Self::from_arg_matches_mut(&mut matches)?;
+        cli.validate_filter_placement(explicit_group_by)?;
+        Ok(cli)
+    }
+
+    fn validate_filter_placement(&self, explicit_group_by: bool) -> Result<()> {
+        // Only the bare command reads the root filters. Subcommands parse their own.
+        let Some(command) = &self.command else {
+            return Ok(());
+        };
+        let models = matches!(command, Commands::Models(_));
+        let misplaced: Vec<_> = [
+            (!self.report.clients.clients.is_empty(), "-c/--client"),
+            (self.report.date.today, "--today"),
+            (self.report.date.yesterday, "--yesterday"),
+            (self.report.date.week, "--week"),
+            (self.report.date.month, "--month"),
+            (self.report.date.since.is_some(), "--since"),
+            (self.report.date.until.is_some(), "--until"),
+            (self.report.date.year.is_some(), "--year"),
+            (self.report.json && models, "--json"),
+            (explicit_group_by && models, "--group-by"),
+        ]
+        .into_iter()
+        .filter_map(|(set, flag)| set.then_some(flag))
+        .collect();
+        anyhow::ensure!(
+            misplaced.is_empty(),
+            "Move {} after the subcommand or remove unsupported options. These options would otherwise be ignored.",
+            misplaced.join(", ")
+        );
+        Ok(())
+    }
+}
+
 fn validate_bucket_timezone(cli: &Cli) -> Result<Option<String>> {
     let Some(raw) = cli.bucket_timezone.as_deref() else {
         return Ok(None);
@@ -283,22 +332,13 @@ fn parse_zone(raw: &str) -> Result<String> {
     }
 }
 
-fn main() -> Result<()> {
-    let cli = token_monitor::parse_cli(std::env::args_os());
-    let zone = validate_bucket_timezone(&cli)?;
-    let windows = parse_report_windows(&cli)?;
-    if matches!(cli.command, Some(Commands::Serve)) {
-        if cli.home.is_some() {
-            bail!("serve expects home in each request's params");
-        }
-        return serve::run();
-    }
+fn initialize(cli: &Cli, zone: Option<&str>) -> Result<()> {
     if cli.debug {
         tm_core::enable_codex_usage_debug();
     }
     if cli.offline {
         match &cli.command {
-            None | Some(Commands::Models(_) | Commands::Graph {..}) => {}
+            None | Some(Commands::Models(_) | Commands::Graph {..} | Commands::Clients {..}) => {}
             Some(Commands::Pricing {model_id,..}) if !model_id.eq_ignore_ascii_case("refresh") => {}
             _ => bail!("This command requires online mode; omit --offline. Offline mode supports local reports, TUI, cached pricing and local imports"),
         }
@@ -311,9 +351,31 @@ fn main() -> Result<()> {
     tm_core::opencode_model_name::set_global(tm_core::opencode_model_name::load_for_home(
         cli.home.as_deref().map(std::path::Path::new),
     ));
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let cli = token_monitor::parse_cli(std::env::args_os())?;
+    let zone = validate_bucket_timezone(&cli)?;
+    let windows = parse_report_windows(&cli)?;
     match cli.command {
-        Some(Commands::Serve) => unreachable!(),
+        Some(Commands::Serve) => {
+            anyhow::ensure!(
+                cli.home.is_none(),
+                "serve expects home in each request's params"
+            );
+            return serve::run();
+        }
+        Some(Commands::Capabilities { .. }) => {
+            capabilities::print();
+            return Ok(());
+        }
+        _ => initialize(&cli, zone.as_deref())?,
+    }
+    match cli.command {
+        Some(Commands::Serve | Commands::Capabilities { .. }) => unreachable!(),
         None => scan(cli.report, cli.home, zone, Output::Models(windows)),
+        Some(Commands::Clients { .. }) => client_diagnostics::report(cli.home),
         Some(Commands::Models(args)) => scan(args, cli.home, zone, Output::Models(windows)),
         Some(Commands::Graph {
             output,
@@ -448,10 +510,14 @@ async fn render(
     let identity = preflight.factory_subscription_identity.as_deref();
     match output {
         Output::Graph(_) => {
+            let home = options.home_dir.clone();
             let report = ScopedLocalReport::new(options, identity);
             let result = report.graph().await.map_err(anyhow::Error::msg)?;
             preflight.emit_warnings(true);
-            json.encode(&graph::format(&result))
+            json.encode(&graph::format(
+                &result,
+                home.as_deref().map(std::path::Path::new),
+            ))
         }
         Output::Models(windows) => {
             let (hide_zero, session_titles) = match json {

@@ -12,6 +12,7 @@ use tm_core::pricing::custom::CustomPricing;
 use tm_sources::{preflight::Preflight, settings::Settings};
 use tokio::runtime::Runtime;
 
+pub(super) const PROTOCOL: &str = "ndjson-serve-v1";
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -212,7 +213,7 @@ fn dispatch(runtime: &Runtime, frame: &[u8]) -> (String, bool) {
         Err(e) => return invalid(id, &e.to_string()),
     };
     let reply = match op.as_str() {
-        "ping" => json!({"id": id, "ok": true, "protocol": "ndjson-serve-v1", "version": env!("CARGO_PKG_VERSION")}).to_string(),
+        "ping" => json!({"id": id, "ok": true, "protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION")}).to_string(),
         "shutdown" => return (json!({"id": id, "ok": true}).to_string(), true),
         "report" | "graph" | "window" => match report(runtime, &op, params) {
             // Both fragments are already JSON. Avoid rounding accounting floats

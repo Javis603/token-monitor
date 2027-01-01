@@ -203,7 +203,11 @@ fn json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-fn last_json_string_field(bytes: &[u8], field: &[u8]) -> Option<String> {
+fn last_json_string_field(
+    bytes: &[u8],
+    field: &[u8],
+    accept: impl Fn(&str) -> bool,
+) -> Option<String> {
     let mut marker = Vec::with_capacity(field.len() + 2);
     marker.push(b'"');
     marker.extend_from_slice(field);
@@ -224,7 +228,9 @@ fn last_json_string_field(bytes: &[u8], field: &[u8]) -> Option<String> {
             continue;
         };
         if let Ok(parsed) = serde_json::from_slice::<String>(&bytes[value..end]) {
-            found = Some(parsed);
+            if accept(&parsed) {
+                found = Some(parsed);
+            }
         }
     }
     found
@@ -504,7 +510,7 @@ impl CarriedIdentity {
 }
 
 fn response_id_in(bytes: &[u8]) -> Option<String> {
-    last_json_string_field(bytes, b"id").filter(|value| {
+    last_json_string_field(bytes, b"id", |value| {
         ["chatcmpl-", "cmpl-", "resp_"]
             .iter()
             .any(|prefix| value.starts_with(prefix))
@@ -512,7 +518,7 @@ fn response_id_in(bytes: &[u8]) -> Option<String> {
 }
 
 fn model_in(bytes: &[u8]) -> Option<String> {
-    last_json_string_field(bytes, b"model").filter(|value| !value.trim().is_empty())
+    last_json_string_field(bytes, b"model", |_| true).filter(|value| !value.trim().is_empty())
 }
 
 fn message_from_record(
@@ -827,6 +833,17 @@ Final response: {{
         assert_eq!(
             messages[0].dedup_key.as_deref(),
             Some("lmstudio:resp_fixture")
+        );
+    }
+
+    #[test]
+    fn nested_tool_id_does_not_replace_response_id() {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(br#"{"id":"chatcmpl-real","model":"real-model","choices":[{"message":{"tool_calls":[{"id":"call_123"}]}}],"usage":{"prompt_tokens":7,"completion_tokens":3}}"#).unwrap();
+        let messages = parse_lmstudio_file(file.path());
+        assert_eq!(
+            messages[0].dedup_key.as_deref(),
+            Some("lmstudio:chatcmpl-real")
         );
     }
 

@@ -301,6 +301,15 @@ fn alternating_requests_match_fresh_offline_processes() {
     settings(&a, aliases.clone());
     settings(&b, json!({"defaultClients":["pi"]}));
     session(&fixture.0.join(".pi/agent/sessions"), "host", day, 89);
+    for (home, name) in [(&fixture.0, "host-only"), (&b, "request-only")] {
+        let cursor = home.join(".cursor");
+        fs::create_dir_all(&cursor).unwrap();
+        fs::write(
+            cursor.join("mcp.json"),
+            json!({"mcpServers":{(name):{}}}).to_string(),
+        )
+        .unwrap();
+    }
     let mut server = fixture.serve();
     let group = "client,workspace,session,model";
     let first = json!({"id":1,"op":"report","params":{"offline":true,"home":a,"clients":["pi"],
@@ -358,6 +367,7 @@ fn alternating_requests_match_fresh_offline_processes() {
         let graph = fixture.cli(&b, &["graph", "--bucket-timezone", zone], &prices(7));
         assert_eq!(graph["contributions"][0]["date"], date);
         assert_eq!(graph["summary"]["totalCost"], 161.0);
+        assert_eq!(graph["mcpServers"], json!(["request-only"]));
         let request = json!({"id":zone,"op":"graph","params":{"home":b,"bucketTimezone":zone,"customPricing":prices(7)}});
         assert_eq!(
             comparable(server.request(request)["result"].take()),
@@ -405,6 +415,35 @@ fn alternating_requests_match_fresh_offline_processes() {
         comparable(server.request(unpriced)["result"].take()),
         comparable(reference)
     );
+}
+
+#[test]
+fn sable_reasoning_matches_the_cli_in_windowed_reports() {
+    let fixture = Fixture::new();
+    let home = fixture.0.join("sable-home");
+    let root = home.join(".sable");
+    fs::create_dir_all(&root).unwrap();
+    let row = json!({
+        "timestamp": "2026-10-10T12:00:00Z", "event_id": "turn", "session_id": "fixture",
+        "provider": "openai", "model": "gpt-5",
+        "usage": {"input_tokens": 40, "output_tokens": 30, "reasoning_tokens": 10, "total_tokens": 70}
+    });
+    fs::write(root.join("usage.jsonl"), format!("{row}\n")).unwrap();
+    let expected = fixture.cli(
+        &home,
+        &["--json", "--client", "sable", "--window", "all::"],
+        &json!({}),
+    );
+    assert_eq!(expected["windows"]["all"]["totalOutput"], 20);
+    assert_eq!(expected["windows"]["all"]["totalReasoning"], 10);
+
+    let mut server = fixture.serve();
+    let mut reply = server.request(json!({"id":1,"op":"window","params":{
+        "home":home,"clients":"sable","window":"all::"
+    }}));
+    assert_eq!(comparable(reply["result"].take()), comparable(expected));
+    drop(server.child.stdin.take());
+    server.exit();
 }
 
 #[test]

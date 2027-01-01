@@ -683,6 +683,12 @@ fn scan_directory_entries(root: &str, pattern: &str) -> Vec<DiscoveredFile> {
                 return false;
             }
 
+            // Keep recursive profile discovery, but avoid converting and
+            // checking every component of thousands of unrelated cache paths.
+            if pattern == "workbuddy.db" {
+                return e.file_name() == "workbuddy.db";
+            }
+
             let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
             let is_in_archive_dir = path.components().any(|c| {
@@ -966,6 +972,15 @@ fn scan_directory_entries(root: &str, pattern: &str) -> Vec<DiscoveredFile> {
                                 .is_some_and(|dir| dir.join("updates.jsonl").is_file()))
                 }
                 "unified.jsonl" => file_name == "unified.jsonl",
+                // Sable: one append-only usage log as a direct child of its
+                // config directory (`~/.sable` or `$SABLE_HOME`). Requiring
+                // the direct parent keeps copies nested under session or
+                // backup directories out of the scan; the parser dedupes by
+                // event id across any copies that do get scanned.
+                "usage.jsonl" => {
+                    file_name == "usage.jsonl"
+                        && (e.depth() == 0 || path.parent() == Some(Path::new(root)))
+                }
                 "events.jsonl" => file_name == "events.jsonl",
                 // Muse Code: one `session.jsonl` per session directory at any
                 // depth under `muse/sessions/`, including `subagent/<uuid>/`.
@@ -974,7 +989,6 @@ fn scan_directory_entries(root: &str, pattern: &str) -> Vec<DiscoveredFile> {
                 "cline-cli-messages" => file_name.ends_with(".messages.json"),
                 "session-usage.json" => file_name == "session-usage.json",
                 "chat-messages.json" => file_name == "chat-messages.json",
-                "workbuddy.db" => file_name == "workbuddy.db",
                 "studio.db" => file_name == "studio.db",
                 "sessions.db" => file_name == "sessions.db",
                 "state.db" => file_name == "state.db",
@@ -1803,6 +1817,73 @@ pub fn discover_openclaw_agent_dbs(agents_root: &Path) -> Vec<PathBuf> {
     dbs
 }
 
+/// The existing directories that hold Pi Roam's Pis: `<data dir>/pis`.
+///
+/// The home-relative data directories of all platforms are checked, so an
+/// explicit `--home` works for a copied profile; environment overrides apply
+/// only when environment roots are enabled.
+pub fn pi_roam_roots(home_dir: &str, use_env_roots: bool) -> Vec<PathBuf> {
+    let xdg_data = PathRoot::XdgData.resolve_with_env_strategy(home_dir, use_env_roots);
+    let mut data_dirs = vec![
+        PathBuf::from(join_native(home_dir, "Library/Application Support/Pi")),
+        PathBuf::from(join_native(home_dir, "AppData/Local/Pi")),
+        PathBuf::from(join_native(&xdg_data, "pi")),
+    ];
+    if cfg!(target_os = "windows") && use_env_roots {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+            data_dirs.push(PathBuf::from(local).join("Pi"));
+        }
+    }
+    dedup_dbs_by_canonical_path(
+        data_dirs
+            .into_iter()
+            .map(|data_dir| data_dir.join("pis"))
+            .filter(|root| root.is_dir()),
+    )
+}
+
+/// Discover every Pi Roam session store: `<root>/<pi>/workers/<session>/store.sqlite`.
+///
+/// `<pi>/server/store.sqlite` holds credentials and must never be listed here,
+/// so a store that a symlink takes out of its place under `workers` is skipped.
+fn discover_pi_roam_stores(home_dir: &str, use_env_roots: bool) -> Vec<PathBuf> {
+    let subdirs = |dir: PathBuf| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+    };
+    let stores = pi_roam_roots(home_dir, use_env_roots)
+        .into_iter()
+        .flat_map(subdirs)
+        .filter(|pi| {
+            pi.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_pi_roam_name)
+        })
+        .filter_map(|pi| Some((std::fs::canonicalize(&pi).ok()?, pi)))
+        .flat_map(|(real_pi, pi)| {
+            subdirs(pi.join("workers")).filter_map(move |session| {
+                let store = session.join(crate::sessions::pi_roam::PI_ROAM_STORE_FILENAME);
+                let in_place = real_pi.join(store.strip_prefix(&pi).ok()?);
+                (store.is_file() && std::fs::canonicalize(&store).ok()? == in_place)
+                    .then_some(store)
+            })
+        });
+    dedup_dbs_by_canonical_path(stores)
+}
+
+/// Pi Roam's own rule for a Pi's name. It leaves out the copies
+/// `pi-roam migrate` keeps beside a Pi (`<pi>.migrating`, `<pi>.pre-reset-<time>`),
+/// which would repeat its sessions.
+fn is_pi_roam_name(name: &str) -> bool {
+    name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+}
+
 /// Discover every OpenCode SQLite database under the opencode data dir.
 ///
 /// Matches:
@@ -2528,11 +2609,9 @@ fn push_unique_scan_task_with_pattern(
     }
 
     let key = std::fs::canonicalize(&raw_path).unwrap_or_else(|_| raw_path.clone());
-    // Grok registers distinct file patterns (`updates.jsonl`, `grok-home-root`,
-    // `updates.jsonl|usage.json`, `usage.json`, `unified.jsonl`) that can
-    // share one canonical path, so its roots stay unique per pattern. Every
-    // other client keeps the one-walk-per-root dedup.
-    let pattern_key = if client_id == ClientId::Grok {
+    // Grok registers several patterns per root. WorkBuddy can also scan
+    // one projects directory for both built-in JSONL and extra-root databases.
+    let pattern_key = if matches!(client_id, ClientId::Grok | ClientId::WorkBuddy) {
         pattern
     } else {
         ""
@@ -3859,6 +3938,12 @@ fn scan_all_clients_with_env_strategy_inner(
         result.openclaw_dbs.sort_unstable();
     }
 
+    if enabled.contains(&ClientId::Pi) {
+        result
+            .get_mut(ClientId::Pi)
+            .extend(discover_pi_roam_stores(home_dir, use_env_roots));
+    }
+
     if enabled.contains(&ClientId::CherryStudio) {
         let cherry_projects = ClientId::CherryStudio
             .data()
@@ -5074,6 +5159,23 @@ mod tests {
     }
 
     #[test]
+    fn workbuddy_discovers_nested_profile_databases_in_both_default_roots() {
+        let home = TempDir::new().unwrap();
+        for root in [".workbuddy", ".workbuddy-ai"] {
+            let profile = home.path().join(root).join("other/profile");
+            fs::create_dir_all(&profile).unwrap();
+            File::create(profile.join("workbuddy.db")).unwrap();
+        }
+        let result = scan_all_clients_with_scanner_settings(
+            home.path().to_str().unwrap(),
+            &["workbuddy".to_string()],
+            false,
+            &ScannerSettings::default(),
+        );
+        assert_eq!(result.get(ClientId::WorkBuddy).len(), 2);
+    }
+
+    #[test]
     fn test_scan_directory_workbuddy_db_pattern() {
         let dir = TempDir::new().unwrap();
         let path = dir.path();
@@ -5081,10 +5183,16 @@ mod tests {
         File::create(path.join("workbuddy.db")).unwrap();
         File::create(path.join("workbuddy.db-wal")).unwrap();
         File::create(path.join("workbuddy.db-shm")).unwrap();
+        let nested = path.join("cache/nested");
+        fs::create_dir_all(&nested).unwrap();
+        File::create(nested.join("workbuddy.db")).unwrap();
 
-        let db_files = scan_directory(path.to_str().unwrap(), "workbuddy.db");
-
-        assert_eq!(db_files, vec![path.join("workbuddy.db")]);
+        let mut recursive = scan_directory(path.to_str().unwrap(), "workbuddy.db");
+        recursive.sort();
+        assert_eq!(
+            recursive,
+            vec![nested.join("workbuddy.db"), path.join("workbuddy.db")]
+        );
     }
 
     #[test]
@@ -5611,6 +5719,39 @@ mod tests {
         assert!(files.contains(&session));
         assert!(files.contains(&legacy_session));
         assert!(files.contains(&dir.path().join(".workbuddy-ai/workbuddy.db")));
+    }
+
+    #[test]
+    fn test_workbuddy_default_root_precedes_extra_scan_paths_and_keeps_project_jsonl() {
+        let dir = TempDir::new().unwrap();
+        let local_db = dir.path().join(".workbuddy/workbuddy.db");
+        let projects_dir = dir.path().join(".workbuddy/projects");
+        let session = projects_dir.join("proj/session.jsonl");
+        let mirror_dir = dir.path().join("mirrors/laptopB");
+        let mirror_db = mirror_dir.join("workbuddy.db");
+        fs::create_dir_all(session.parent().unwrap()).unwrap();
+        fs::create_dir_all(&mirror_dir).unwrap();
+        File::create(&local_db).unwrap();
+        File::create(&session).unwrap();
+        File::create(&mirror_db).unwrap();
+
+        let mut settings = ScannerSettings::default();
+        settings
+            .extra_scan_paths
+            .insert("workbuddy".to_string(), vec![mirror_dir, projects_dir]);
+
+        let result = scan_all_clients_with_scanner_settings(
+            dir.path().to_str().unwrap(),
+            &["workbuddy".to_string()],
+            false,
+            &settings,
+        );
+        let files = result.get(ClientId::WorkBuddy);
+        let local_idx = files.iter().position(|p| p == &local_db).unwrap();
+        let mirror_idx = files.iter().position(|p| p == &mirror_db).unwrap();
+        assert!(local_idx < mirror_idx);
+        assert!(files.contains(&session));
+        assert_eq!(files.len(), 3);
     }
 
     #[test]
@@ -7006,6 +7147,32 @@ mod tests {
             outside_db.display(),
             result.opencode_dbs
         );
+    }
+
+    #[test]
+    #[serial]
+    fn sable_extra_path_accepts_an_explicit_file_but_skips_nested_copies() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("imports");
+        fs::create_dir_all(root.join("backup")).unwrap();
+        let file = root.join("usage.jsonl");
+        let other = root.join("other.jsonl");
+        File::create(&file).unwrap();
+        File::create(&other).unwrap();
+        File::create(root.join("backup/usage.jsonl")).unwrap();
+        for selected in [&root, &file] {
+            let settings: ScannerSettings = serde_json::from_value(serde_json::json!({
+                "extraScanPaths": {"sable": [selected, other]}
+            }))
+            .unwrap();
+            let scan = scan_all_clients_with_scanner_settings(
+                dir.path().to_str().unwrap(),
+                &["sable".to_string()],
+                false,
+                &settings,
+            );
+            assert_eq!(scan.get(ClientId::Sable), std::slice::from_ref(&file));
+        }
     }
 
     #[test]
@@ -8671,20 +8838,32 @@ mod tests {
     }
 
     #[test]
-    fn test_scan_all_clients_gemini_jsonl_session() {
+    #[serial]
+    fn test_scan_all_clients_gemini_cli_home_prefers_official_layout() {
+        let mut env = EnvGuard::capture(&["GEMINI_CLI_HOME", "TOKSCALE_EXTRA_DIRS"]);
+        env.remove("TOKSCALE_EXTRA_DIRS");
         let dir = TempDir::new().unwrap();
-        let home = dir.path();
-        let gemini_path = home.join(".gemini/tmp/123/chats");
-        fs::create_dir_all(&gemini_path).unwrap();
-        File::create(gemini_path.join("session-abc.jsonl")).unwrap();
+        let home = dir.path().join("home");
+        let profile = dir.path().join("profile");
+        env.set("GEMINI_CLI_HOME", &profile);
+        let scan = || {
+            scan_all_clients_with_env_strategy(
+                home.to_str().unwrap(),
+                &["gemini".to_string()],
+                true,
+            )
+        };
 
-        let result = scan_all_clients_with_env_strategy(
-            home.to_str().unwrap(),
-            &["gemini".to_string()],
-            false,
+        let legacy = profile.join("tmp/123/chats/session-abc.jsonl");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        File::create(&legacy).unwrap();
+        assert_eq!(scan().get(ClientId::Gemini), &[legacy]);
+
+        setup_mock_gemini_dir(&profile);
+        assert_eq!(
+            scan().get(ClientId::Gemini),
+            &[profile.join(".gemini/tmp/123/chats/session-abc.json")]
         );
-        assert_eq!(result.get(ClientId::Gemini).len(), 1);
-        assert!(result.get(ClientId::Gemini)[0].ends_with("session-abc.jsonl"));
     }
 
     #[test]

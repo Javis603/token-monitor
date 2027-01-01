@@ -94,6 +94,8 @@ jobs:
           echo "$RUNNER_TEMP/tools/ziglang" >> "$GITHUB_PATH"
           cargo install --locked --version "=$zigbuild" cargo-zigbuild
       - name: Build locked engine
+        env:
+          TM_ENGINE_SOURCE_HASH: ${{ needs.inputs.outputs.hash }}
         run: |
           command=build
           if [[ "$LINKER" == zig ]]; then

@@ -104,7 +104,8 @@ pub fn parse_mcode_file(path: &Path) -> Vec<UnifiedMessage> {
                 else {
                     continue;
                 };
-                let result = if event_type == "exec.completed" {
+                let envelope = event_type == "exec.completed";
+                let result = if envelope {
                     let Some(result) = value.get("result") else {
                         continue;
                     };
@@ -131,7 +132,7 @@ pub fn parse_mcode_file(path: &Path) -> Vec<UnifiedMessage> {
                 else {
                     continue;
                 };
-                let pending = if event_type == "exec.completed" {
+                let pending = if envelope {
                     let Some(usage) = result.get("usage") else {
                         continue;
                     };
@@ -157,19 +158,18 @@ pub fn parse_mcode_file(path: &Path) -> Vec<UnifiedMessage> {
                 };
 
                 for (index, usage) in pending.into_iter().enumerate() {
-                    let dedup_key = runtime::key(
-                        session_id,
-                        turn_id,
-                        runtime::Identity::Capture(
-                            index,
-                            [
-                                usage.tokens.input,
-                                usage.tokens.output,
-                                usage.tokens.cache_read,
-                                usage.tokens.cache_write,
-                            ],
-                        ),
-                    );
+                    let buckets = [
+                        usage.tokens.input,
+                        usage.tokens.output,
+                        usage.tokens.cache_read,
+                        usage.tokens.cache_write,
+                    ];
+                    let identity = if envelope {
+                        runtime::Identity::Envelope(buckets)
+                    } else {
+                        runtime::Identity::Flat(index, buckets)
+                    };
+                    let dedup_key = runtime::key(session_id, turn_id, identity);
                     let mut message = UnifiedMessage::new_with_dedup(
                         "mcode",
                         model_id,

@@ -10,6 +10,8 @@ const fixtures = require('./fixtures');
 const { KNOWN_CLIENTS } = require('../../src/shared/clientTracking');
 const { tokscaleClientFilter } = require('../../src/shared/collector');
 
+const manifest = fs.readFileSync(path.resolve(__dirname, '../../engine/Cargo.toml'), 'utf8');
+const workspaceVersion = manifest.match(/^version = "([^"]+)"/m)[1];
 const candidate = fixtures.parityBinary();
 const group = 'client,workspace,session,model';
 const filters = tokscaleClientFilter(KNOWN_CLIENTS);
@@ -31,19 +33,59 @@ function writeFamily(home) {
   }
 }
 
+// The pinned 4.27.1 parser emitted the fixture's raw inclusive Fx counters.
+// Check those exact values before removing only the known overlap from the
+// reference row and its rollups. The candidate is always compared as emitted.
+function normalizeLegacyFx(row, totals) {
+  assert.deepEqual([row.input, row.output, row.cacheRead, row.cacheWrite, row.reasoning], [1200, 340, 500, 80, 60]);
+  const cached = row.cacheRead + row.cacheWrite;
+  row.input -= cached;
+  row.output -= row.reasoning;
+  totals.input -= cached;
+  totals.output -= row.reasoning;
+  return cached + row.reasoning;
+}
+
 // Elapsed scan time and graph generation time vary between invocations.
 // Compare all accounting values, including session timestamps and durations.
 function byValue(a, b) {
   return JSON.stringify(a).localeCompare(JSON.stringify(b));
 }
 
-function comparable(text) {
+function comparable(text, legacy = false) {
   const result = JSON.parse(text);
   delete result.meta?.generatedAt;
   // Source rows within a day come from a Rust HashMap. Keep calendar order.
-  for (const day of result.contributions || []) day.clients.sort(byValue);
+  if (result.meta?.version) {
+    assert.equal(result.meta.version, legacy ? '4.27.1' : workspaceVersion);
+    delete result.meta.version;
+  }
+  for (const day of result.contributions || []) {
+    if (legacy) {
+      for (const row of day.clients.filter(row => row.client === 'fx')) {
+        const overlap = normalizeLegacyFx(row.tokens, day.tokenBreakdown);
+        day.totals.tokens -= overlap;
+        result.summary.totalTokens -= overlap;
+        result.years.find(year => year.year === day.date.slice(0, 4)).totalTokens -= overlap;
+      }
+    }
+    day.clients.sort(byValue);
+  }
   for (const report of result.windows ? Object.values(result.windows) : [result]) {
     delete report.processingTimeMs;
+    if (Array.isArray(report.entries)) {
+      const reasoning = report.entries.reduce((sum, row) => sum + row.reasoning, 0);
+      // Only the original 4.27.1 reference predates the additive summary field.
+      if (legacy) {
+        assert.equal(report.totalReasoning, undefined);
+        report.totalReasoning = reasoning;
+        const totals = { input: report.totalInput, output: report.totalOutput };
+        for (const row of report.entries.filter(row => row.client === 'fx')) normalizeLegacyFx(row, totals);
+        report.totalInput = totals.input;
+        report.totalOutput = totals.output;
+      }
+      assert.equal(report.totalReasoning, reasoning);
+    }
     for (const key of ['entries', 'sessions', 'workspaces']) {
       report[key]?.sort(byValue);
     }
@@ -51,8 +93,24 @@ function comparable(text) {
   return result;
 }
 
+test('graph discovers MCP names only in the requested home', { skip: !candidate && 'no prepared engine' }, t => {
+  const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'tm-graph-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const alternate = path.join(home, 'alternate');
+  for (const [root, name] of [[home, 'host'], [alternate, 'alternate']]) {
+    fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.claude', '.mcp.json'), JSON.stringify({ mcpServers: { [name]: {} } }));
+  }
+  const result = spawnSync(candidate, ['--offline', 'graph', '--client', 'codex', '--home', alternate, '--no-spinner'], {
+    env: fixtures.hermeticEnv(home), encoding: 'utf8', timeout: 30000
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).mcpServers, ['alternate']);
+});
+
 test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine' }, async t => {
   const reference = process.env.TM_ENGINE_REFERENCE_BIN;
+  let legacyReference = false;
   const binaries = [candidate];
   if (reference) binaries.push(path.resolve(reference));
   const indices = binaries.map((_, index) => index);
@@ -93,19 +151,16 @@ test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine
       return a.stdout;
     }
     const expected = comparable(a.stdout);
-    if (b) assert.deepEqual(comparable(b.stdout), expected, args.join(' '));
+    if (b) assert.deepEqual(comparable(b.stdout, legacyReference), expected, args.join(' '));
     return expected;
   }
 
   await t.test('advertised client catalog, fork-only filters, capabilities and version', () => {
     const catalog = verifyClients(candidate);
-    assert.equal(catalog.size, 68); // 66 parsers, 9router alias, synthetic meta-client.
-    if (reference) assert.deepEqual(verifyClients(path.resolve(reference)), catalog);
+    assert.equal(catalog.size, 69); // 67 parsers, 9router alias, synthetic meta-client.
+    assert.ok(catalog.has('sable'));
+    assert.ok(!filters.split(',').includes('sable'));
     assert.equal(filters.split(',').length, 52);
-    for (const client of ['catpaw', 'qodercn']) {
-      assert.ok(filters.split(',').includes(client));
-      compare(['--offline', '--json', '--client', client, '--home', home]);
-    }
     for (const index of indices) {
       const help = run(index, ['--help']);
       assert.equal(help.status, 0);
@@ -113,10 +168,19 @@ test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine
         assert.ok(help.stdout.includes(flag), flag);
       }
       const version = run(index, ['--version']).stdout.trim();
-      if (index) assert.match(version, /^(?:tokscale|tm-engine) 4\.27\.1$/);
-      else assert.equal(version, 'tm-engine 4.27.1');
+      if (index) {
+        legacyReference = /^(?:tokscale|tm-engine) 4\.27\.1$/.test(version);
+        if (!legacyReference) assert.equal(version.replace(/^tokscale /, 'tm-engine '), 'tm-engine ' + workspaceVersion);
+        const expected = new Set(catalog);
+        if (legacyReference) expected.delete('sable');
+        assert.deepEqual(verifyClients(binaries[index]), expected);
+      } else assert.equal(version, 'tm-engine ' + workspaceVersion);
       assert.equal(run(index, ['--json', '--client', 'bad-client']).status, 2);
       assert.equal(run(index, ['--json', '--window', 'invalid']).status, 1);
+    }
+    for (const client of ['catpaw', 'qodercn']) {
+      assert.ok(filters.split(',').includes(client));
+      compare(['--offline', '--json', '--client', client, '--home', home]);
     }
   });
 
@@ -158,7 +222,9 @@ test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine
   }
   await t.test('DSH, offline pricing, custom price authority and missing-model exit', () => {
     const dsh = ['--offline', '--json', '--client', 'dsh'];
-    fixtures.assertExpected(compare(dsh));
+    const usage = compare(dsh);
+    fixtures.assertExpected(usage);
+    assert.equal(usage.totalReasoning, 23);
     const pricing = ['--offline', 'pricing', 'deepseek-reasoner', '--json', '--no-spinner'];
     compare(['--offline', 'pricing', 'tm-unknown-model', '--json'], 1);
     for (const dir of configs) fs.writeFileSync(path.join(dir, 'custom-pricing.json'), JSON.stringify({

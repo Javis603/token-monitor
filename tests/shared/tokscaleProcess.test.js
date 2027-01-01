@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
 const { EventEmitter, getEventListeners } = require('node:events');
 const test = require('node:test');
-const { spawnTokscaleHelp, spawnTokscaleJson } = require('../../src/shared/tokscaleProcess');
+const { spawnTokscaleJson } = require('../../src/shared/tokscaleProcess');
 
 const command = { bin: 'node', prefixArgs: ['tokscale.js'], env: { ELECTRON_RUN_AS_NODE: '1' } };
 
@@ -30,17 +30,6 @@ test('Tokscale scans keep the command prefix, environment and JSON after a start
   assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
 });
 
-test('Tokscale help reads supported clients from either pipe and ignores a scan signal', async t => {
-  const { child, spawn } = mockProcess(t);
-  const result = spawnTokscaleHelp(command, { signal: AbortSignal.abort() });
-  assert.deepEqual(spawn.mock.calls[0].arguments[1], ['tokscale.js', '--help']);
-  child.stdout.emit('data', Buffer.from('--client <CLIENT>'));
-  child.stderr.emit('data', Buffer.from('[possible values: codex, claude]'));
-  child.emit('close', 0);
-  assert.deepEqual(await result, new Set(['codex', 'claude']));
-  assert.equal(child.kill.mock.callCount(), 0);
-});
-
 test('Amp sync keeps a bounded diagnostic and partial export JSON on failure', async t => {
   const { child, spawn } = mockProcess(t);
   const partial = { complete: false, exported: 1, remaining: 2 };
@@ -59,7 +48,7 @@ test('Amp sync keeps a bounded diagnostic and partial export JSON on failure', a
   });
 });
 
-test('Tokscale rejection preserves the exit code and raw stderr for the capability retry', async t => {
+test('Tokscale rejection preserves the exit code and raw stderr', async t => {
   const { child } = mockProcess(t);
   const result = spawnTokscaleJson(['--client', 'unknown'], 5000, command);
   child.stdout.emit('data', Buffer.from('{"ignored":true}'));

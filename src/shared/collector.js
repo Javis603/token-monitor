@@ -38,6 +38,7 @@ const {
 } = require('./usage');
 const { collectWslUsage: collectWslUsageImpl, createWslRefresh, emptyWslBundle, probeWslState: probeWslStateImpl } = require('./wslUsage');
 const { createWatcherHost } = require('./watcherHost');
+const { createTodayRecovery } = require('./usage/todayRecovery');
 const { createWatchBatch } = require('./usage/watchBatch');
 const {
   openWatch,
@@ -72,7 +73,6 @@ const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDa
 const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
-const { spawnTokscaleHelp } = require('./tokscaleProcess');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
@@ -604,6 +604,19 @@ function allTimeScanTimeoutMs(options) {
   );
 }
 
+function scanPeriod(options, input, onTerminationUnconfirmed) {
+  if (options.runTokscale) return options.runTokscale(input);
+  return (options.engine || defaultEngine).scan({
+    ...input,
+    workspaces: options.projectsEnabled !== false,
+    offlinePricing: options.offlinePricing,
+    customScanPaths: options.customScanPaths,
+    homeDir: options.homeDir,
+    terminationOptions: options.subprocessTerminationOptions,
+    onTerminationUnconfirmed
+  });
+}
+
 async function collectUsageOnce(options) {
   const engine = options.engine || defaultEngine;
   throwIfAborted(options.signal);
@@ -652,15 +665,7 @@ async function collectUsageOnce(options) {
     }
     return { period: mergePeriods(native.period, remote.period), byClient };
   };
-  const runTokscaleScan = options.runTokscale || ((input) => engine.scan({
-    ...input,
-    workspaces: projectsEnabled,
-    offlinePricing: options.offlinePricing,
-    customScanPaths: options.customScanPaths,
-    homeDir: options.homeDir,
-    terminationOptions: options.subprocessTerminationOptions,
-    onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
-  }));
+  const runTokscaleScan = input => scanPeriod(options, input, () => reportTerminationUnconfirmed('tokscale-scan'));
   const scanTitleClears = new Set();
   const scanProjectIdentityCache = new Map();
   const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period]) => {
@@ -804,6 +809,7 @@ async function collectUsageOnce(options) {
   let dailyHistoryLiveDays = options.dailyHistoryLiveDays;
   let todayPartitions = null;
   let timedOutClients = [];
+  let scannedClients = [...trackedClientSet];
   let scannedAntigravityToday;
   const anchor = options.todayOnlyAnchor;
   const anchorUsed = Boolean(
@@ -894,7 +900,10 @@ async function collectUsageOnce(options) {
           if (clients !== scanClients) assertRetryDate();
           return { byClient: extractScanBundle(json).byClient, report: cursorReports.get(json) || json };
         };
-        const result = await scanTodayPartitions(scanClients, anchor, scanToday, options.signal);
+        // A completed recovery is an isolated report, never a new scan.
+        const result = options.recovered
+          ? isolatedTodayResult(scanClients, finishScanJson(options.recovered.report, 'today', false))
+          : await scanTodayPartitions(scanClients, anchor, scanToday, options.signal, options.onTodayTimeout);
         freshPartitions = result.byClient;
         timedOutClients = result.timedOutClients;
         if (timedOutClients.length) {
@@ -929,7 +938,13 @@ async function collectUsageOnce(options) {
           hasUnsafeTargetedResult = periodHasUsage(extractScanBundle(missingTodayJson, { partitions: false }).period);
         }
 
-        if (targetRequested && hasUnsafeTargetedResult) {
+        if (targetRequested && hasUnsafeTargetedResult && options.hasBlockedClients) {
+          // Widening would race the recovering source. Discard the union and
+          // require exact isolated reports for the remaining targets instead.
+          ({ byClient: freshPartitions, timedOutClients } = await scanIsolatedToday(
+            targetClients, anchor, scanToday, options.signal, options.onTodayTimeout
+          ));
+        } else if (targetRequested && hasUnsafeTargetedResult) {
           // Rebuild all Today partitions when attribution is unsafe or the
           // union omitted usage. Merging a retry into the union could double count.
           const fullTodayJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
@@ -942,6 +957,8 @@ async function collectUsageOnce(options) {
           delete freshPartitions[UNATTRIBUTED_USAGE_CLIENT];
         }
       }
+      scannedClients = cachedAntigravityToday ? [] : (useTargetedPartitions ? targetClients : scannedClients)
+        .filter(client => !timedOutClients.includes(client));
       todayPartitions = useTargetedPartitions
         ? replaceTodayPartitions(anchor.todayPartitions, freshPartitions, targetClients)
         : completeTodayPartitions(freshPartitions, normalizedClients);
@@ -1368,6 +1385,7 @@ async function collectUsageOnce(options) {
       windowsPeriods,
       todayPartitions,
       timedOutClients,
+      scannedClients,
       ...(scannedAntigravityToday ? { scannedAntigravityToday } : {}),
       t3Titles,
       catalogTitleSources,
@@ -1651,19 +1669,28 @@ function wslPeriodsForPreview(wslAnchor, anchorDateKey, todayKey) {
 
 // Keep the single scan on the hot path. Only a confirmed timeout with
 // exact rolling partitions permits serial retries after the child closes.
-async function scanTodayPartitions(clients, anchor, scan, signal) {
-  const timedOutClients = [];
+async function scanTodayPartitions(clients, anchor, scan, signal, onTimeout) {
   let timeout;
   try {
-    return { byClient: (await scan(clients)).byClient, timedOutClients };
+    return { byClient: (await scan(clients)).byClient, timedOutClients: [] };
   } catch (error) {
     throwIfAborted(signal);
     if (error.code !== 'ETIMEDOUT') throw error;
     timeout = error;
   }
   const requested = clients.split(',');
-  if (requested.length < 2 || !canTargetTodayPartitions(anchor, requested)) throw timeout;
+  if (requested.length === 1) {
+    // A lone client also owns the entire Today report on warm restart,
+    // before the first anchored tick has rebuilt rolling partitions.
+    onTimeout?.(clients);
+    throw timeout;
+  }
+  if (!canTargetTodayPartitions(anchor, requested)) throw timeout;
+  return scanIsolatedToday(requested, anchor, scan, signal, onTimeout, timeout);
+}
 
+async function scanIsolatedToday(requested, anchor, scan, signal, onTimeout, timeout) {
+  const timedOutClients = [];
   const byClient = Object.create(null);
   for (const client of requested) {
     let result;
@@ -1672,22 +1699,32 @@ async function scanTodayPartitions(clients, anchor, scan, signal) {
     } catch (error) {
       throwIfAborted(signal);
       if (error.code !== 'ETIMEDOUT') throw error;
+      timeout ??= error;
+      onTimeout?.(client);
       timedOutClients.push(client);
       byClient[client] = anchor.todayPartitions[client];
       continue;
     }
-    // Empty reports have an empty unattributed partition. Reject actual
-    // unattributed usage, another client's rows and unrecognized empties.
-    const partitions = result.byClient;
-    const unexpected = Object.keys(partitions).some(id => id !== client && id !== UNATTRIBUTED_USAGE_CLIENT);
-    const empty = Array.isArray(result.report?.entries) && result.report.entries.length === 0;
-    if (unexpected || periodHasUsage(partitions[UNATTRIBUTED_USAGE_CLIENT]) || (!partitions[client] && !empty)) {
-      throw new Error(`Invalid isolated Today report for ${client}`);
-    }
-    byClient[client] = partitions[client] || emptyPeriod();
+    byClient[client] = isolatedTodayPartition(client, result.byClient, result.report);
   }
   if (timedOutClients.length === requested.length) throw timeout;
   return { byClient, timedOutClients };
+}
+
+function isolatedTodayPartition(client, partitions, report) {
+  // Empty reports have an empty unattributed partition. Reject actual
+  // unattributed usage, another client's rows and unrecognized empties.
+  const unexpected = Object.keys(partitions).some(id => id !== client && id !== UNATTRIBUTED_USAGE_CLIENT);
+  const empty = Array.isArray(report?.entries) && report.entries.length === 0;
+  if (unexpected || periodHasUsage(partitions[UNATTRIBUTED_USAGE_CLIENT]) || (!partitions[client] && !empty)) {
+    throw new Error(`Invalid isolated Today report for ${client}`);
+  }
+  return partitions[client] || emptyPeriod();
+}
+
+function isolatedTodayResult(client, report) {
+  const { byClient } = extractUsageBundleFromTokscale(report);
+  return { byClient: { [client]: isolatedTodayPartition(client, byClient, report) }, timedOutClients: [] };
 }
 
 function completeTodayPartitions(partitions, clientsCsv) {
@@ -1981,6 +2018,28 @@ function startCollector(options) {
   let watchDeadlineAt = 0;
   let intervalTimer = null;
   let stopped = false;
+  let recoveryDrain;
+  const recovery = createTodayRecovery({
+    commandTimeoutMs, log,
+    onRetryChanged(client) {
+      sourceSyncQueue.recheck(client);
+      if (deferredLive.has(client)) retryDeferredLive();
+    },
+    async scan(client, budget, signal) {
+      const now = collectionDate(options.now);
+      if (anchor?.dateKey !== localTodayKey(now) || anchor.calendarKey !== collectionCalendarKey(now)) {
+        throw new Error('Today anchor expired before recovery');
+      }
+      const report = await scanPeriod({ ...options, offlinePricing: true }, {
+        clients: client, flags: ['--today'], commandTimeoutMs: budget, signal,
+        timeZone: computePeriodWindows(now).timeZone, antigravityAcpPaths
+      }, () => emitDiagnosticEvent({ subsystem: 'collector', code: 'subprocess-termination-unconfirmed', operation: 'tokscale-scan' }));
+      return { report };
+    },
+    publish: (client, recovered, signal) => runTick('catch-up', {
+      todayOnly: true, targetClients: [client], recovered, recoverySignal: signal
+    })
+  });
   let activityScheduler = null;
   let pricingRefresher = null;
   let activityWatchReady = false;
@@ -2004,6 +2063,8 @@ function startCollector(options) {
   // Direct callers can gate intervals and enable Live debounce independently.
   // Widening a future Live scan after a failure must not wake idle intervals.
   const liveBatch = createWatchBatch();
+  const deferredLive = new Set();
+  let liveRetryTimer = null;
   const intervalActivity = createWatchBatch();
   let scheduledUsageWatch = false;
   let qoderMigrationRevision = 0;
@@ -2015,6 +2076,7 @@ function startCollector(options) {
   // debounce so a catch-up displaced by an in-flight tick lands just after it.
   const sourceSyncQueue = createSourceSyncQueue({
     throttle: selfSyncThrottle,
+    msUntilEligible: recovery.msUntilEligible,
     retryMs: watchDebounceMs,
     isBusy: () => tickInFlight,
     // The tick that carried this event already scanned against the stale cache,
@@ -2429,7 +2491,9 @@ function startCollector(options) {
     // Smart intervals inspect the same pending clients that manual and queued
     // scans consume. Claim only this pass's scope before the first await, so
     // writes during collection, even to the same client, remain pending.
-    let retryIntervalActivity = intervalRequiresActivity && intervalActivity.claim(anchored && targetAnchorReady ? requestedTargetClients : []);
+    // Publishing a saved catch-up report covers no writes since its scan began.
+    let retryIntervalActivity = intervalRequiresActivity && !(anchored && tickOptions.recovered)
+      && intervalActivity.claim(anchored && targetAnchorReady ? requestedTargetClients : []);
     const refreshWsl = Boolean(tickOptions.refreshWsl || wslRefresh?.ready);
     const hadPreviousFailure = tickHadFailure;
     lastTickAttemptAt = tickStartedAt;
@@ -2451,6 +2515,13 @@ function startCollector(options) {
           lastHistoryAttemptAt = tickStartedAt;
         }
       }
+      // A full scan owns every client. Reap an older child before replacing
+      // its anchor, including on rollover, source or pricing invalidation.
+      if (!anchored) {
+        const drain = recovery.cancel();
+        if (drain) await drain;
+        if (stopped) return false;
+      }
       const baseline = historyBaseline;
       const refreshTodayHistory = !includeHistory && baseline
         && shouldIncludeHistory(collectedAt.getTime(), lastTodayHistoryAt, historyIntervalMs, tickOptions.refreshTodayHistory === true, historyEnabled);
@@ -2459,7 +2530,26 @@ function startCollector(options) {
       let nextHistoryBaseline = null;
       let tickLocalView = null;
       let sourceChangeObserved = false;
-      const targetClients = anchored && targetAnchorReady ? requestedTargetClients : [];
+      let targetClients = anchored && targetAnchorReady ? requestedTargetClients : [];
+      const recovered = anchored ? tickOptions.recovered : null;
+      const requested = targetClients.length ? targetClients : [...trackedClients];
+      const hasBlockedClients = anchored && [...trackedClients].some(recovery.blocked);
+      const excluded = hasBlockedClients && !recovered ? requested.filter(recovery.blocked) : [];
+      if (excluded.length) {
+        // A coalesced request can become blocked after its source event was
+        // drained. Return it to the same queue before the all-blocked exit.
+        for (const client of excluded) {
+          if (!SELF_SYNCED_CLIENTS.has(client)) continue;
+          if (selfSyncSelected(tickOptions.sourceSelfSync, client)
+            || selfSyncSelected(tickOptions.acknowledgedSourceSync, client)) sourceSyncQueue.schedule(client);
+        }
+        targetClients = requested.filter(client => !recovery.blocked(client));
+        if (retryIntervalActivity) intervalActivity.record(excluded);
+        if (!targetClients.length) {
+          retryIntervalActivity = false;
+          return false;
+        }
+      }
       // A catalog write can refresh metadata alone once real usage and the
       // current Today anchor are available and no reconciliation is due.
       const catalogOnly = Boolean(tickOptions.antigravityCatalogOnly && cachedAntigravityToday
@@ -2467,7 +2557,7 @@ function startCollector(options) {
         && targetClients.length === 1 && targetClients[0] === 'antigravity');
       const scansAntigravity = !catalogOnly && trackedClients.has('antigravity')
         && (targetClients.length === 0 || targetClients.includes('antigravity'));
-      const antigravityAcknowledged = !skipAntigravitySync
+      const antigravityAcknowledged = !recovered && !skipAntigravitySync
         && scansAntigravity
         && selfSyncThrottle.msUntilDue('antigravity', selfSyncThrottle.minIntervalForTick(tickOptions, 'antigravity')) === 0
         ? sourceSyncQueue.acknowledge(['antigravity']) : [];
@@ -2526,7 +2616,7 @@ function startCollector(options) {
         } : null,
         forceSelfSync: tickOptions.forceSelfSync ?? null,
         sourceSelfSync: tickOptions.sourceSelfSync ?? null,
-        skipAntigravitySync: skipAntigravitySync || catalogOnly,
+        skipAntigravitySync: skipAntigravitySync || catalogOnly || Boolean(recovered),
         onAntigravitySyncDeferred: () => sourceSyncQueue.restore(retryableSourceSync, 'antigravity'),
         onAntigravitySynced: () => {
           if (antigravityStartupSync === 'pending') antigravityStartupSync = 'synced';
@@ -2543,6 +2633,9 @@ function startCollector(options) {
         // the other — so either is a legitimate restore.
         onSelfSyncFailed: (kind) => sourceSyncQueue.restore(retryableSourceSync, kind),
         targetClients,
+        recovered,
+        hasBlockedClients,
+        onTodayTimeout: recovery.timeout,
         cachedAntigravityToday: catalogOnly ? cachedAntigravityToday : undefined,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
@@ -2774,6 +2867,11 @@ function startCollector(options) {
       let transformedSummary;
       try {
         transformedSummary = await onUpdate?.(summary, reason);
+        // A saved report can predate the write. Only a fresh scan covers it.
+        if (!recovered && deferredLive.size) {
+          for (const client of captured.scannedClients) deferredLive.delete(client);
+        }
+        recovery.success(captured.scannedClients);
         if (captured?.wslResult) {
           if (!anchored) anchor.wslCoverageIncomplete = false;
           wslRefresh?.accept(captured.wslResult);
@@ -2993,6 +3091,12 @@ function startCollector(options) {
       if (cursorFullScanFailed || !result) return false;
       return tickOptions.reportHistoryOutcome ? { ok: true, historyFailed: result.historyFailed } : true;
     };
+    // A raw report belongs to one client. Never fold it into a different
+    // request or let it overwrite newer partitions with an old snapshot.
+    if (tickOptions.recovered) {
+      while (tickInFlight && !stopped) await new Promise(resolve => idleWaiters.push(resolve));
+      if (stopped || tickOptions.recoverySignal.aborted) return false;
+    }
     if (tickInFlight) {
       tickPending = true;
       pendingForceHistory = pendingForceHistory || Boolean(tickOptions.forceHistory);
@@ -3082,6 +3186,10 @@ function startCollector(options) {
       return response(initialOutcome);
     } finally {
       tickInFlight = false;
+      if (!stopped) {
+        void recovery.start();
+        retryDeferredLive();
+      }
       if (idleWaiters.length > 0) {
         const waiters = idleWaiters;
         idleWaiters = [];
@@ -3093,6 +3201,28 @@ function startCollector(options) {
         resolveWaiters(waiters, false);
       }
     }
+  }
+
+  // Direct clients have no source-sync timer. Wait for the recovery callback
+  // while a child owns the client, or for the earliest finite cooldown. Feed
+  // ready clients back through Live's debounce so fresh writes join the retry.
+  function retryDeferredLive() {
+    if (liveRetryTimer) clearTimeout(liveRetryTimer);
+    liveRetryTimer = null;
+    // An in-flight scan may cover the write. Recheck after its publication.
+    if (stopped || tickInFlight || !deferredLive.size) return;
+    const ready = [];
+    let delay = Infinity;
+    for (const client of deferredLive) {
+      const wait = recovery.msUntilEligible(client);
+      if (wait > 0) delay = Math.min(delay, wait);
+      else {
+        deferredLive.delete(client);
+        ready.push(client);
+      }
+    }
+    if (ready.length) scheduleTick('watch:recovery', ready);
+    if (delay !== Infinity) liveRetryTimer = setTimeout(retryDeferredLive, clampTimerDelayMs(delay, watchDebounceMs));
   }
 
   function scheduleTick(reason, eventClients, catalogOnly = false) {
@@ -3130,6 +3260,11 @@ function startCollector(options) {
       // cadence. Its cache is deliberately outside the watcher, so a sync here
       // cannot create the issue #15 self-trigger loop.
       const targetClients = liveBatch.targets();
+      // Preserve direct writes when claiming the batch, before runTick can
+      // coalesce it or filter blocked targets. Empty targets cover everyone.
+      for (const client of targetClients.length ? targetClients : trackedClients) {
+        if (!SELF_SYNCED_CLIENTS.has(client) && recovery.blocked(client)) deferredLive.add(client);
+      }
       liveBatch.claim([]);
       const antigravityCatalogOnly = !scheduledUsageWatch && targetClients.length === 1 && targetClients[0] === 'antigravity';
       scheduledUsageWatch = false;
@@ -3518,11 +3653,13 @@ function startCollector(options) {
     if (stopped) return;
     stopped = true;
     runtimeAbortController.abort(new Error('collector stopped'));
+    recoveryDrain = recovery.cancel();
     engine.close();
     codexLocalSource?.stop();
     cursorSource?.stop();
     pricingRefresher?.stop();
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+    if (liveRetryTimer) { clearTimeout(liveRetryTimer); liveRetryTimer = null; }
     if (intervalTimer) { clearTimeout(intervalTimer); intervalTimer = null; }
     if (deferredAnchorWrite) queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
     activityScheduler?.stop();
@@ -3539,7 +3676,7 @@ function startCollector(options) {
     if (cursorRestartRead) return cursorRestartRead.then(() => whenIdle());
     const usageIdle = !tickInFlight ? Promise.resolve() : new Promise((resolve) => idleWaiters.push(resolve));
     return usageIdle.then(() => activityUpdate).then(() => stopped
-      ? Promise.all([anchorWrites, wslRefresh?.whenIdle(), pricingRefresher?.whenIdle(), codexLocalSource?.whenIdle(), cursorSource?.whenIdle(), ampImport?.promise])
+      ? Promise.all([anchorWrites, recoveryDrain, wslRefresh?.whenIdle(), pricingRefresher?.whenIdle(), codexLocalSource?.whenIdle(), cursorSource?.whenIdle(), ampImport?.promise])
       : anchorWrites);
   }
 
@@ -3725,7 +3862,6 @@ module.exports = {
   pruneAttemptedResetBoundaries,
   getTokscaleStatus,
   resolvePlatformBinary,
-  resetTokscaleCapabilityCache: () => defaultEngine.invalidate(),
   kimiWorkSessionsRoots,
   resolveWatchUsePolling,
   selfSyncSourceRootsForClients,
@@ -3735,7 +3871,6 @@ module.exports = {
   selfSyncThrottle,
   isSelfWatchSqliteSidecarEvent,
   shouldIncludeHistory,
-  spawnTokscaleHelp,
   startCollector,
   tokscaleCommand,
   tokscaleClientFilter,
