@@ -157,6 +157,52 @@ test('an automatic refresh that supersedes a manual one still probes the CLI', a
   assert.equal(row().status, 'ok');
 });
 
+// The RPC limit is visible as the row status, hidden behind the last CLI
+// reading, or known only from the response's Retry-After header.
+for (const [name, previousReading, retryAfter] of [
+  ['without an earlier reading', false, ''],
+  ['behind an earlier CLI reading', true, ''],
+  ['with Retry-After', false, '120']
+]) {
+  for (const reason of ['manual', 'account-panel']) {
+    test(`Auto: refresh reason ${reason} waits out an RPC rate limit ${name}`, async t => {
+      let rpcReads = 0;
+      const { agy, advance, retryAt, row, runtime, settle } = fixture(t, { antigravityQuotaSource: 'auto' }, {
+        fetch: async () => new Response('', { status: 429, headers: { 'retry-after': retryAfter } }),
+        antigravityProbe: async deps => {
+          rpcReads++;
+          if (retryAfter) {
+            await deps.fetch('http://127.0.0.1/');
+            throw new Error('rpc unavailable');
+          }
+          throw Object.assign(new Error('rpc rate limited'), { status: 'sourceRateLimited' });
+        }
+      });
+      if (previousReading) agy.mode = 'ok';
+      runtime.start();
+      await settle();
+      if (previousReading) {
+        agy.mode = 'signed-out';
+        await advance(MINUTE);
+      }
+      assert.equal(row().status, previousReading || retryAfter ? 'unavailable' : 'sourceRateLimited');
+      assert.equal(rpcReads, 1);
+      const waitUntil = retryAt();
+      for (let click = 0; click < 3; click++) {
+        const result = await runtime.refresh({ provider: 'antigravity' }, reason);
+        assert.equal(rpcReads, 1, 'no RPC before the wait ends');
+        assert.deepEqual([result.deferred, result.retryAt], [true, waitUntil]);
+      }
+      // The same wait then covers both sources, without a leftover CLI cooldown.
+      const usage = agy.usage;
+      agy.mode = 'ok';
+      await advance(retryAfter ? 130_000 : 10_000);
+      assert.equal(agy.usage > usage, true);
+      assert.deepEqual([row().status, row().source], ['ok', 'cli']);
+    });
+  }
+}
+
 test('a manual refresh of linked accounts still waits out a rate limit', async t => {
   let calls = 0;
   const { runtime } = fixture(t, { antigravityQuotaSource: 'oauth' }, {

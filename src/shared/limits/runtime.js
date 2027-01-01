@@ -75,6 +75,7 @@ const COOLDOWN_BYPASS_REASONS = new Set([
 // A refresh the user asked for. It waits out a provider's rate limit, but not a
 // backoff the provider module imposed on a local source by itself.
 const USER_REFRESH_REASONS = new Set(['manual', 'account-panel']);
+const RATE_LIMIT_STATUSES = new Set(['rateLimited', 'sourceRateLimited']);
 
 function cloneValue(value) {
   if (Array.isArray(value)) return value.map(cloneValue);
@@ -213,6 +214,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         retryAttempt: 0,
         retryNotBefore: 0,
         retryScope: null,
+        retryRateLimited: false,
         retryTimer: null,
         failureDetail: null
       });
@@ -241,6 +243,8 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
   }
 
   function noteFailure(dispatch, error, meta) {
+    // A retained reading from another source can hide this from the row status.
+    if (RATE_LIMIT_STATUSES.has(error?.status)) dispatch.rateLimited = true;
     if (NON_FAILURE_STATUSES.has(error?.status || providerStatusFromError(error))) return;
     addFailureDetail(dispatch, limitFailureDetail(error, meta));
   }
@@ -297,6 +301,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     lane.retryAttempt = 0;
     lane.retryNotBefore = 0;
     lane.retryScope = null;
+    lane.retryRateLimited = false;
   }
 
   function scheduleRetryTimer(lane) {
@@ -320,7 +325,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return rows.map((row) => String(row?.status || '')).find(isRetryableLimitStatus) || '';
   }
 
-  function applyRetryPolicy(lane, intent, rawRows, error, retryAfterMs) {
+  function applyRetryPolicy(lane, dispatch, intent, rawRows, error, retryAfterMs) {
     const status = retryStatus(rawRows, error);
     if (!status) {
       resetRetryPolicy(lane);
@@ -335,6 +340,8 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     });
     lane.retryNotBefore = now() + delayMs;
     lane.retryScope = cloneValue(intent.scope);
+    lane.retryRateLimited = dispatch.rateLimited || Number(retryAfterMs) > 0 || RATE_LIMIT_STATUSES.has(status)
+      || rawRows.some(row => RATE_LIMIT_STATUSES.has(row?.status));
     scheduleRetryTimer(lane);
     emitEvent('retry-scheduled', lane.provider, {
       attempt: lane.retryAttempt,
@@ -938,6 +945,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       accountRevisions: new Map(lane.accountRevisions),
       expectedIdentityKeys: [...lane.identities.keys()],
       failures: [],
+      rateLimited: false,
       httpStatuses: new Set(),
       networkCodes: new Set()
     };
@@ -988,11 +996,11 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         { deadlineMs }
       );
       const committed = commitRows(lane, dispatch, rows);
-      if (committed) applyRetryPolicy(lane, intent, committed, null, reportedRetryAfterMs);
+      if (committed) applyRetryPolicy(lane, dispatch, intent, committed, null, reportedRetryAfterMs);
       finishIntent(intent, { superseded: !committed, snapshot: getSnapshot() });
     } catch (error) {
       const committed = commitRows(lane, dispatch, [], error);
-      if (committed) applyRetryPolicy(lane, intent, [], error, reportedRetryAfterMs || error?.retryAfterMs);
+      if (committed) applyRetryPolicy(lane, dispatch, intent, [], error, reportedRetryAfterMs || error?.retryAfterMs);
       finishIntent(intent, { superseded: !committed, error, snapshot: getSnapshot() });
     } finally {
       if (lane.active?.intent === intent) lane.active = null;
@@ -1029,7 +1037,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     // that supersedes this one still probes.
     const endedLocalBackoff = (bypass || USER_REFRESH_REASONS.has(reason))
       && limitProviderEntry(provider)?.limits.endLocalBackoff?.(providerRuntimeState);
-    if (bypass || endedLocalBackoff) {
+    if (bypass || (endedLocalBackoff && !lane.retryRateLimited)) {
       resetRetryPolicy(lane);
     } else if (lane.retryNotBefore > now()) {
       scheduleRetryTimer(lane);
