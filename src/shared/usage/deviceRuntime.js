@@ -175,6 +175,9 @@ function createDeviceRuntime(options = {}, deps = {}) {
     // Invalidating the generation before starting the replacement makes late
     // callbacks from a custom or non-cooperative collector harmless even if its
     // physical work takes longer to stop.
+    if (activeUsageOptions.visibilityAdaptive && nextUsageOptions.visibilityAdaptive) {
+      nextUsageOptions = { ...nextUsageOptions, watchTriggersCollection: activeUsageOptions.watchTriggersCollection };
+    }
     usageGeneration += 1;
     const previousUsageRuntime = usageRuntime;
     previousUsageRuntime?.stop?.();
@@ -233,6 +236,11 @@ function createDeviceRuntime(options = {}, deps = {}) {
     hasCurrentUsage: () => active && updatedGeneration === usageGeneration,
     hasCurrentHistory: () => active && historyGeneration === usageGeneration,
     reconfigureUsage,
+    setLiveWhileVisible: (visible) => {
+      if (!active || !activeUsageOptions.visibilityAdaptive) return Promise.resolve(false);
+      activeUsageOptions = { ...activeUsageOptions, watchTriggersCollection: visible };
+      return usageRuntime.setLiveWhileVisible(visible);
+    },
     setCodexDotsVisible: (visible) => {
       if (!active) return Promise.resolve(false);
       activeUsageOptions = { ...activeUsageOptions, codexDotsVisible: visible !== false };

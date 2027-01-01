@@ -70,7 +70,9 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
     persistDashboardWindowBounds(win) { assert.equal(win, context.dashboardWindow); events.push('bounds'); },
     pluginRuntime: { dispose() { events.push('flush'); } },
     antigravityCliAccountsOwner: { cancelLogin() { events.push('cli-login-cancel'); } },
-    cancelMainWindowHibernate() {}, stopPersistBoundsTimer() {}, stopLocalCollector() {}, stopStatsStream() {}, stopHostStats() {},
+    cancelMainWindowHibernate() {}, visibilityCollectionTimer: 42,
+    clearInterval(id) { assert.equal(id, 42); events.push('visibility-stop'); },
+    stopPersistBoundsTimer() {}, stopLocalCollector() {}, stopStatsStream() {}, stopHostStats() {},
     stopSyncCollector() {}, stopIcloudRuntime() {}, terminateUsageHostSubprocesses() {},
     syncStatsPublication: { cancel() {} }, macWidgetSnapshotController: null, macWidgetDemand: null,
     stopEmbeddedHub() {}, stopDiscordRpc() {}, sessionUsageArchiveStore: { close() {} }, tray: null,
@@ -80,7 +82,7 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
   vm.runInNewContext(main.slice(main.indexOf('function stopAll()'), main.indexOf('\nlet quitRequested')) + '\n'
     + main.slice(main.indexOf('function performQuit()'), main.indexOf('// Write the export file set')), context);
   context.requestAppQuit();
-  assert.deepEqual(events, ['invites', 'flush', 'cli-login-cancel', 'bounds', 'quota-close', 'space-release', 'exit']);
+  assert.deepEqual(events, ['invites', 'flush', 'cli-login-cancel', 'visibility-stop', 'bounds', 'quota-close', 'space-release', 'exit']);
 });
 
 test('a failing plugin teardown cannot skip the host shutdown that follows it', () => {
@@ -92,6 +94,38 @@ test('a failing plugin teardown cannot skip the host shutdown that follows it', 
     { dispose() { throw new Error('boom'); } }, { warn: message => warnings.push(message) });
   assert.doesNotThrow(dispose);
   assert.deepEqual(warnings, ['[plugins] dispose failed: boom']);
+});
+
+test('an aborted updater handoff resumes Live-while-visible polling', () => {
+  const vm = require('node:vm');
+  const { createUpdateInstallQuitGuard } = require('../../src/electron/updateInstallQuit');
+  const live = [];
+  let poll;
+  const context = {
+    createUpdateInstallQuitGuard, updateInstallQuitPolicy: () => ({}), updateHandoffObserved: false,
+    quitRequested: false, skipForcedQuit: false, settings: { collectionMode: 'visible' },
+    mainWindow: { visible: true }, dashboardWindow: null, edgeDockController: null, notchController: null,
+    screenUiSuspended: false, windowShowsRendererContent: win => win?.visible,
+    deviceRuntimeHandle: { setLiveWhileVisible(value) { live.push(value); return true; } },
+    setInterval(callback) { poll = callback; return { unref() {} }; },
+    clearInterval() { poll = null; }
+  };
+  const pollStart = main.indexOf('let visibilityCollectionTimer =');
+  const pollEnd = main.indexOf('function collectIdleRendererHeaps()', pollStart);
+  const guardStart = main.indexOf('const updateInstallQuit =');
+  const guardEnd = main.indexOf('\n});', guardStart) + '\n});'.length;
+  const guard = vm.runInNewContext(main.slice(pollStart, pollEnd) + main.slice(guardStart, guardEnd) +
+    '\nsyncVisibleCollection(); updateInstallQuit;', context);
+
+  assert.deepEqual(live, [true]);
+  assert.equal(guard.request(), true);
+  poll();
+  assert.equal(poll, null);
+  context.mainWindow.visible = false;
+  assert.equal(guard.abort(), true);
+  assert.equal(typeof poll, 'function');
+  poll();
+  assert.deepEqual(live, [true, false]);
 });
 
 test('an aborted updater handoff can reopen quota history after draining the prior worker', async t => {

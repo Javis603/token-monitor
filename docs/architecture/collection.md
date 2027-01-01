@@ -16,6 +16,8 @@ The full scan reads 29 past days for Yesterday, Week, Last 7 days and Last 30 da
 
 Retain up to 30 past dates for deleted sessions. Scanned rows win within a range. Exclude untracked clients. Sync ranges separately from ordinary records. Fall back to History when `--window` or Cursor days are unavailable, WSL or Codex Dots contribute, or calendar boundaries differ. See [range publication](hub-sync.md#fixed-ranges-and-projects).
 
+Desktop's Live while visible mode keeps the same watcher and usage anchor when windows are shown or hidden. A visible window starts Live watching and requests a Today refresh. With the windows hidden, due Smart scans retain pending writes and use the ten-minute interval.
+
 ## Refresh and pricing
 
 Generic settings and account refreshes wait for limits without starting usage collection. Saving or clearing credentials reuses one provider invalidation even for unchanged values. Await it when the runtime is ready, then read stats without collecting again. Panel refresh targets that provider. App, Dashboard, Dock and tray refresh reuse a valid anchor, refresh opted-in WSL and request today's History. Settings → Collection full scan requests all periods, forces source self-sync and reconciles enabled History for older imports and corrections.

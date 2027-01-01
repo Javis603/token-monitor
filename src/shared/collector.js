@@ -1894,7 +1894,7 @@ function startCollector(options) {
   const {
     clients, allTimeSince, commandTimeoutMs, deviceId, agentVersion, agentRuntime,
     historyIntervalMs = 15 * 60 * 1000, historyEnabled = true, watchEnabled,
-    watchTriggersCollection = true, intervalRequiresActivity = false,
+    watchTriggersCollection: initialWatchTriggersCollection = true, intervalRequiresActivity = false,
     onUpdate, onPreview, onError, onDiagnosticEvent, logger
   } = options;
   // Normalized once, at the edge. These arrive straight from CLI flags and env
@@ -2062,6 +2062,7 @@ function startCollector(options) {
   let antigravitySourceObserved = false;
   // Direct callers can gate intervals and enable Live debounce independently.
   // Widening a future Live scan after a failure must not wake idle intervals.
+  let watchTriggersCollection = initialWatchTriggersCollection;
   const liveBatch = createWatchBatch();
   const deferredLive = new Set();
   let liveRetryTimer = null;
@@ -3808,6 +3809,22 @@ function startCollector(options) {
   return {
     getDiagnostics,
     refreshClient,
+    setLiveWhileVisible(visible) {
+      if (stopped || !options.visibilityAdaptive) return false;
+      if (visible === watchTriggersCollection) return true;
+      watchTriggersCollection = visible;
+      if (visible) {
+        if (initialCollectionComplete || intervalActivity.hasActivity()) void runTick('window-visible', { todayOnly: true, refreshWsl: true });
+      } else {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+        watchDeadlineAt = 0;
+        scheduledUsageWatch = false;
+        // The interval batch retains the underlying writes for Smart mode.
+        liveBatch.claim([]);
+      }
+      return true;
+    },
     setCodexDotsVisible(visible) {
       if (stopped) return Promise.resolve(false);
       const next = visible !== false;

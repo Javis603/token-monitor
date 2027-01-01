@@ -1552,6 +1552,37 @@ function windowShowsRendererContent(win) {
   return true;
 }
 
+let visibilityCollectionTimer = null;
+let lastVisibleCollection = null;
+
+function syncVisibleCollection() {
+  if (settings.collectionMode !== 'visible' || quitRequested) {
+    clearInterval(visibilityCollectionTimer);
+    visibilityCollectionTimer = null;
+    lastVisibleCollection = null;
+    return;
+  }
+  // Dock and Notch surfaces can fade without emitting a native hide event.
+  // Read window visibility only while this collection preference is enabled.
+  if (!visibilityCollectionTimer) {
+    visibilityCollectionTimer = setInterval(syncVisibleCollection, 1000);
+    visibilityCollectionTimer.unref();
+  }
+  const runtime = deviceRuntimeHandle;
+  if (!runtime) return;
+  const live = !screenUiSuspended && Boolean(windowShowsRendererContent(mainWindow)
+    || windowShowsRendererContent(dashboardWindow) || edgeDockController?.limitsVisible() || notchController?.collectionVisible());
+  if (lastVisibleCollection?.runtime === runtime && lastVisibleCollection.live === live) return;
+  const update = { runtime, live };
+  lastVisibleCollection = update;
+  Promise.resolve(runtime.setLiveWhileVisible(live)).then((applied) => {
+    if (!applied && lastVisibleCollection === update) lastVisibleCollection = null;
+  }).catch((error) => {
+    if (lastVisibleCollection === update) lastVisibleCollection = null;
+    console.log(`[collector] Could not apply window visibility: ${error.message}`);
+  });
+}
+
 function collectIdleRendererHeaps() {
   // The renderer pass is for hidden surfaces. A full collection can pause a
   // window showing content for tens of milliseconds, so leave those windows
@@ -6228,6 +6259,7 @@ function stopAll() {
   hubModeGeneration += 1;
   antigravityCliAccountsOwner?.cancelLogin();
   cancelMainWindowHibernate();
+  clearInterval(visibilityCollectionTimer);
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
   stopLocalCollector({ skipCloseWatchers: true });
@@ -6280,8 +6312,8 @@ let skipForcedQuit = false;
 
 // An install request stands the forced exit down, and quitAndInstall() never
 // reports back whether the installer actually took over. The guard owns that
-// unconfirmed window; these two flags are all it touches here. See
-// updateInstallQuit.js for why the claim expires and what promotes it.
+// unconfirmed window. See updateInstallQuit.js for why the claim expires
+// and what promotes it.
 // Set once the hand-off listener is actually attached; see the guard's watchdog.
 let updateHandoffObserved = false;
 
@@ -6289,7 +6321,11 @@ const updateInstallQuit = createUpdateInstallQuitGuard({
   ...updateInstallQuitPolicy(),
   watchdogEnabled: () => updateHandoffObserved,
   claim: () => { quitRequested = true; skipForcedQuit = true; },
-  release: () => { quitRequested = false; skipForcedQuit = false; },
+  release: () => {
+    quitRequested = false;
+    skipForcedQuit = false;
+    syncVisibleCollection();
+  },
   onStalled: () => {
     // The bound is far enough out that reaching it means the install genuinely
     // stalled, which is exactly what the user is looking at: they pressed Install
@@ -7842,6 +7878,7 @@ app.whenReady().then(() => {
   regenerateTokscalePricing();
   if (widgetRuntimeSupported) ensureMacWidgetDemand();
   startMode();
+  syncVisibleCollection();
   void widgetRecovery.then((result) => {
     if (result.status !== 'completed' || widgetRecoveryAbort?.signal.aborted) return;
     const config = macWidgetConfiguration();
@@ -8360,6 +8397,7 @@ app.whenReady().then(() => {
       void startStatsStream();
     }
     applySavedTraySettings(windowChange);
+    syncVisibleCollection();
     scheduleHiddenWindowsTrayHibernate();
     publishSettingsChange(publication);
   }

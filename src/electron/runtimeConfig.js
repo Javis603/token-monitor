@@ -61,6 +61,7 @@ const USAGE_CONFIG_FINGERPRINT_KEYS = Object.freeze([
   'watchEnabled',
   'watchUsePolling',
   'watchTriggersCollection',
+  'visibilityAdaptive',
   'intervalRequiresActivity',
   'watchDebounceMs',
   'wslScanEnabled'
@@ -127,6 +128,7 @@ function usageConfigFromSettings(settings = {}, context = {}) {
     // default and the TOKEN_MONITOR_WATCH_POLLING override.
     watchUsePolling: context.watchUsePolling,
     watchTriggersCollection: context.watchTriggersCollection !== false,
+    visibilityAdaptive: context.visibilityAdaptive === true,
     intervalRequiresActivity: Boolean(context.intervalRequiresActivity),
     watchDebounceMs: Number(context.watchDebounceMs || 1500),
     deferAntigravityStartupSync: context.deferAntigravityStartupSync === true,
