@@ -2031,15 +2031,23 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
             continue;
         }
 
-        if state.forked_child_waiting_for_turn_context {
-            let mut json_probe = trimmed.as_bytes().to_vec();
-            if simd_json::from_slice::<Value>(&mut json_probe).is_ok() {
-                continue;
-            }
+        // Decode the fallback once. A valid non-usage row (often a large
+        // tool result) used to be materialized again purely to check validity.
+        buffer.clear();
+        buffer.extend_from_slice(trimmed.as_bytes());
+        let value = simd_json::from_slice::<Value>(&mut buffer);
+        if state.forked_child_waiting_for_turn_context && value.is_ok() {
+            continue;
         }
-
-        let headless_message =
-            parse_codex_headless_line(trimmed, session_id, &mut state, fallback_timestamp);
+        let headless_message = match value {
+            Ok(value) => {
+                parse_codex_headless_value(&value, session_id, &mut state, fallback_timestamp)
+            }
+            Err(_) => {
+                parse_succeeded = false;
+                None
+            }
+        };
         if !pending_model_messages.is_empty() {
             if let Some(model) = state.current_model.clone() {
                 flush_pending_model_messages(
@@ -2067,13 +2075,6 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
             if used_fallback_timestamp {
                 fallback_timestamp_indices.push(messages.len() - 1);
             }
-            continue;
-        }
-
-        let mut json_probe = trimmed.as_bytes().to_vec();
-        if simd_json::from_slice::<Value>(&mut json_probe).is_err() {
-            parse_succeeded = false;
-            continue;
         }
     }
 
@@ -2603,21 +2604,37 @@ pub(crate) fn parse_codex_file_incremental(
     start_offset: u64,
     state: CodexParseState,
 ) -> ParsedCodexFile {
-    parse_codex_file_incremental_inner(path, start_offset, state, false)
+    parse_codex_file_snapshot(path, start_offset, state, None)
 }
 
-pub(crate) fn parse_codex_file_for_cache(path: &Path) -> ParsedCodexFile {
-    parse_codex_file_incremental_inner(path, 0, CodexParseState::default(), true)
+/// Limit plain rollouts to the byte range the cache observed. A busy writer
+/// cannot move EOF ahead of this reader or tag later rows with an older offset.
+pub(crate) fn parse_codex_file_snapshot(
+    path: &Path,
+    start_offset: u64,
+    state: CodexParseState,
+    snapshot: Option<(u64, i64)>,
+) -> ParsedCodexFile {
+    parse_codex_file_incremental_inner(path, start_offset, state, snapshot, false)
+}
+
+pub(crate) fn parse_codex_file_for_cache(
+    path: &Path,
+    snapshot: Option<(u64, i64)>,
+) -> ParsedCodexFile {
+    parse_codex_file_incremental_inner(path, 0, CodexParseState::default(), snapshot, true)
 }
 
 fn parse_codex_file_incremental_inner(
     path: &Path,
     start_offset: u64,
     state: CodexParseState,
+    snapshot: Option<(u64, i64)>,
     capture_archive_fingerprint: bool,
 ) -> ParsedCodexFile {
     let session_id = session_id_from_path(path);
-    let fallback_timestamp = file_modified_timestamp_ms(path);
+    let (end, fallback_timestamp) =
+        snapshot.unwrap_or_else(|| (u64::MAX, file_modified_timestamp_ms(path)));
 
     if is_zst_path(path) {
         if start_offset != 0 {
@@ -2773,8 +2790,11 @@ fn parse_codex_file_incremental_inner(
         // Hints are reconstructed from the capture header on append, keeping
         // the serialized Codex cache layout compatible with existing shards.
         let mut header = String::new();
+        // An oversized first record must not cause an unbounded drain on
+        // every append. Read one byte past the limit to reject that header.
+        let limit = record_limit_for_path(path);
         if matches!(
-            read_bounded_jsonl_line(&mut reader, &mut header, record_limit_for_path(path)),
+            read_bounded_jsonl_line(&mut reader.by_ref().take(limit as u64 + 1), &mut header, limit),
             Ok(BoundedJsonlRead::Line(bytes_read)) if bytes_read <= start_offset
         ) {
             read_headless_hints(header.trim(), &mut state);
@@ -2785,7 +2805,7 @@ fn parse_codex_file_incremental_inner(
     }
 
     parse_codex_reader_with_record_limit(
-        reader,
+        reader.take(end - start_offset),
         &session_id,
         fallback_timestamp,
         start_offset,
@@ -2875,16 +2895,13 @@ struct CodexHeadlessUsage {
     timestamp_ms: Option<i64>,
 }
 
-fn parse_codex_headless_line(
-    line: &str,
+fn parse_codex_headless_value(
+    value: &Value,
     session_id: &str,
     state: &mut CodexParseState,
     fallback_timestamp: i64,
 ) -> Option<(UnifiedMessage, bool)> {
-    let mut bytes = line.as_bytes().to_vec();
-    let value: Value = simd_json::from_slice(&mut bytes).ok()?;
-
-    if let Some(model) = extract_model_from_value(&value) {
+    if let Some(model) = extract_model_from_value(value) {
         state.current_model = Some(model);
     }
 
@@ -2896,7 +2913,7 @@ fn parse_codex_headless_line(
         state.remember_own_activity(None);
     }
 
-    let usage = extract_headless_usage(&value)?;
+    let usage = extract_headless_usage(value)?;
     state.saw_own_usage_event = true;
     let usage_event_ordinal = state.next_usage_event_ordinal();
     state.has_supported_usage |= usage.has_supported_counters;

@@ -49,26 +49,20 @@ test('normalizeClientName maps DeepSeek Harness sources to the dsh client', () =
 
 test('DSH sessions dir is shared by watcher and client health', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-home-'));
-  const previousDshHome = process.env.DSH_HOME;
-  const originalHomedir = os.homedir;
-  os.homedir = () => home;
-  delete process.env.DSH_HOME;
+  const options = { homeDir: home, env: {} };
   try {
     const sessionsDir = path.join(home, '.dsh', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const expected = [{ id: DSH_SOURCE_CHECK_ID, dir: sessionsDir }];
-    assert.deepEqual(clientSourceRoots('dsh').dsh, expected);
-    assert.deepEqual(clientWatchCandidates('dsh').dsh, [sessionsDir]);
-    assert.deepEqual(watchPathsForClients('dsh'), [sessionsDir]);
-    const checks = clientSourceChecks('dsh');
+    assert.deepEqual(clientSourceRoots('dsh', options).dsh, expected);
+    assert.deepEqual(clientWatchCandidates('dsh', options).dsh, [sessionsDir]);
+    assert.deepEqual(watchPathsForClients('dsh', options), [sessionsDir]);
+    const checks = clientSourceChecks('dsh', options);
     assert.deepEqual(checks.dsh, [{ id: DSH_SOURCE_CHECK_ID, exists: true }]);
     const health = deriveClientHealth('dsh', { clients: {} }, { sourceChecks: checks });
     assert.equal(health.clients.dsh.source.state, 'detected');
     assert.equal(health.clients.dsh.overall, 'waiting');
   } finally {
-    os.homedir = originalHomedir;
-    if (previousDshHome === undefined) delete process.env.DSH_HOME;
-    else process.env.DSH_HOME = previousDshHome;
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

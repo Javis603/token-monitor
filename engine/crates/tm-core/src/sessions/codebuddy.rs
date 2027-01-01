@@ -4,7 +4,11 @@
 //! `~/.codebuddy/projects/<project-key>/*.jsonl`, and the IDE / VS Code
 //! extension writes final agent usage into extension logs.
 
+mod extension;
+
 use super::UnifiedMessage;
+use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 
 const DEFAULT_MODEL: &str = "codebuddy";
@@ -15,6 +19,48 @@ pub fn parse_codebuddy_file(path: &Path) -> Vec<UnifiedMessage> {
     }
 
     super::tencent_buddy::parse_jsonl_file("codebuddy", DEFAULT_MODEL, path)
+}
+
+fn concrete(model: &str) -> bool {
+    !model.is_empty()
+        && !model.eq_ignore_ascii_case("unknown")
+        && !model.eq_ignore_ascii_case("codebuddy")
+}
+
+pub(super) fn concrete_model<'a>(fields: impl IntoIterator<Item = &'a Value>) -> Option<&'a str> {
+    fields
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|s| concrete(s))
+}
+
+/// A mirrored settlement may have a prepared model in only one log sink.
+/// Prefer that evidence before consulting the conversation store.
+pub(crate) fn merge_logs(
+    home: &str,
+    use_env_roots: bool,
+    rows: impl IntoIterator<Item = UnifiedMessage>,
+) -> Vec<UnifiedMessage> {
+    let mut seen = HashMap::new();
+    let mut messages: Vec<UnifiedMessage> = Vec::new();
+    for row in rows {
+        if let Some(key) = &row.dedup_key {
+            let index = *seen.entry(key.clone()).or_insert(messages.len());
+            if index < messages.len() {
+                if key.starts_with("codebuddy:extension-log:")
+                    && !concrete(messages[index].model_id.trim())
+                    && concrete(row.model_id.trim())
+                {
+                    messages[index] = row;
+                }
+                continue;
+            }
+        }
+        messages.push(row);
+    }
+    extension::resolve(Path::new(home), use_env_roots, &mut messages);
+    messages
 }
 
 #[cfg(test)]
