@@ -400,7 +400,11 @@ impl SourceFingerprint {
                 related_files: vec![codex_file_identity(path, &file)?],
             });
         }
-        let mut archive = CodexArchiveReader::open(path).ok()?;
+        Self::digest_codex_archive(path, CodexArchiveReader::open(path).ok()?)
+    }
+
+    fn digest_codex_archive(path: &Path, mut archive: CodexArchiveReader) -> Option<Self> {
+        archive.rewind().ok()?;
         let mut buffer = [0_u8; HASH_BUFFER_BYTES];
         while archive.read(&mut buffer).ok()? != 0 {}
         Self::from_codex_archive(path, archive)
@@ -425,6 +429,10 @@ impl SourceFingerprint {
         let sample_hashes = compute_sample_hashes_from_file(&mut archive.file, size)?;
         if !same_file_generation(&opened, &archive.file.metadata().ok()?)
             || !same_file_generation(&opened, &path.metadata().ok()?)
+            // Windows metadata exposes no change time. Without this check, a
+            // rewrite after the last read would bind old usage to new bytes.
+            || (archive.generation.is_some()
+                && archive.generation != codex_archive_generation(path, &archive.file))
         {
             return None;
         }
@@ -438,7 +446,7 @@ impl SourceFingerprint {
             modified_ns,
             sample_hashes,
             content_hash,
-            related_files: codex_archive_related(path, &archive.file),
+            related_files: codex_archive_related(path, archive.generation),
         })
     }
 
@@ -581,29 +589,34 @@ impl SourceFingerprint {
 
     /// Independent zstd frames can change between sample windows without
     /// changing size or mtime. The generation covers such a change, so a warm
-    /// scan never reads whole archives. Without one, only the digest of every
+    /// scan never hashes whole archives. Without one, only the digest of every
     /// compressed byte can prove the file is unchanged. Each check uses a
     /// single handle because opening files dominates this path on Windows.
-    fn codex_archive_matches(path: &Path, cached: &Self) -> Option<bool> {
-        let mut file = File::open(path).ok()?;
-        let metadata = file.metadata().ok()?;
-        let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        if (metadata.len(), modified.as_nanos() as u64) != (cached.size, cached.modified_ns)
-            || compute_sample_hashes_from_file(&mut file, cached.size)? != cached.sample_hashes
+    fn codex_archive_matches(
+        path: &Path,
+        mut archive: CodexArchiveReader,
+        cached: &Self,
+    ) -> Option<bool> {
+        let opened = archive.opened.as_ref()?;
+        let modified = opened.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        if (opened.len(), modified.as_nanos() as u64) != (cached.size, cached.modified_ns)
+            || compute_sample_hashes_from_file(&mut archive.file, cached.size)?
+                != cached.sample_hashes
         {
             return Some(false);
         }
-        // Read the generation last so it covers the samples.
-        let related = codex_archive_related(path, &file);
-        Some(
-            cached.related_files == related
-                && (related.len() > 1 || Self::from_codex_path(path).as_ref() == Some(cached)),
-        )
+        if archive.generation.is_none() {
+            return Some(Self::digest_codex_archive(path, archive).as_ref() == Some(cached));
+        }
+        Some(cached.related_files == codex_archive_related(path, archive.generation))
     }
 
     fn codex_path_matches(path: &Path, cached: &Self) -> bool {
         if crate::sessions::utils::is_zst_path(path) {
-            return Self::codex_archive_matches(path, cached).unwrap_or(false);
+            return CodexArchiveReader::open(path)
+                .ok()
+                .and_then(|archive| Self::codex_archive_matches(path, archive, cached))
+                .unwrap_or(false);
         }
         if primary_fingerprint_matches(path, cached) != Some(true) {
             return false;
@@ -1281,6 +1294,7 @@ impl SourceFingerprint {
 pub(crate) struct CodexArchiveReader {
     file: File,
     opened: Option<fs::Metadata>,
+    generation: Option<RelatedFileFingerprint>,
     bytes_read: u64,
     crc: u32,
 }
@@ -1290,6 +1304,7 @@ impl CodexArchiveReader {
         let file = File::open(path)?;
         Ok(Self {
             opened: file.metadata().ok(),
+            generation: codex_archive_generation(path, &file),
             file,
             bytes_read: 0,
             crc: 0,
@@ -1338,9 +1353,12 @@ fn codex_archive_limit_fingerprint(path: &Path) -> RelatedFileFingerprint {
 
 /// Virtual inputs to an archive fingerprint. The generation is absent where the
 /// filesystem reports no change time.
-fn codex_archive_related(path: &Path, file: &File) -> Vec<RelatedFileFingerprint> {
+fn codex_archive_related(
+    path: &Path,
+    generation: Option<RelatedFileFingerprint>,
+) -> Vec<RelatedFileFingerprint> {
     let mut related = vec![codex_archive_limit_fingerprint(path)];
-    related.extend(codex_archive_generation(path, file));
+    related.extend(generation);
     related
 }
 
@@ -15332,6 +15350,52 @@ mod tests {
             );
             assert!(!codex_snapshot_matches(path, &cached.fingerprint));
         }
+    }
+
+    #[test]
+    fn codex_archive_rewritten_after_its_last_read_is_not_admitted() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        let mut bytes = vec![b'a'; 500_000];
+        fs::write(&path, &bytes).unwrap();
+        let mtime = path.metadata().unwrap().modified().unwrap();
+        let mut archive = CodexArchiveReader::open(&path).unwrap();
+        std::io::copy(&mut archive, &mut std::io::sink()).unwrap();
+
+        // Byte 50,000 sits between sample windows.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        bytes[50_000] = b'b';
+        let mut writer = OpenOptions::new().write(true).open(&path).unwrap();
+        writer.write_all(&bytes).unwrap();
+        writer.set_modified(mtime).unwrap();
+        drop(writer);
+        assert!(SourceFingerprint::from_codex_archive(&path, archive).is_none());
+    }
+
+    #[test]
+    fn codex_archives_without_a_change_time_compare_the_digest() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        let mut bytes = vec![b'a'; 500_000];
+        fs::write(&path, &bytes).unwrap();
+        let mtime = path.metadata().unwrap().modified().unwrap();
+        let open = || {
+            let mut archive = CodexArchiveReader::open(&path).unwrap();
+            archive.generation = None;
+            archive
+        };
+        let cached = SourceFingerprint::digest_codex_archive(&path, open()).unwrap();
+        assert_eq!(cached.related_files.len(), 1);
+        let matches = || SourceFingerprint::codex_archive_matches(&path, open(), &cached);
+        assert_eq!(matches(), Some(true));
+
+        // Byte 50,000 sits between sample windows, so only the digest differs.
+        bytes[50_000] = b'b';
+        let mut writer = OpenOptions::new().write(true).open(&path).unwrap();
+        writer.write_all(&bytes).unwrap();
+        writer.set_modified(mtime).unwrap();
+        drop(writer);
+        assert_eq!(matches(), Some(false));
     }
 
     #[test]

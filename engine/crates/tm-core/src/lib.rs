@@ -27990,7 +27990,7 @@ mod tests {
         let mut unread = cached.clone();
         unread.content_hash = [7; 32];
         assert!(unchanged(&unread));
-        // Without a change time the digest still decides.
+        // An entry stored without a generation is not trusted.
         unread.related_files.truncate(1);
         assert!(!unchanged(&unread));
 
@@ -28049,9 +28049,8 @@ mod tests {
             current.fingerprint,
             message_cache::SourceFingerprint::from_codex_path(&path).unwrap()
         );
-        // The decoded-size limit, then the file generation.
-        let related = &current.fingerprint.related_files;
-        assert_eq!((related.len(), related[0].content_hash), (2, [0; 32]));
+        // The decoded-size limit comes first.
+        assert_eq!(current.fingerprint.related_files[0].content_hash, [0; 32]);
 
         // Earlier versions stored SHA-256 beside the same all-zero limit marker
         // and no file generation.
@@ -28151,8 +28150,7 @@ mod tests {
         assert!(message_cache::SourceFingerprint::from_codex_archive(&path, unread).is_none());
 
         // An equal-size in-place overwrite with restored mtime must not bind the
-        // bytes already read to the new file. Unix ctime rejects it outright.
-        // Elsewhere the digest of the old bytes misses on the next check.
+        // bytes already read to the new file.
         {
             let in_place = read_archive();
             let orig_mtime = path.metadata().unwrap().modified().unwrap();
@@ -28166,15 +28164,9 @@ mod tests {
                 writer.write_all(&mutated).unwrap();
                 writer.set_modified(orig_mtime).unwrap();
             }
-            let stale = message_cache::SourceFingerprint::from_codex_archive(&path, in_place);
-            #[cfg(unix)]
-            assert!(stale.is_none());
-            if let Some(stale) = stale {
-                assert!(matches!(
-                    message_cache::SourceFingerprint::check_codex_path(&path, Some(&stale)),
-                    Some(message_cache::FingerprintStatus::Changed(_))
-                ));
-            }
+            assert!(
+                message_cache::SourceFingerprint::from_codex_archive(&path, in_place).is_none()
+            );
             // Restore valid bytes before the next scan assertion below.
             mutated[0] ^= 0xff;
             std::fs::write(&path, &mutated).unwrap();
