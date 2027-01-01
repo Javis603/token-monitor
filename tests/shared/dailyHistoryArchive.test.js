@@ -1626,6 +1626,64 @@ test('Fx retains the concrete model total when one of two sessions disappears', 
   assert.equal(historyFrom(graphFromDailyHistoryArchive([], next)).daily[0].tokens, 300);
 });
 
+test('Fx live reconciliation preserves components for retained models and updates changed models', () => {
+  const date = '2026-07-18';
+  let saved = captureLiveDailyHistory({}, {
+    totalTokens: 100, clients: { fx: 100 }, clientModels: { fx: { retained: 100 } },
+    models: { retained: 100 }, outputTokens: 20, clientOutputs: { fx: 20 },
+    modelOutputs: { retained: 20 }, capabilities: { tokenComponents: true }
+  }, { todayKey: date });
+  for (const output of [5, 10]) {
+    saved = captureDailyHistoryArchive(saved, graph(date, [
+      { ...client('fx', 'fresh', 0, 0, 1), tokens: { input: 45, output } }
+    ]));
+    const summary = saved.liveDays[date].componentSummary;
+    assert.equal(summary.outputTokens, 20 + output);
+    assert.equal(summary.perClient.fx.outputTokens, 20 + output);
+    assert.equal(summary.perModel.retained.outputTokens, 20);
+    assert.equal(summary.perModel.fresh.outputTokens, output);
+    assert.equal(summary.unclassifiedTokens || 0, 0);
+  }
+});
+
+test('Fx can retain shared model buckets without inferring their individual client splits', () => {
+  const date = '2026-07-18';
+  const saved = captureLiveDailyHistory({}, {
+    totalTokens: 100, clients: { fx: 50, codex: 50 },
+    clientModels: { fx: { a: 20, b: 30 }, codex: { a: 30, b: 20 } },
+    models: { a: 50, b: 50 }, outputTokens: 20, clientOutputs: { fx: 12, codex: 8 },
+    modelOutputs: { a: 5, b: 15 }, capabilities: { tokenComponents: true }
+  }, { todayKey: date });
+  const next = captureDailyHistoryArchive(saved, graph(date, [
+    { ...client('fx', 'fresh', 0, 0, 1), tokens: { input: 10, output: 5 } }
+  ]));
+  const summary = next.liveDays[date].componentSummary;
+  assert.equal(summary.outputTokens, 25);
+  assert.equal(summary.perClient.fx.outputTokens, 17);
+  assert.equal(summary.perClient.codex.outputTokens, 8);
+  assert.equal(summary.perModel.a.outputTokens, 5);
+  assert.equal(summary.perModel.b.outputTokens, 15);
+});
+
+test('small Fx model growth cannot erase a missing log from the archive or live overlay', () => {
+  const date = '2026-07-18';
+  const original = captureDailyHistoryArchive({}, graph(date, [
+    client('fx', 'fx-unknown', 120, 0, 0), client('fx', 'named', 100, 0, 1)
+  ]));
+  let saved = captureLiveDailyHistory(original, {
+    totalTokens: 220, clients: { fx: 220 }, clientModels: { fx: { 'fx-unknown': 120, named: 100 } }
+  }, { todayKey: date });
+  for (const named of [110, 110, 230]) {
+    saved = captureDailyHistoryArchive(saved, graph(date, [client('fx', 'named', named, 0, 2)]));
+    for (const day of [saved.days[date], saved.liveDays[date]]) {
+      const rows = Object.values(day.observations);
+      assert.equal(rows.find(row => row.modelId === 'named').tokens, named);
+      assert.equal(rows.find(row => row.modelId === 'fx-unknown')?.tokens, named === 110 ? 120 : undefined);
+    }
+    assert.equal(historyFrom(graphFromDailyHistoryArchive([], saved)).daily[0].tokens, 230);
+  }
+});
+
 test('a smaller Fx scan cannot claim unrelated provisional usage', () => {
   const date = '2026-07-18';
   const old = captureDailyHistoryArchive({}, graph(date, [
@@ -1652,6 +1710,10 @@ test('Fx keeps the unclaimed remainder on its own day and leaves a legacy snapsh
   const snapshot = captureDailyHistoryArchive({}, graph(todayKey, [
     client('fx', 'fx-unknown', 25, 1, 1, { providerId: 'zai' })
   ]), options);
-  const both = captureDailyHistoryArchive(snapshot, graph(todayKey, [client('fx', 'resolved', 90, 1, 1)]), options);
+  const live = captureLiveDailyHistory(snapshot, {
+    totalTokens: 25, clients: { fx: 25 }, clientModels: { fx: { 'fx-unknown': 25 } }
+  }, options);
+  const both = captureDailyHistoryArchive(live, graph(todayKey, [client('fx', 'resolved', 90, 1, 1)]), options);
+  assert.equal(Object.keys(both.calendars.UTC.liveDays[todayKey].observations).length, 2);
   assert.equal(historyFrom(graphFromDailyHistoryArchive([], both, options)).daily[0].tokens, 115);
 });

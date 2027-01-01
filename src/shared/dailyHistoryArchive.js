@@ -362,18 +362,27 @@ function reconcileQoderLiveDay(liveDay, scanned) {
 // Fx can replace a provisional delta with a named model. Once attributed,
 // a daily row combines sessions without their IDs. A smaller rescan can
 // mean a missing log, so keep the usual maximum for each retained model.
-function reconcileFxDay(day, incoming, { live = false } = {}) {
+function reconcileFxDay(day, incoming, { live = false, archived = day } = {}) {
   const previous = clientObservations(day.observations, 'fx');
   if (live && !previous.length) return day;
   const next = new Map(previous);
-  const attributed = incoming.some(([key, row]) => row.modelId !== 'fx-unknown'
-    && row.tokens > num(day.observations[key]?.tokens));
-  if (attributed) {
-    for (const [key, row] of previous) {
-      // The legacy snapshot fallback is identified as zai. It can coexist
-      // with a native log for the same session.
-      if (row.modelId === 'fx-unknown' && (!row.providerId || row.providerId === 'unknown')) next.delete(key);
-    }
+  const provisional = previous.find(([, row]) => row.modelId === 'fx-unknown');
+  if (provisional) {
+    const [key, row] = provisional;
+    // Live observations omit the provider and message count. Recover them
+    // from a matching graph row so a legacy zai snapshot stays independent.
+    const source = archived.observations[key]?.tokens === row.tokens ? archived.observations[key] : row;
+    const named = incoming.filter(([, model]) => model.modelId !== 'fx-unknown' && model.tokens > 0);
+    const growth = named.reduce((sum, [id, model]) =>
+      sum + Math.max(0, model.tokens - num(next.get(id)?.tokens)), 0);
+    const remaining = incoming.find(([id]) => id === key)?.[1];
+    // A missing log is not evidence of attribution. Require enough growth
+    // to cover the missing balance, except when a new model replaces an old
+    // request-counting snapshot or splits an unknown-only day across dates.
+    const migration = named.some(([id]) => !next.has(id))
+      && (source.messages > 0 || (previous.length === 1 && remaining !== undefined));
+    if ((!source.providerId || source.providerId === 'unknown') && growth > 0
+      && (growth + num(remaining?.tokens) >= row.tokens || migration)) next.delete(key);
   }
   for (const [key, row] of incoming) {
     if (shouldReplaceObservation(next.get(key), row)) next.set(key, row);
@@ -406,32 +415,44 @@ function replaceLiveClient(liveDay, client, previous, incoming) {
     .filter(row => row.client !== client && row.tokens > 0).map(row => row.modelId));
   const perModel = { ...summary.perModel };
   let remainder = savedClient || {};
+  let replacement = {};
   let sharedModel;
-  for (const [, row] of previous) {
+  let unknownShared = 0;
+  for (const [key, row] of previous) {
     if (row.tokens === 0) continue;
+    // Retained live rows have their components only in the saved summary.
+    const retained = observations[key] === row;
     const shared = otherModels.has(row.modelId);
     if (shared && !row.tokenComponentsAvailable) {
-      if (sharedModel) return unresolved;
-      sharedModel = row;
+      unknownShared++;
+      if (!retained) sharedModel = row;
       continue;
     }
-    const removed = shared ? row : perModel[row.modelId];
-    remainder = adjust(remainder, removed);
-    if (shared) perModel[row.modelId] = adjust(perModel[row.modelId], removed);
+    const components = shared ? row : perModel[row.modelId];
+    remainder = adjust(remainder, components);
+    if (retained) {
+      replacement = adjust(replacement, undefined, components);
+      continue;
+    }
+    if (shared) perModel[row.modelId] = adjust(perModel[row.modelId], components);
     else delete perModel[row.modelId];
   }
   // After accounting for known models, one shared model owns the remaining
   // client components. Two unresolved shared models cannot be split safely.
   if (sharedModel) {
     const values = Object.values(remainder);
-    if (values.some(value => value < 0) || values.reduce((sum, value) => sum + value, 0) > sharedModel.tokens) {
+    if (unknownShared > 1 || values.some(value => value < 0)
+      || values.reduce((sum, value) => sum + value, 0) > sharedModel.tokens) {
       return unresolved;
     }
     perModel[sharedModel.modelId] = adjust(perModel[sharedModel.modelId], remainder);
+  } else if (unknownShared) {
+    // All unresolved shared models stayed in place. Only their sum is needed.
+    replacement = adjust(replacement, undefined, remainder);
   }
   if (Object.values(perModel).some(model => Object.values(model).some(value => value < 0))) return unresolved;
-  let replacement = {};
-  for (const [, row] of incoming) {
+  for (const [key, row] of incoming) {
+    if (liveDay.observations[key] === row) continue;
     perModel[row.modelId] = adjust(perModel[row.modelId], undefined, row);
     replacement = adjust(replacement, undefined, row);
   }
@@ -506,7 +527,9 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
     // owns its price (including explicit zero). Keep archive-only usage and
     // richer live metadata, but do not let an older live cost undo repricing.
     let liveDay = archive.liveDays?.[date];
-    if (liveDay && fx.length) liveDay = archive.liveDays[date] = reconcileFxDay(liveDay, fx, { live: true });
+    if (liveDay && fx.length) {
+      liveDay = archive.liveDays[date] = reconcileFxDay(liveDay, fx, { live: true, archived: previous });
+    }
     if (liveDay && reconciledQoder) {
       liveDay = archive.liveDays[date] = reconcileQoderLiveDay(liveDay, incoming.observations);
     }

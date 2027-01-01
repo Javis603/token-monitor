@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use tm_core::scanner::{scan_all_clients_with_scanner_settings, ScannerSettings};
+use tm_core::scanner::{pi_roam_roots, scan_all_clients_with_scanner_settings, ScannerSettings};
 use tm_core::sessions::pi_roam::parse_pi_roam_store;
 use tm_core::{
     parse_local_clients, parse_local_unified_messages_with_pricing, ClientId, LocalParseOptions,
@@ -16,6 +16,25 @@ const SESSION: &str = "01a2a8b5-9759-7720-8710-bd6a984e29f6";
 /// The kind of ID Pi Roam gives a provider that a person configured.
 const PROVIDER_ID: &str = "01a2a8b5-9768-7720-8710-bd7d9f30dd7f";
 const START: i64 = 1_798_126_802_886;
+
+#[test]
+#[serial_test::serial]
+fn blank_xdg_data_home_uses_the_default_pi_roam_root() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path();
+    let root = home.join(".local/share/pi/pis");
+    fs::create_dir_all(&root).unwrap();
+    for value in ["", "   "] {
+        let _env = EnvGuard::set(&[
+            ("XDG_DATA_HOME", std::ffi::OsStr::new(value)),
+            ("LOCALAPPDATA", home.as_os_str()),
+        ]);
+        assert_eq!(
+            pi_roam_roots(home.to_str().unwrap(), true),
+            std::slice::from_ref(&root)
+        );
+    }
+}
 
 fn store_path(home: &Path, pi: &str) -> PathBuf {
     home.join("Library/Application Support/Pi/pis")

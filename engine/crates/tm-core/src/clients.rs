@@ -150,7 +150,9 @@ impl PathRoot {
             PathRoot::XdgData => {
                 if use_env_roots {
                     std::env::var("XDG_DATA_HOME")
-                        .unwrap_or_else(|_| join_home(home_dir, ".local/share"))
+                        .ok()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_else(|| join_home(home_dir, ".local/share"))
                 } else {
                     join_home(home_dir, ".local/share")
                 }
