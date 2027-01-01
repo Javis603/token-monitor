@@ -775,6 +775,7 @@ test('settings sync updates account panels before reading their connection summa
 test('startup and settings pushes load slot lists with no mounted Settings panels', async () => {
   const { context, source, vm, calls } = rendererSlotContext({ limits: { providers: [] } });
   context.window.tokenMonitor.getSettings = async () => context.state.settings;
+  context.legacyAccountOwners = {};
   const start = source.indexOf('  state.settings = await window.tokenMonitor.getSettings();', source.indexOf('async function init()'));
   const end = source.indexOf('  // Local appearance', start);
   await vm.runInContext(`(async () => { ${source.slice(start, end)} })()`, context);
