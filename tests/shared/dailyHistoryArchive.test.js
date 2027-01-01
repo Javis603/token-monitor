@@ -1782,6 +1782,29 @@ test('Fx retires a pre-4.29 snapshot when the first session scan was provisional
   }
 });
 
+test('Fx retains the unknown legacy floor across repeated identical named scans', () => {
+  const date = '2026-07-18';
+  const legacy = captureDailyHistoryArchive({}, graph(date, [
+    client('fx', 'fx-unknown', 120, 0, 1, { providerId: 'unknown' }),
+    client('fx', 'named', 100, 1, 1)
+  ]));
+  const saved = captureLiveDailyHistory(legacy, {
+    totalTokens: 220, costUsd: 1, clients: { fx: 220 }, clientCosts: { fx: 1 },
+    clientModels: { fx: { 'fx-unknown': 120, named: 100 } },
+    models: { 'fx-unknown': 120, named: 100 }
+  }, { todayKey: date });
+
+  const first = rescanFx(saved, [fxRow('B', 'named', 100)]);
+  for (const day of [first.days[date], first.liveDays[date]]) {
+    assert.equal(Object.values(day.observations).reduce((sum, row) => sum + row.tokens, 0), 220);
+  }
+
+  const second = rescanFx(first, [fxRow('B', 'named', 100)]);
+  for (const day of [second.days[date], second.liveDays[date]]) {
+    assert.equal(Object.values(day.observations).reduce((sum, row) => sum + row.tokens, 0), 220);
+  }
+});
+
 function promotedFxDay() {
   const initial = rescanFx({}, [fxRow('A', 'fx-unknown', 120), fxRow('B', 'named', 300, 30)]);
   const saved = captureLiveDailyHistory(initial, {
