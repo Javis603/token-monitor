@@ -360,9 +360,9 @@ function animateCandles() {
 }
 
 function revealHeatmapEntry() {
-  els.heatmap?.querySelectorAll('[data-motion-hidden]').forEach(cell => {
-    cell.removeAttribute('data-motion-hidden');
-    cell.removeAttribute('opacity');
+  els.heatmap?.querySelectorAll('[data-motion-hidden]').forEach(column => {
+    column.removeAttribute('data-motion-hidden');
+    column.removeAttribute('opacity');
   });
   els.heatmap?.classList.remove('is-motion-pending');
 }
@@ -382,11 +382,9 @@ function animateHeatmapEntry() {
       els.heatmap.classList.remove('is-motion-pending');
       return;
     }
-    if (!document.hasFocus()) {
-      window.addEventListener('focus', startWhenVisible, { once: true });
-      return;
-    }
-    if (refreshRunning) {
+    // The document reports visible before the window is first shown, and a shown
+    // window may never get focus. Main reveals it once the Dashboard is ready.
+    if (!dashboardReady || refreshRunning) {
       setTimeout(startWhenVisible, 16);
       return;
     }
@@ -420,27 +418,23 @@ function animateHeatmapEntry() {
         return;
       }
 
-      const cells = Array.from(els.heatmap.querySelectorAll('.heat-base-layer .heat'));
-      if (!cells.length) {
+      const columns = Array.from(els.heatmap.querySelectorAll('.heat-base-layer .heat-column'));
+      if (!columns.length) {
         els.heatmap.classList.remove('is-motion-pending');
         return;
       }
-      const columns = cells.map((cell) => Number(cell.getAttribute('x') || 0));
-      const first = Math.min(...columns);
-      const last = Math.max(...columns);
-      const delaySpan = HEATMAP_MOTION_MS - HEAT_CELL_MOTION_MS;
-      cells.forEach((cell, index) => {
-        const position = last > first ? (columns[index] - first) / (last - first) : 0;
-        const animation = cell.animate([{ opacity: 0 }, { opacity: 1 }], {
+      const columnDelay = (HEATMAP_MOTION_MS - HEAT_CELL_MOTION_MS) / Math.max(1, columns.length - 1);
+      columns.forEach((column, index) => {
+        const animation = column.animate([{ opacity: 0 }, { opacity: 1 }], {
           duration: HEAT_CELL_MOTION_MS,
-          delay: position * delaySpan,
+          delay: index * columnDelay,
           easing: 'ease',
           fill: 'both'
         });
         animation.finished.then(() => {
-          if (!cell.isConnected) return;
-          cell.removeAttribute('data-motion-hidden');
-          cell.removeAttribute('opacity');
+          if (!column.isConnected) return;
+          column.removeAttribute('data-motion-hidden');
+          column.removeAttribute('opacity');
           animation.cancel();
         }).catch(() => {});
       });

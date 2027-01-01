@@ -2033,7 +2033,7 @@ html.native-high-contrast .dash-stage {
   scrollbar-width: none;
 }
 .dash-heatmap-wrap::-webkit-scrollbar { display: none; }
-.dash-heatmap-wrap.is-motion-pending .heat-base-layer .heat,
+.dash-heatmap-wrap.is-motion-pending .heat-base-layer .heat-column,
 .dash-heatmap-wrap.is-motion-pending .iso-col { opacity: 0; }
 
 .dash-heatmap { display: block; width: 100%; height: auto; overflow: visible; }
