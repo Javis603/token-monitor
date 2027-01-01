@@ -220,14 +220,14 @@ test('all-time pulls remain bound to the source generation of the requested snap
   assert.doesNotMatch(main, /stats: visibleStats\b/);
   assert.match(
     main,
-    /ipcMain\.handle\('stats:allTimeSessions',[\s\S]*?const source = hubModeGeneration;[\s\S]*?rendererAllTimeSessions\(rendererSnapshots\.get\(snapshotId, source\)\)[\s\S]*?return source === hubModeGeneration \? sessions : null;/
+    /ipcMain\.handle\('stats:allTimeSessions',[\s\S]*?const source = hubModeGeneration;[\s\S]*?rendererAllTimeSessions\(\s*rendererSnapshots\.get\(snapshotId, source\), snapshotId, rendererSnapshots\.getDetails\(snapshotId, source\)\)[\s\S]*?return source === hubModeGeneration \? sessions : null;/
   );
-  assert.match(main, /createRendererSnapshots\(\{ source: \(\) => hubModeGeneration, replayFor: localSnapshotReplay \}\)/);
+  assert.match(main, /createRendererSnapshots\(\{\s*source: \(\) => hubModeGeneration,\s*replayFor: localSnapshotReplay,/);
 });
 
 test('the pulled list completes its snapshot with the local record that snapshot was built with', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const pull = main.match(/function rendererAllTimeSessions\(stats\) \{([\s\S]*?)\n\}\n/);
+  const pull = main.match(/function rendererAllTimeSessions\(stats, snapshotId, sideChats\) \{([\s\S]*?)\n\}\n/);
   assert.ok(pull, 'rendererAllTimeSessions exists');
   // The live record moves on between publishes; reading it here would show a
   // newer local list under the older snapshot's totals.

@@ -2041,6 +2041,7 @@ function renderQuotas(overview) {
 
 function sessionGroupBadgeLabel(s) {
   if (!s) return '';
+  if (s.sideChatCount > 0) return s.groupDetail;
   if (s.subagentCount > 0) return t('sessions.subagentCount', { count: s.subagentCount });
   if (s.groupKind === 'background-review' && s.groupCount > 0) {
     return t('sessions.backgroundReviewCount', { count: s.groupCount });
@@ -3852,6 +3853,7 @@ function drawerGroupMembers(session) {
   const days = dates.map(ms => Number.isFinite(ms) ? date.format(ms) : '');
   const commonDay = days.every(day => day === days[0]) ? days[0] : '';
   const main = [];
+  const sideChats = [];
   const members = [];
   rows.forEach((row, index) => {
     const activity = days[index] ? time.format(dates[index]) : '—';
@@ -3863,7 +3865,8 @@ function drawerGroupMembers(session) {
       !commonModel && model(row)
     ].filter(label => label && label !== title);
     const meta = [...new Set(metadata)].join(' · ');
-    const target = session.subagentGroup && row.groupRole === 'main' ? main : members;
+    const target = row.groupRole === 'side-chat' ? sideChats
+      : session.subagentGroup && row.groupRole === 'main' ? main : members;
     target.push(`<button type="button" class="dash-drawer-member-row" data-drawer-member-idx="${index}">`
       + '<span class="dash-member-name">'
       + (title ? `<span class="dash-drawer-member-title">${escapeHtml(title)}</span>` : '')
@@ -3873,13 +3876,14 @@ function drawerGroupMembers(session) {
       + `<span>${escapeHtml(formatCompact(row.totalTokens))}</span>`
       + `<span class="dash-drawer-member-cost">${escapeHtml(formatCost(row.costUsd, row.unpricedTokens))}</span></button>`);
   });
-  const heading = session.subagentGroup && members.length
-    ? [t('sessions.subagent'), session.subagentCount].filter(Boolean).join(' · ') : '';
+  const heading = (label, count) => `<div class="dash-drawer-section-title">${escapeHtml(`${t(label)} · ${count}`)}</div>`;
   return '<div class="dash-drawer-members">'
     + (commonModel || commonDay ? `<div class="dash-member-summary"><span>${escapeHtml(commonModel || '')}</span><span>${escapeHtml(commonDay)}</span></div>` : '')
     + `<div class="dash-member-columns"><span>${escapeHtml(t('dashboard.sessions.lastActivity'))}</span>`
     + `<span>${escapeHtml(t('dashboard.heatmap.tokens'))}</span><span>${escapeHtml(t('dashboard.hero.cost'))}</span></div>`
-    + main.join('') + (heading ? `<div class="dash-drawer-section-title">${escapeHtml(heading)}</div>` : '')
+    + main.join('')
+    + (sideChats.length ? heading('sessions.sideChat', session.sideChatCount) + sideChats.join('') : '')
+    + (session.subagentGroup && members.length ? heading('sessions.subagent', session.subagentCount) : '')
     + members.join('') + '</div>';
 }
 
@@ -5046,6 +5050,7 @@ function renderNow() {
     sessionLabels: {
       subagent: t('sessions.subagent'),
       subagentCount: (count) => t('sessions.subagentCount', { count }),
+      sideChatCount: (count) => count === 1 ? t('sessions.sideChat') : t('sessions.sideChatCount', { count }),
       backgroundReviews: t('sessions.backgroundReviews'),
       backgroundReviewCount: (count) => t('sessions.backgroundReviewCount', { count }),
       grokBot: t('sessions.grokBot'),

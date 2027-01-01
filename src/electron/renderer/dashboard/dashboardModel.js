@@ -1144,6 +1144,7 @@
    *   labels?: {
    *     subagent?: string,
    *     subagentCount?: (count: number) => string,
+   *     sideChatCount?: (count: number) => string,
    *     backgroundReviews?: string,
    *     backgroundReviewCount?: (count: number) => string,
    *     grokBot?: string,
@@ -1341,6 +1342,7 @@
         backgroundReview: backgroundReview || undefined,
         subagent: subagent || undefined,
         subagentLabel: subagent ? (labels.subagent || 'Subagent') : undefined,
+        sideChatParentId: String(session.sideChatParentId || ''),
         parentKey: rawParentKey,
         rawParentKey,
         canonicalParentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
@@ -1370,6 +1372,7 @@
         sortBy: 'recent',
         subagents: {
           countLabel: typeof labels.subagentCount === 'function' ? labels.subagentCount : undefined,
+          sideChatCountLabel: labels.sideChatCount,
           includeModelTooltip: false
         },
         backgroundReviews: {
@@ -1470,6 +1473,7 @@
           context: isSubagentGroup ? mainMember.context : null,
           promptCache: isSubagentGroup ? mainMember.promptCache : null,
           subagentCount: isSubagentGroup ? Math.max(0, n(grouped.subagentCount)) : 0,
+          ...(grouped.sideChatCount > 0 && { sideChatCount: grouped.sideChatCount }),
           // A root whose own parent is not listed is still delegated work.
           isSubagent: Boolean(grouped.subagentLabel),
           backgroundReview: groupKind === 'background-review',
@@ -2714,6 +2718,7 @@
             isActive: Boolean(s.isActive),
             context: s.context || null,
             subagentCount: Math.max(0, n(s.subagentCount)),
+            ...(s.sideChatCount > 0 && { sideChatCount: s.sideChatCount }),
             groupCount: Math.max(0, n(s.groupCount)),
             groupKind: String(s.groupKind || ''),
             groupDetail: String(s.groupDetail || ''),

@@ -482,6 +482,7 @@
       parentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
       subagent: subagent || undefined,
       subagentLabel: subagent ? options.subagentLabel || 'Subagent' : undefined,
+      sideChatParentId: textValue(session.sideChatParentId),
       backgroundReview: isBackgroundReviewSession(session) || undefined,
       sortTime: sessionTimestampValue(session),
       title: `${clientLabel} session ${sessionIdLabel(session?.sessionId || key)}`
@@ -638,6 +639,7 @@
           backgroundReview: backgroundReview || undefined,
           subagent: subagent || undefined,
           subagentLabel: subagent ? subagentLabel : undefined,
+          sideChatParentId: textValue(session.sideChatParentId),
           parentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
           grokBot: grokBot || undefined,
           sortTime: sessionTimestampValue(session),
@@ -692,7 +694,7 @@
     for (const row of list) {
       if (!eligible(row)) continue;
       const id = sessionConversationIdentity(row);
-      if (row.parentKey || row.t3ParentThreadId || identities.has(id)) { needsGrouping = true; break; }
+      if (row.parentKey || row.t3ParentThreadId || row.sideChatParentId || identities.has(id)) { needsGrouping = true; break; }
       identities.add(id);
     }
     if (!needsGrouping) return list;
@@ -702,7 +704,13 @@
     // keys or pretending a continuation is a delegated child.
     const identity = sessionConversationIdentity;
     const aliases = new Map();
+    const nativeParents = new Map();
+    const nativeOwnerKey = (row, id) => row.sourceDevice?.ambiguous ? '' : JSON.stringify([row.sourceDevice?.deviceId || '', id.toLowerCase()]);
     for (const row of byKey.values()) {
+      if (row.client === 'codex' && row.nativeSessionId) {
+        const key = nativeOwnerKey(row, row.nativeSessionId);
+        if (key && (!nativeParents.has(key) || row.key < nativeParents.get(key))) nativeParents.set(key, row.key);
+      }
       const id = identity(row);
       const previous = aliases.get(id);
       if (!previous || row.key.localeCompare(previous.key) < 0) aliases.set(id, row);
@@ -717,13 +725,19 @@
     };
     const parentLinks = new Map();
     const conflicts = new Set();
+    const sideChats = new Set();
     for (const row of byKey.values()) {
-      const parentKey = parentKeyOf(row);
+      const delegatedParent = parentKeyOf(row);
+      // Paged data can revise ownership after a local catalog lookup. Bind the
+      // display link only when both currently visible rows share their owner.
+      const sideParent = !delegatedParent && row.sideChatParentId && nativeParents.get(nativeOwnerKey(row, row.sideChatParentId));
+      const parentKey = delegatedParent || sideParent;
       if (!parentKey) continue;
       const id = identity(row);
       const parent = byKey.get(parentKey);
       const link = parent ? identity(parent) : parentKey;
       if (link === id) continue;
+      if (sideParent) sideChats.add(id);
       if (parentLinks.has(id) && parentLinks.get(id).link !== link) conflicts.add(id);
       else parentLinks.set(id, { link, parentKey, subagentLabel: row.subagentLabel });
     }
@@ -758,7 +772,8 @@
     return list
       .filter(row => !grouped.has(row?.key))
       .map(row => children.has(row?.key) ? subagentGroupRow(row, children.get(row.key), options,
-        conflicts.has(identity(row)), conflicts.has(identity(row)) ? undefined : parentLinks.get(identity(row))?.subagentLabel) : row);
+        conflicts.has(identity(row)), conflicts.has(identity(row)) ? undefined : parentLinks.get(identity(row))?.subagentLabel,
+        sideChats) : row);
   }
 
   // The group row is the parent's own row with the group's totals: members are
@@ -769,20 +784,27 @@
     return row.client === 'codex' && row.nativeSessionId ? `codex:${row.nativeSessionId}` : row.key;
   }
 
-  function subagentGroupRow(parent, members, options, splitIdentity = false, rootSubagentLabel) {
+  function subagentGroupRow(parent, members, options, splitIdentity, rootSubagentLabel, sideChats) {
     const sameConversation = row => sessionConversationIdentity(row) === sessionConversationIdentity(parent);
     const all = [parent, ...members];
     const main = all.filter(sameConversation).sort((a, b) => finiteNumber(b.sortTime) - finiteNumber(a.sortTime));
     const ordered = all.filter(row => !sameConversation(row)).sort((a, b) => finiteNumber(b.sortTime) - finiteNumber(a.sortTime));
-    const groupRows = [...main, ...ordered].map(row => ({ ...row, groupRole: sameConversation(row) ? 'main' : 'subagent' }));
-    const subagentCount = new Set(ordered.map(sessionConversationIdentity)).size;
+    const childIdentities = new Set(ordered.map(sessionConversationIdentity));
+    const sideChatCount = [...childIdentities].filter(id => sideChats.has(id)).length;
+    const groupRows = [
+      ...main.map(row => ({ ...row, groupRole: 'main' })),
+      ...ordered.map(row => ({ ...row, groupRole: sideChats.has(sessionConversationIdentity(row)) ? 'side-chat' : 'subagent' }))
+    ];
+    const subagentCount = childIdentities.size - sideChatCount;
     const value = groupRows.reduce((sum, row) => sum + finiteNumber(row.value), 0);
     const cost = groupRows.reduce((sum, row) => sum + finiteNumber(row.cost), 0);
     const unpricedTokens = groupRows.reduce((sum, row) => sum + finiteNumber(row.unpricedTokens), 0);
     const activityState = ['running', 'waiting'].find(state => groupRows.some(row => row.activityState === state))
       || parent.activityState;
-    const countLabel = subagentCount === 0 ? '' : (typeof options.countLabel === 'function'
-      ? options.countLabel(subagentCount) : `${subagentCount} subagents`);
+    const countLabel = [
+      subagentCount && (options.countLabel?.(subagentCount) || `${subagentCount} subagents`),
+      sideChatCount && (options.sideChatCountLabel?.(sideChatCount) || (sideChatCount === 1 ? 'Side chat' : `${sideChatCount} side chats`))
+    ].filter(Boolean).join(' · ');
     const id = `subagents:${sessionConversationIdentity(parent).replace(/^session:/, '')}${splitIdentity ? `:root:${encodeURIComponent(parent.key)}` : ''}`;
     // The model label and its tooltip describe the tokens the row shows, which
     // are the whole group's, so they are rebuilt from every member's models.
@@ -848,6 +870,7 @@
       usageMetrics,
       subagentCountLabel: countLabel,
       subagentCount,
+      ...(sideChatCount && { sideChatCount }),
       detail: display.activity ? '' : display.detail,
       groupDetail: countLabel,
       value,

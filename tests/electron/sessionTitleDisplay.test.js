@@ -9,6 +9,11 @@ const { withoutSessionTitles, withoutSessionTitleStats } = require('../../src/el
 const { createStatsPresentationCache } = require('../../src/electron/statsPublisher');
 const modelAliases = require('../../src/electron/modelAliasPresentation');
 const deviceSources = require('../../src/electron/sessionDeviceSources');
+const codexSideChats = {
+  ...require('../../src/electron/codexSideChats'),
+  desktopCodexSideChatParents: () => new Map(),
+  codexSideChatOptions: () => ({ local: true })
+};
 const { classifySettingsChange, usageConfigFromSettings } = require('../../src/electron/runtimeConfig');
 const { createUsageTransform } = require('../../src/shared/usage/usageTransform');
 
@@ -41,7 +46,7 @@ test('hiding titles copies display paths and leaves stored sessions and other me
 test('main presentation caches restore titles from the same snapshot when re-enabled', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const context = {
-    settings: {}, ...modelAliases, ...deviceSources, withoutSessionTitles, withoutSessionTitleStats,
+    settings: {}, ...modelAliases, ...deviceSources, ...codexSideChats, withoutSessionTitles, withoutSessionTitleStats,
     presentationCache: createStatsPresentationCache(), allTimeSessionsCache: createStatsPresentationCache(),
     snapshotLocalDevices: new WeakMap(), syncProvenanceActive: () => false,
     projectLimitStatsForDisplay: (value) => value, completeLocalSyncStats: (value) => value
@@ -81,7 +86,7 @@ test('saving the title preference immediately republishes Today and Home data fr
     settings: { sessionTitlesEnabled: false }, previousSettingsState: { sessionTitlesEnabled: true },
     latestStats: original, latestStatsSource: { generation: 1, identity: 'local' },
     hubModeGeneration: 1, currentHubStatsIdentity: () => 'local',
-    dashboardStatsPushWanted: () => false, mode: 'local', ...modelAliases, ...deviceSources, withoutSessionTitleStats,
+    dashboardStatsPushWanted: () => false, mode: 'local', ...modelAliases, ...deviceSources, ...codexSideChats, withoutSessionTitleStats,
     presentationCache: createStatsPresentationCache(), syncProvenanceActive: () => false,
     projectLimitStatsForDisplay: value => value,
     migrateCodexAdditionalLimits: noop, scheduleMacWidgetSnapshot: noop, captureMacWidgetProducerOwner: noop, pluginRuntime: null,

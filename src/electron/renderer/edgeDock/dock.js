@@ -2049,6 +2049,11 @@ function sessionsContainer(sessions, options = {}) {
       if (description.childElementCount) description.append(document.createTextNode(' · '));
       description.append(el('span', '', t('sessions.grokBotCount', { count: session.groupRows.length })));
     }
+    if (session.sideChatCount || session.groupRole === 'side-chat') {
+      if (description.childElementCount) description.append(document.createTextNode(' · '));
+      description.append(el('span', '', session.sideChatCount > 1
+        ? t('sessions.sideChatCount', { count: session.sideChatCount }) : t('sessions.sideChat')));
+    }
     if (age) {
       const node = el('span', 'edge-dock-session-age', shortAge);
       node.setAttribute('role', 'img');

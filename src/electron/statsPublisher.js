@@ -12,6 +12,7 @@ const providerPresentationPolicies = require('./renderer/limits/presentationPoli
 function createStatsPresentationCache() {
   const cache = new WeakMap();
   return {
+    invalidate(stats) { cache.delete(stats); },
     updateActivity(previous, next, project) {
       const hit = cache.get(previous);
       if (hit) cache.set(next, { key: hit.key, result: project(hit.result) });
@@ -161,10 +162,14 @@ function createRendererSnapshots(options = {}) {
 
   function remember(tag, stats) {
     const replay = options.replayFor?.(stats);
+    const previous = byId.get(tag.id);
+    // Keep captured detail data with the issued ID, even when activity
+    // replaces its stats object or the local accounting tree is replayed.
+    const details = previous ? previous.details : options.detailsFor?.(stats);
     byId.delete(tag.id);
     byId.set(tag.id, replay
-      ? { source: tag.source, ref: new WeakRef(stats), replay }
-      : { source: tag.source, stats });
+      ? { source: tag.source, ref: new WeakRef(stats), replay, details }
+      : { source: tag.source, stats, details });
     if (byId.size > limit) byId.delete(byId.keys().next().value);
   }
 
@@ -202,6 +207,10 @@ function createRendererSnapshots(options = {}) {
       const tag = tagFor(stats, projection);
       remember(tag, stats);
       return { ...copy, snapshot: { ...tag } };
+    },
+    getDetails(id, expectedSource) {
+      const entry = byId.get(id);
+      return entry && (expectedSource === undefined || entry.source === expectedSource) ? entry.details : undefined;
     },
     get(id, expectedSource) {
       const entry = byId.get(id);

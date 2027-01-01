@@ -3679,6 +3679,7 @@ function sessionPresentationOptions() {
       name: deviceBreakdownApi.deviceLabel(localDevice), platform: localDevice.platform || '', deviceKind: localDevice.deviceKind || 'computer' } : undefined,
     subagents: {
       countLabel: (count) => t('sessions.subagentCount', { count }),
+      sideChatCountLabel: (count) => count === 1 ? t('sessions.sideChat') : t('sessions.sideChatCount', { count }),
       latestModelLabel: t('session.latestModel'),
       unattributedLabel: t('dashboard.tooltip.unclassified'),
       formatTokens: formatDetailTokens
@@ -6065,12 +6066,16 @@ function renderSessionGroupDetail(request) {
     container.append(mainHeading);
     for (const row of rows.filter(isMain)) container.append(sessionGroupRunNode(row, max, request));
     const children = rows.filter(row => !isMain(row));
-    if (children.length) {
+    for (const [label, count, members] of [
+      ['sessions.sideChat', request.summary.sideChatCount, children.filter(row => row.groupRole === 'side-chat')],
+      ['sessions.subagent', request.summary.subagentCount, children.filter(row => row.groupRole !== 'side-chat')]
+    ]) {
+      if (!members.length) continue;
       const heading = document.createElement('h3');
       heading.className = 'session-group-section-heading';
-      heading.textContent = `${t('sessions.subagent')} · ${request.summary.subagentCount}`;
+      heading.textContent = `${t(label)} · ${count}`;
       container.append(heading);
-      for (const row of children) container.append(sessionGroupRunNode(row, max, request));
+      for (const row of members) container.append(sessionGroupRunNode(row, max, request));
     }
   } else {
     for (const row of rows) container.append(sessionGroupRunNode(row, max, request));

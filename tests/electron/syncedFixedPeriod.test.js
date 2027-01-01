@@ -4,6 +4,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
+const codexSideChats = {
+  ...require('../../src/electron/codexSideChats'),
+  desktopCodexSideChatParents: () => new Map(),
+  codexSideChatOptions: () => ({ deviceId: 'local' })
+};
 const { fetchFixedRange } = require('../../src/shared/fixedRangeClient');
 const { encodeFixedRangeSnapshot } = require('../../src/shared/fixedRangeSync');
 const { mergeSyncDeviceRecord, normalizePeriod } = require('../../src/shared/usage');
@@ -40,6 +45,37 @@ function period(name, tokens) {
   });
 }
 
+test('a pending fixed period read uses the catalog captured for its requested snapshot', async () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const start = source.indexOf('async function getSyncedFixedPeriod(');
+  const end = source.indexOf('async function getDashboardHistory(', start);
+  const child = '12345678-0000-4000-8000-000000000001';
+  const oldParent = '12345678-0000-4000-8000-000000000002';
+  const newParent = '12345678-0000-4000-8000-000000000003';
+  let current = new Map([[child, oldParent]]);
+  let release;
+  const response = new Promise(resolve => { release = resolve; });
+  const stats = { devices: [], fixedRangeRevisions: { local: 'r1' } };
+  const snapshots = require('../../src/electron/statsPublisher').createRendererSnapshots({
+    source: () => 1, detailsFor: () => ({ parents: current, options: { deviceId: 'local' } })
+  });
+  const { snapshot } = snapshots.stamp(stats, {});
+  const read = vm.runInNewContext(source.slice(start, end) + '\ngetSyncedFixedPeriod;', {
+    ...codexSideChats, settings: {}, mode: 'sync', hubModeGeneration: 1, SYNC_WEEK_STARTS_ON: 1,
+    rendererSnapshots: snapshots, historyResolverOptions: () => ({}), fixedPeriodRangesApi,
+    resolveSyncedFixedPeriod: () => response,
+    currentHubStatsCache: () => null,
+    desktopCodexSideChatParents: () => current,
+    projectModelAliasStats: value => value
+  });
+  const pending = read(snapshot.id, snapshot.source, 'week');
+  current = new Map([[child, newParent]]);
+  release({ devices: [], period: { sessions: { 'codex:child': {
+    client: 'codex', nativeSessionId: child, sourceDevice: { deviceId: 'local' }, totalTokens: 10
+  } } } });
+  assert.equal((await pending).period.sessions['codex:child'].sideChatParentId, oldParent);
+});
+
 test('desktop Client reads the fixed-range index and page through the Hub proxy', async () => {
   const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
   const start = source.indexOf('async function resolveSyncedPeriodForStats(');
@@ -61,6 +97,7 @@ test('desktop Client reads the fixed-range index and page through the Hub proxy'
     return Response.json(page === null ? { revision, ranges } : { rows: pages[Number(page)] });
   }, directFetch);
   const resolve = vm.runInNewContext(source.slice(start, end) + '\nresolveSyncedPeriodForStats;', {
+    ...codexSideChats,
     AbortSignal,
     Date: { now: () => options.now },
     mode: 'sync',
@@ -540,6 +577,7 @@ test('one range resolution reads Device History once for several sleeping device
   const devices = ['a', 'b'].map(id => publishedDevice(id, '2026-10-01').device);
   let loads = 0;
   const resolve = vm.runInNewContext(source.slice(start, source.indexOf('\n}\n', start) + 3) + '\nresolveSyncedPeriodForStats;', {
+    ...codexSideChats,
     Date: { now: () => afterMidnight }, mode: 'sync', hubModeGeneration: 1, SYNC_WEEK_STARTS_ON: 1, settings: {},
     historyResolverOptions: () => ({ hubMode: 'client', historyEnabled: true }),
     resolveCompleteHistoryWithDevices: async () => { loads++; return { deviceHistories: devices }; },
@@ -595,9 +633,10 @@ test('only an opted-in Dashboard gets revision-checked, redacted device-only ses
   const scan = period('s', 17);
   scan.sessions['claude:s'].title = 'private';
   const read = vm.runInNewContext(source.slice(start, end) + '\ngetSyncedFixedPeriod;', {
+    ...codexSideChats,
     Date: { now: () => options.now }, mode: 'sync', hubModeGeneration: 1, SYNC_WEEK_STARTS_ON: 1,
     settings: { sessionTitlesEnabled: false },
-    rendererSnapshots: { get: () => stats },
+    rendererSnapshots: { get: () => stats, getDetails: () => undefined },
     historyResolverOptions: () => ({
       hubMode: 'host', historyEnabled: false, embeddedHub: { hub: { readFixedRange: () => scan } }
     }),

@@ -27,6 +27,9 @@ test('Electron presentation applies aliases after limit projection without chang
     // The projection reads its own sync state now rather than the `mode`
     // variable, so the sandbox stands in for the helper instead.
     syncProvenanceActive: () => false,
+    codexSideChatOptions: () => ({ local: true }),
+    desktopCodexSideChatParents: () => new Map(),
+    projectCodexSideChatStats: require('../../src/electron/codexSideChats').projectCodexSideChatStats,
     projectLimitStatsForDisplay: (stats) => stats,
     presentationCache: createStatsPresentationCache()
   });
