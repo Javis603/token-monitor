@@ -5,7 +5,7 @@
   "description": "Live token & cost widget for Claude Code, Codex & Hermes — local-first, optional multi-device sync.",
   "main": "src/electron/launch.js",
   "scripts": {
-    "start": "npm run ensure:engine && npm run ensure:windows-dock && electron .",
+    "start": "node scripts/prepare-dev.js && electron .",
     "hub": "node src/agent/hubCli.js",
     "tm": "node scripts/tm.js",
     "agent": "node src/agent/cli.js",

@@ -7,7 +7,6 @@ const test = require('node:test');
 const packageJson = require('../../package.json');
 
 const runtimeScripts = [
-  'start',
   'widget',
   'dev',
   'pack',
@@ -30,6 +29,10 @@ test('runtime and packaging scripts explicitly ensure the engine', () => {
   assert.match(packageJson.scripts['pack:mac:widget:x64'], /--platform=darwin-x64/);
   assert.match(packageJson.scripts['dist:win:dir'], /--platform=win32-x64/);
   assert.match(packageJson.scripts['dist:linux'], /--platform=linux-x64/);
+});
+
+test('npm start runs development preparation before Electron', () => {
+  assert.equal(packageJson.scripts.start, 'node scripts/prepare-dev.js && electron .');
 });
 
 test('agent CLI ensures the pinned binary before starting collection', () => {
