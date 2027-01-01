@@ -44,7 +44,7 @@ test('Limits refresh keeps the inactive fixed interval when restoring Adaptive',
   const writes = [];
   let refreshes = 0;
   const save = vm.runInNewContext(
-    app.slice(app.indexOf('async function saveLimitsRefresh('), app.indexOf('els.limitsRefreshInput.addEventListener('))
+    app.slice(app.indexOf('async function saveLimitsRefresh('), app.indexOf('function bindSubscriptionSettings('))
       + '\nsaveLimitsRefresh',
     {
       saveSettings: async patch => { writes.push({ ...patch }); },

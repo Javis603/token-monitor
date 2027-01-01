@@ -6,6 +6,8 @@
 
 ## Renderer lifetime
 
+The widget keeps its Settings markup in an inert `<template>`. `mountSettings()` inserts it and binds its controls once, before the panel is first shown. Closing Settings only hides it, so drafts survive. Code that runs before then must tolerate missing Settings elements, and bindings to them belong in the mount path. Load data that other views need at startup, as the account owners do in `start()`.
+
 Desktop windows share a renderer through process-per-site. Keep collection and archive work in the usage worker. A renderer crash affects every surface. Reload affected pages with bounded retries and republish settings and stats on load.
 
 On hibernation, one surviving Dock, Notch or history page asks Chromium to release unused resources. A Dock card first loaded afterward can request another release once Dock and Notch interaction ends and dependent windows close. Revisiting a loaded card does not repeat it.

@@ -502,6 +502,7 @@ test('Antigravity uses the shared Add button for isolated CLI login and keeps li
         accountEmail: 'bob@example.test', enabled: true }], activeId: null };
     }
   });
+  h.owner.start();
   h.owner.setup();
   await flush();
   for (const mode of [undefined, 'cli', 'auto', 'oauth']) {
@@ -547,6 +548,7 @@ test('Antigravity offers the CLI sign-in address only while that sign-in runs', 
   const copied = [];
   h.bridge.openExternal = async url => { opened.push(url); return { ok: false }; };
   h.host.copyToClipboard = url => copied.push(url);
+  h.owner.start();
   h.owner.setup();
   await flush();
   const actions = h.nodes.antigravityLoginUrlActions;
@@ -579,6 +581,7 @@ test('Antigravity ignores a browser failure from an earlier CLI sign-in', async 
     addCliAccount: () => new Promise(resolve => { finish = resolve; })
   });
   h.bridge.openExternal = () => new Promise(resolve => { failOpen = () => resolve({ ok: false }); });
+  h.owner.start();
   h.owner.setup();
   await flush();
   const first = h.add().click();
@@ -650,6 +653,7 @@ test('Antigravity follows a CLI switch made from the tray, Edge Dock or Notch', 
     cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice' }),
     onCliAccounts(handler) { notify = handler; }
   });
+  h.owner.start();
   h.owner.setup();
   h.owner.setAntigravityAccountExpanded(true);
   await flush();

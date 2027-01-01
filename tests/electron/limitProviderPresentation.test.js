@@ -4878,7 +4878,9 @@ test('widget decisions follow the visible notice until a new Hub has actually re
   vm.runInContext([
     functionBody(app, 'subscriptionSettingsVersion'),
     functionBody(app, 'renderSubscriptionOrphanNotice'),
-    app.slice(app.indexOf('async function decideOrphanedSubscriptions('), app.indexOf('els.subscriptionScopeTabs?.addEventListener'))
+    'async ' + functionBody(app, 'decideOrphanedSubscriptions'),
+    functionBody(app, 'bindSubscriptionSettings'),
+    'bindSubscriptionSettings();'
   ].join('\n'), context);
   context.renderSubscriptionOrphanNotice();
   context.state.settings.subscriptionsHub = 'b';

@@ -223,7 +223,8 @@ test('sync mode enhances the native source with shared icons and translated desc
     document: { querySelectorAll: () => [] },
     t: key => key
   });
-  vm.runInContext(appSource.slice(start, end), context);
+  context.bindHoverMarquee = () => {};
+  vm.runInContext(appSource.slice(start, end) + '\nsetupSyncControls();', context);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].select, context.els.hubModeOptions);
   for (const value of ['local', 'client', 'host', 'icloud']) {
