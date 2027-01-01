@@ -1544,6 +1544,7 @@ impl From<LegacyCodexStateV14> for CodexParseState {
             session_forked_from_id: state.session_forked_from_id,
             forked_child_session_id: state.forked_child_session_id,
             forked_child_replay_session_id: state.forked_child_replay_session_id,
+            forked_child_pre_fork_task: None,
             session_provider: state.session_provider,
             session_agent: state.session_agent,
             headless_hint_model: None,
@@ -1693,6 +1694,7 @@ impl From<LegacyCodexStateV15> for CodexParseState {
             session_forked_from_id: state.session_forked_from_id,
             forked_child_session_id: state.forked_child_session_id,
             forked_child_replay_session_id: state.forked_child_replay_session_id,
+            forked_child_pre_fork_task: None,
             session_provider: state.session_provider,
             session_agent: state.session_agent,
             headless_hint_model: None,
@@ -1846,6 +1848,7 @@ impl From<LegacyCodexStateV19> for CodexParseState {
             session_forked_from_id: state.session_forked_from_id,
             forked_child_session_id: state.forked_child_session_id,
             forked_child_replay_session_id: state.forked_child_replay_session_id,
+            forked_child_pre_fork_task: None,
             session_provider: state.session_provider,
             session_agent: state.session_agent,
             headless_hint_model: None,
@@ -2554,7 +2557,9 @@ fn parser_version(client: ClientId) -> u32 {
         // builds already shipped v25 without the v22 headless hints.
         // v26->v27: plain rollouts bind checkpoints to the file identity and
         // bounded prefix samples. Never interpret a v26 whole-file digest as one.
-        ClientId::Codex => 27,
+        // v27->v28: user forks remember replayed tasks without embedded parent
+        // metadata. The parse state gained `forked_child_pre_fork_task`.
+        ClientId::Codex => 28,
         // v4->v5: jcode's assistant-message timestamp is now back-calculated
         // to the turn start (timestamp - tool_duration_ms) instead of using
         // the recorded (end-anchored) timestamp directly. Follow-up to #890.
@@ -7256,7 +7261,7 @@ mod tests {
     #[test]
     fn historical_codex_cache_is_stale_before_decoding_old_state() {
         let identity = CacheIdentity::for_client(ClientId::Codex);
-        assert_eq!(identity.parser_version, 27);
+        assert_eq!(identity.parser_version, 28);
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("old.bin");
         for bytes in [
@@ -8927,7 +8932,8 @@ mod tests {
         // Each bump is what stops an existing cache from replaying the old
         // rows, so it has to be asserted rather than assumed.
         // v26 added upstream headless attribution hints. v27 changes the prefix digest.
-        assert_eq!(parser_version(ClientId::Codex), 27);
+        // v28 remembers pre-fork tasks in user forks without parent metadata.
+        assert_eq!(parser_version(ClientId::Codex), 28);
         assert_eq!(parser_version(ClientId::Claude), 2);
     }
 
@@ -10900,7 +10906,7 @@ mod tests {
         cache.save_if_dirty();
         let warm = SourceMessageCache::load();
         let cached = warm.get(identity, &source).unwrap();
-        assert_eq!(cached.parser_version, 27);
+        assert_eq!(cached.parser_version, 28);
         assert_eq!(cached.messages, parsed);
     }
 
@@ -11012,7 +11018,7 @@ mod tests {
         let fresh_entry = fresh_cache
             .get(identity, &source)
             .expect("the production scan must persist the rebuilt shard");
-        assert_eq!(fresh_entry.parser_version, 27);
+        assert_eq!(fresh_entry.parser_version, 28);
         assert!(
             codex_cache_entry_matches_fingerprint(&fresh_entry, &fingerprint),
             "the rebuilt shard must carry valid incremental metadata"
@@ -11135,7 +11141,7 @@ mod tests {
         let fresh_entry = fresh_cache
             .get(identity, &source)
             .expect("the production scan must persist the rebuilt shard");
-        assert_eq!(fresh_entry.parser_version, 27);
+        assert_eq!(fresh_entry.parser_version, 28);
         assert!(
             codex_cache_entry_matches_fingerprint(&fresh_entry, &fingerprint),
             "the rebuilt shard must carry valid incremental metadata"
@@ -11227,7 +11233,7 @@ mod tests {
             assert_eq!(missing_usage_warnings(), 0);
         }
         let entry = SourceMessageCache::load().get(identity, &source).unwrap();
-        assert_eq!(entry.parser_version, 27);
+        assert_eq!(entry.parser_version, 28);
         let state = &entry.codex_incremental.as_ref().unwrap().state;
         assert!(state.has_entered_review_mode);
         assert!(!state.has_own_turn_context);
@@ -15338,6 +15344,22 @@ mod tests {
         });
         let shard = cache_shard_path(identity, &path);
         ensure_cache_dir(shard.parent().unwrap()).unwrap();
+        // v27 already wrote TCXIDX05, so only its parser version marks it stale.
+        let v27 = CacheIdentity {
+            parser_version: 27,
+            ..identity
+        };
+        let indexed = test_entry(v27, &path, "wrong-session");
+        write_shard_with_limit(&shard, v27, &[indexed], MAX_CACHE_SHARD_BYTES).unwrap();
+        assert!(fs::read(&shard).unwrap().ends_with(b"TCXIDX05"));
+        assert!(matches!(
+            read_shard(&shard, v27),
+            ShardReadStatus::Loaded(_)
+        ));
+        assert!(matches!(
+            read_shard(&shard, identity),
+            ShardReadStatus::Stale
+        ));
         write_shard_with_limit(&shard, legacy, &[stale], MAX_CACHE_SHARD_BYTES).unwrap();
         assert!(matches!(
             read_shard(&shard, identity),
