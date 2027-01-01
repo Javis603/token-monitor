@@ -13,7 +13,7 @@ use crate::provider_identity::{
 use crate::TokenBreakdown;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::io::BufReader;
+use std::io::Read;
 use std::path::Path;
 
 #[derive(Debug, Deserialize)]
@@ -79,11 +79,21 @@ fn non_negative(value: i64) -> i64 {
 }
 
 pub fn parse_reasonix_file(path: &Path) -> Vec<UnifiedMessage> {
-    let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
+    parse_reasonix_file_checked(path).0
+}
 
-    lossy_lines(BufReader::new(file))
+/// Also returns whether the whole log was read. A read error keeps the records
+/// before it, which must not pass for the complete log.
+pub(crate) fn parse_reasonix_file_checked(path: &Path) -> (Vec<UnifiedMessage>, bool) {
+    let mut bytes = Vec::new();
+    let complete = std::fs::File::open(path)
+        .and_then(|mut file| file.read_to_end(&mut bytes))
+        .is_ok();
+    (parse_reasonix_records(path, &bytes), complete)
+}
+
+fn parse_reasonix_records(path: &Path, bytes: &[u8]) -> Vec<UnifiedMessage> {
+    lossy_lines(bytes)
         .enumerate()
         .filter_map(|(line_index, line)| {
             let record: ReasonixStat = serde_json::from_str(line.trim()).ok()?;

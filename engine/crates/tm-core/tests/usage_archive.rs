@@ -1,0 +1,671 @@
+//! The write contract, and the golden accounting corpus replayed against it.
+//!
+//! S1 to S8 use the scans and expected totals of
+//! `tests/shared/archiveInvariantsCorpus.test.js`. As there, a unit is one
+//! session, and Reasonix rows have neither session nor message counts.
+
+use std::path::{Path, PathBuf};
+use tm_core::archive::{
+    recover, Archive, ArchiveError, Dimension, LegacyFloor, Outcome, Projection, SourceRead,
+    Summary, UnitWrite, UsageRecord, WriteMode,
+};
+use tm_core::{BucketTimezone, TokenBreakdown};
+
+const TODAY: &str = "2026-03-31";
+
+#[derive(Clone)]
+struct Row {
+    client: &'static str,
+    unit: &'static str,
+    session: &'static str,
+    model: &'static str,
+    day: &'static str,
+    tokens: TokenBreakdown,
+    cost: f64,
+    messages: i64,
+    unpriced: i64,
+}
+
+fn row(unit: &'static str, input: i64, cost: f64) -> Row {
+    Row {
+        client: "claude",
+        unit,
+        session: unit,
+        model: "sonnet",
+        day: TODAY,
+        tokens: TokenBreakdown {
+            input,
+            ..TokenBreakdown::default()
+        },
+        cost,
+        messages: 1,
+        unpriced: 0,
+    }
+}
+
+impl Row {
+    fn on(mut self, day: &'static str) -> Self {
+        self.day = day;
+        self
+    }
+    fn of(mut self, client: &'static str) -> Self {
+        self.client = client;
+        self
+    }
+    fn model(mut self, model: &'static str) -> Self {
+        self.model = model;
+        self
+    }
+    fn unpriced(mut self) -> Self {
+        self.unpriced = self.tokens.total();
+        self
+    }
+    fn record(&self) -> UsageRecord {
+        UsageRecord {
+            at_ms: noon(self.day),
+            model: self.model.into(),
+            provider: "test".into(),
+            session: self.session.into(),
+            project: if self.session.is_empty() { "" } else { "app" }.into(),
+            tokens: self.tokens.clone(),
+            messages: self.messages,
+            cost: self.cost,
+            unpriced: self.unpriced,
+        }
+    }
+}
+
+fn noon(day: &str) -> i64 {
+    let day: chrono::NaiveDate = day.parse().unwrap();
+    day.and_hms_opt(12, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis()
+}
+
+fn zone(name: &str) -> BucketTimezone {
+    BucketTimezone::from_pinned_name(Some(name))
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    archive: Archive,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = Archive::open(&dir.path().join("usage.sqlite")).unwrap();
+        Self { dir, archive }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn restart(&mut self) {
+        self.archive = Archive::open(&self.path("usage.sqlite")).unwrap();
+    }
+
+    fn scan(&mut self, rows: &[Row]) -> Summary {
+        self.scan_as(WriteMode::Replace, rows)
+    }
+
+    fn scan_as(&mut self, mode: WriteMode, rows: &[Row]) -> Summary {
+        let mut run = self.archive.begin(&zone("UTC")).unwrap();
+        for row in rows {
+            let unit = UnitWrite {
+                key: row.unit,
+                source: None,
+                mode,
+                records: &[row.record()],
+            };
+            assert_ne!(run.write(row.client, unit).unwrap(), Outcome::Rejected);
+        }
+        run.commit().unwrap()
+    }
+
+    fn range(&self, since: &str, until: &str) -> Projection {
+        self.archive.project(Some(since), Some(until)).unwrap()
+    }
+
+    fn all(&self) -> Projection {
+        self.archive.project(None, None).unwrap()
+    }
+
+    /// The corpus checks each period's total, cost, sessions and project.
+    fn check(&self, projection: &Projection, total: i64, cost: f64, sessions: &[(&str, i64)]) {
+        assert_eq!(projection.total().tokens, total);
+        usd(projection.total().cost, cost);
+        let found = projection.group_by(&[Dimension::Client, Dimension::Session]);
+        let found: Vec<(String, i64)> = found
+            .iter()
+            .map(|group| {
+                let (client, session) = (group.client.as_ref(), group.session.as_ref());
+                let key = format!("{}:{}", client.unwrap(), session.unwrap());
+                (key, group.usage.tokens)
+            })
+            .collect();
+        let expected: Vec<(String, i64)> = sessions
+            .iter()
+            .map(|(key, tokens)| (key.to_string(), *tokens))
+            .collect();
+        assert_eq!(found, expected);
+    }
+
+    fn check_days(&self, expected: &[(&str, i64)]) {
+        let expected: Vec<(String, i64)> = expected
+            .iter()
+            .map(|(day, tokens)| (day.to_string(), *tokens))
+            .collect();
+        assert_eq!(days(&self.all()), expected);
+        assert_eq!(self.archive.verify().unwrap(), Vec::<String>::new());
+    }
+}
+
+fn days(projection: &Projection) -> Vec<(String, i64)> {
+    let days = projection.group_by(&[Dimension::Day]);
+    days.into_iter()
+        .map(|group| (group.day.unwrap(), group.usage.tokens))
+        .collect()
+}
+
+fn usd(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() <= 0.0000005,
+        "expected ${expected}, got ${actual}"
+    );
+}
+
+#[test]
+fn s1_pruned_sources_survive_restart_in_every_window() {
+    let mut fixture = Fixture::new();
+    fixture.scan(&[
+        row("old", 70, 0.7).on("2026-02-08"),
+        row("earlier", 20, 0.2).on("2026-03-12"),
+        row("latest", 10, 0.1),
+    ]);
+    fixture.restart();
+    fixture.scan(&[]);
+    let (earlier, latest) = (("claude:earlier", 20), ("claude:latest", 10));
+    let today = fixture.range(TODAY, TODAY);
+    fixture.check(&today, 10, 0.1, &[latest]);
+    let month = fixture.range("2026-03-01", TODAY);
+    fixture.check(&month, 30, 0.3, &[earlier, latest]);
+    let all = fixture.all();
+    fixture.check(&all, 100, 1.0, &[earlier, latest, ("claude:old", 70)]);
+    fixture.check_days(&[("2026-02-08", 70), ("2026-03-12", 20), (TODAY, 10)]);
+    assert_eq!(all.group_by(&[Dimension::Project])[0].usage.tokens, 100);
+    assert_eq!(fixture.range("2026-06-01", "2026-06-30").total().tokens, 0);
+}
+
+#[test]
+fn s2_a_lower_observation_and_then_an_explicit_zero_replace_only_their_unit() {
+    let mut fixture = Fixture::new();
+    let peer = ("claude:peer", 40);
+    fixture.scan(&[row("edited", 100, 1.0), row("peer", 40, 0.4)]);
+    fixture.scan(&[row("edited", 15, 0.15)]);
+    fixture.restart();
+    fixture.scan(&[]);
+    fixture.check(&fixture.all(), 55, 0.55, &[("claude:edited", 15), peer]);
+
+    let mut run = fixture.archive.begin(&zone("UTC")).unwrap();
+    let zero = UnitWrite {
+        key: "edited",
+        source: None,
+        mode: WriteMode::Replace,
+        records: &[],
+    };
+    assert_eq!(run.write("claude", zero).unwrap(), Outcome::Updated);
+    run.commit().unwrap();
+    fixture.restart();
+    fixture.scan(&[]);
+    fixture.check(&fixture.all(), 40, 0.4, &[peer]);
+    fixture.check_days(&[(TODAY, 40)]);
+}
+
+#[test]
+fn s3_message_only_activity_stays_beside_priced_and_unpriced_sessions() {
+    let mut fixture = Fixture::new();
+    let mut chat = row("chat", 0, 0.0).on("2026-03-30");
+    chat.messages = 4;
+    let mut paid = row("paid", 25, 0.25);
+    paid.messages = 2;
+    fixture.scan(&[
+        chat,
+        paid,
+        row("unknown", 9, 0.0).model("unknown").unpriced(),
+    ]);
+    fixture.restart();
+    fixture.scan(&[]);
+    fixture.check_days(&[("2026-03-30", 0), (TODAY, 34)]);
+    let total = fixture.all().total();
+    assert_eq!((total.messages, total.unpriced_tokens), (7, 9));
+    usd(total.cost, 0.25);
+    assert_eq!(
+        fixture.range("2026-03-30", "2026-03-30").total().messages,
+        4
+    );
+}
+
+#[test]
+fn s4_a_disabled_client_is_frozen_and_resumes_without_double_counting() {
+    let mut fixture = Fixture::new();
+    let hermes = |tokens| row("shared", tokens, 0.0).of("hermes");
+    fixture.scan(&[row("shared", 60, 0.6), hermes(10)]);
+    fixture.scan(&[hermes(30)]);
+    fixture.check(
+        &fixture.all(),
+        90,
+        0.6,
+        &[("claude:shared", 60), ("hermes:shared", 30)],
+    );
+    fixture.scan(&[row("shared", 90, 0.9), hermes(30)]);
+    fixture.restart();
+    fixture.scan(&[]);
+    fixture.check(
+        &fixture.all(),
+        120,
+        0.9,
+        &[("claude:shared", 90), ("hermes:shared", 30)],
+    );
+    fixture.check_days(&[(TODAY, 120)]);
+}
+
+#[test]
+fn s5_days_beyond_the_thirty_day_window_stay_addressable() {
+    let mut fixture = Fixture::new();
+    fixture.scan(&[
+        row("expired", 7, 0.0).on("2026-02-28"),
+        row("edge", 11, 0.0).on("2026-03-01"),
+        row("recent", 13, 0.0).on("2026-03-30"),
+    ]);
+    fixture.restart();
+    fixture.scan(&[row("fresh", 17, 0.0)]);
+    assert_eq!(fixture.all().total().tokens, 48);
+    assert_eq!(fixture.range("2026-03-01", TODAY).total().tokens, 41);
+    assert_eq!(fixture.range("2026-03-02", TODAY).total().tokens, 30);
+    let edge = fixture.range("2026-03-01", "2026-03-01");
+    fixture.check(&edge, 11, 0.0, &[("claude:edge", 11)]);
+    assert_eq!(fixture.range("2026-02-28", "2026-02-28").total().tokens, 7);
+}
+
+#[test]
+fn s6_reasonix_stays_separate_without_an_invented_session_or_project() {
+    let mut fixture = Fixture::new();
+    let mut reasonix = row("stats", 50, 0.5).of("reasonix");
+    reasonix.session = "";
+    reasonix.messages = 0;
+    fixture.scan(&[row("real", 50, 0.5), reasonix]);
+    fixture.restart();
+    fixture.scan(&[]);
+    let all = fixture.all();
+    fixture.check(&all, 100, 1.0, &[("claude:real", 50)]);
+    let clients = all.group_by(&[Dimension::Client]);
+    let clients: Vec<_> = clients
+        .iter()
+        .map(|group| (group.client.as_deref().unwrap(), group.usage.tokens))
+        .collect();
+    assert_eq!(clients, [("claude", 50), ("reasonix", 50)]);
+    let projects = all.group_by(&[Dimension::Project]);
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].usage.tokens, 50);
+    usd(projects[0].usage.cost, 0.5);
+}
+
+#[test]
+fn s7_components_unpriced_tokens_and_selective_repricing_survive_replay() {
+    let mut fixture = Fixture::new();
+    let mut paid = row("paid", 17, 0.1).of("hermes").model("priced");
+    paid.tokens = TokenBreakdown {
+        input: 17,
+        output: 5,
+        cache_read: 11,
+        cache_write: 7,
+        cache_write_1h: 0,
+        reasoning: 3,
+    };
+    let unknown = row("unknown", 19, 0.0).of("hermes").model("unknown");
+    fixture.scan(&[
+        paid.clone(),
+        unknown.unpriced(),
+        row("deleted", 23, 0.2).of("hermes").model("other"),
+    ]);
+    fixture.restart();
+    fixture.scan(&[]);
+    let sessions = [
+        ("hermes:deleted", 23),
+        ("hermes:paid", 43),
+        ("hermes:unknown", 19),
+    ];
+    fixture.check(&fixture.all(), 85, 0.3, &sessions);
+
+    // A scan that cannot price the same usage does not know its price.
+    let mut unavailable = paid.clone().unpriced();
+    unavailable.cost = 0.0;
+    assert_eq!(fixture.scan(&[unavailable])["hermes"].kept, 1);
+    usd(fixture.all().total().cost, 0.3);
+
+    // A price of zero is a price. Only the observed unit takes it.
+    paid.cost = 0.0;
+    assert_eq!(fixture.scan(&[paid])["hermes"].repriced, 1);
+    fixture.restart();
+    let all = fixture.all();
+    fixture.check(&all, 85, 0.2, &sessions);
+    let total = all.total();
+    assert_eq!(
+        (
+            total.input,
+            total.output,
+            total.cache_read,
+            total.cache_write,
+            total.reasoning
+        ),
+        (59, 5, 11, 7, 3)
+    );
+    assert_eq!(total.unpriced_tokens, 19);
+    let models = all.group_by(&[Dimension::Model]);
+    assert_eq!(models[2].model.as_deref(), Some("unknown"));
+    assert_eq!(models[2].usage.unpriced_tokens, 19);
+    fixture.check_days(&[(TODAY, 85)]);
+}
+
+#[test]
+fn s8_usage_moved_while_its_client_was_disabled_moves_once() {
+    let mut fixture = Fixture::new();
+    let moved = row("moved", 120, 1.2).on("2026-03-30");
+    let peer = row("peer", 10, 0.1).of("hermes");
+    fixture.scan(&[moved.clone(), peer.clone()]);
+    fixture.check_days(&[("2026-03-30", 120), (TODAY, 10)]);
+    fixture.scan(std::slice::from_ref(&peer));
+    fixture.scan(&[moved.on(TODAY), peer]);
+    fixture.restart();
+    fixture.scan(&[]);
+    // The JavaScript History reports 250 here.
+    fixture.check_days(&[(TODAY, 130)]);
+    fixture.check(
+        &fixture.all(),
+        130,
+        1.3,
+        &[("claude:moved", 120), ("hermes:peer", 10)],
+    );
+}
+
+#[test]
+fn partial_evidence_adds_units_but_never_lowers_or_moves_one() {
+    let mut fixture = Fixture::new();
+    fixture.scan(&[row("known", 100, 1.0)]);
+    let counts = fixture.scan_as(
+        WriteMode::Grow,
+        &[row("known", 5, 0.05), row("new", 7, 0.07)],
+    );
+    assert_eq!((counts["claude"].kept, counts["claude"].inserted), (1, 1));
+    fixture.scan_as(WriteMode::Grow, &[row("known", 100, 1.0).on("2026-03-01")]);
+    fixture.check_days(&[(TODAY, 107)]);
+    fixture.scan_as(WriteMode::Grow, &[row("known", 130, 1.3)]);
+    fixture.check_days(&[(TODAY, 137)]);
+}
+
+#[test]
+fn a_key_seen_twice_in_one_run_is_one_unit_and_keeps_the_fuller_copy() {
+    for order in [[100, 5], [5, 100]] {
+        let mut fixture = Fixture::new();
+        let mut copies = order.map(|tokens| row("msg:req", tokens, 0.0));
+        copies[0].session = "original";
+        copies[1].session = "fork";
+        let [first, second] = copies;
+        fixture.scan(&[first, second, row("unrelated", 3, 0.0)]);
+        fixture.check_days(&[(TODAY, 103)]);
+    }
+}
+
+#[test]
+fn an_invalid_unit_is_rejected_alone() {
+    let mut fixture = Fixture::new();
+    let good = row("good", 10, 0.1);
+    let broken: [fn(&mut UsageRecord); 7] = [
+        |record| record.tokens.input = -1,
+        |record| record.tokens.input = i64::MAX,
+        |record| record.tokens.cache_write_1h = 1,
+        |record| record.cost = f64::NAN,
+        |record| record.cost = -1.0,
+        |record| record.unpriced = 11,
+        |record| record.at_ms = 0,
+    ];
+    let mut run = fixture.archive.begin(&zone("UTC")).unwrap();
+    for (index, damage) in broken.iter().enumerate() {
+        let mut record = good.record();
+        damage(&mut record);
+        let unit = UnitWrite {
+            key: &format!("bad-{index}"),
+            source: None,
+            mode: WriteMode::Replace,
+            records: &[record],
+        };
+        assert_eq!(run.write("claude", unit).unwrap(), Outcome::Rejected);
+    }
+    let unit = UnitWrite {
+        key: "good",
+        source: None,
+        mode: WriteMode::Replace,
+        records: &[good.record()],
+    };
+    assert_eq!(run.write("claude", unit).unwrap(), Outcome::Inserted);
+    assert_eq!(run.commit().unwrap()["claude"].rejected, 7);
+    fixture.check_days(&[(TODAY, 10)]);
+}
+
+#[test]
+fn a_source_checkpoint_moves_only_on_a_complete_read_that_lost_nothing() {
+    let mut fixture = Fixture::new();
+    let mut read = |size, complete| {
+        let mut run = fixture.archive.begin(&zone("UTC")).unwrap();
+        let read = SourceRead {
+            key: "log",
+            size,
+            modified_ms: size,
+            complete,
+        };
+        let state = run.read_source("reasonix", read).unwrap();
+        run.commit().unwrap();
+        state.authoritative
+    };
+    assert!(!read(900, false), "a failed first read sets no checkpoint");
+    assert!(read(100, true));
+    assert!(!read(500, false));
+    assert!(read(100, true), "the failed read did not move it to 500");
+    assert!(!read(40, true), "records are missing");
+    assert!(!read(60, true), "growing from 40 does not restore them");
+    assert!(read(120, true));
+}
+
+#[test]
+fn a_zone_change_dates_new_usage_without_moving_archived_days() {
+    let mut fixture = Fixture::new();
+    // 2026-03-31T20:00Z is already April 1 in Hong Kong.
+    let at = |unit, input| {
+        let mut record = row(unit, input, 0.0).record();
+        record.at_ms = noon(TODAY) + 8 * 3_600_000;
+        record
+    };
+    let mut scan = |zone_name: &str, units: &[(&'static str, i64)]| {
+        let mut run = fixture.archive.begin(&zone(zone_name)).unwrap();
+        let outcomes: Vec<_> = units
+            .iter()
+            .map(|(key, input)| {
+                let unit = UnitWrite {
+                    key,
+                    source: None,
+                    mode: WriteMode::Replace,
+                    records: &[at(key, *input)],
+                };
+                run.write("claude", unit).unwrap()
+            })
+            .collect();
+        run.commit().unwrap();
+        outcomes
+    };
+    scan("UTC", &[("live", 10), ("deleted", 20)]);
+    assert_eq!(
+        scan("Asia/Hong_Kong", &[("live", 10), ("new", 5)]),
+        [Outcome::Unchanged, Outcome::Inserted]
+    );
+    // Growth of an archived unit stays on its own calendar too.
+    scan("Asia/Hong_Kong", &[("live", 12)]);
+    fixture.check_days(&[(TODAY, 32), ("2026-04-01", 5)]);
+}
+
+#[test]
+fn an_unchanged_scan_writes_nothing_and_an_uncommitted_one_leaves_nothing() {
+    let mut fixture = Fixture::new();
+    let rows = [row("a", 10, 0.1), row("b", 20, 0.2)];
+    fixture.scan(&rows);
+    let wal = fixture.path("usage.sqlite-wal");
+    let before = std::fs::metadata(&wal).unwrap().len();
+    assert_eq!(fixture.scan(&rows)["claude"].unchanged, 2);
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), before);
+
+    let mut run = fixture.archive.begin(&zone("UTC")).unwrap();
+    for (key, input) in [("a", 1), ("c", 99)] {
+        let unit = UnitWrite {
+            key,
+            source: None,
+            mode: WriteMode::Replace,
+            records: &[row(key, input, 0.0).record()],
+        };
+        run.write("claude", unit).unwrap();
+    }
+    drop(run);
+    fixture.restart();
+    fixture.check_days(&[(TODAY, 30)]);
+}
+
+#[test]
+fn legacy_floors_fill_only_what_archived_units_do_not_cover() {
+    let mut fixture = Fixture::new();
+    let floor = |day: &str, model: &str, input, cost, unpriced_tokens| LegacyFloor {
+        day: day.into(),
+        client: "claude".into(),
+        model: model.into(),
+        input,
+        output: 0,
+        cache_read: 0,
+        cache_write: 0,
+        reasoning: 0,
+        messages: 0,
+        cost,
+        unpriced_tokens,
+    };
+    let floors = [
+        floor("2025-01-01", "sonnet", 500, 5.0, 0),
+        floor(TODAY, "sonnet", 100, 1.0, 0),
+        floor(TODAY, "gone", 30, 0.0, 30),
+    ];
+    fixture.archive.import_floors(&floors).unwrap();
+    fixture.archive.import_floors(&floors).unwrap();
+    assert_eq!(fixture.all().total().tokens, 630);
+
+    fixture.scan(&[row("live", 40, 0.4)]);
+    let all = fixture.all();
+    fixture.check(&all, 630, 6.0, &[("claude:live", 40)]);
+    assert_eq!(all.total().unpriced_tokens, 30);
+    fixture.check_days(&[("2025-01-01", 500), (TODAY, 130)]);
+
+    // More evidence than the floor replaces it. Other days keep theirs.
+    fixture.scan(&[row("live", 160, 1.6)]);
+    fixture.check_days(&[("2025-01-01", 500), (TODAY, 160)]);
+
+    let bad = floor("2025-1-1", "sonnet", 1, 0.0, 0);
+    assert!(fixture.archive.import_floors(&[bad]).is_err());
+}
+
+#[test]
+fn backup_restores_a_damaged_or_missing_archive() {
+    let mut fixture = Fixture::new();
+    fixture.scan(&[row("a", 10, 0.1)]);
+    let (live, backup) = (fixture.path("usage.sqlite"), fixture.path("backup.sqlite"));
+    fixture.archive.backup(&backup).unwrap();
+    assert!(matches!(
+        fixture.archive.backup(&backup),
+        Err(ArchiveError::Exists(_))
+    ));
+    // Usage after the backup, so the restored file must ignore the live WAL.
+    fixture.scan(&[row("b", 90, 0.9)]);
+    let Fixture { dir, archive } = fixture;
+    let wal = std::fs::read(dir.path().join("usage.sqlite-wal")).unwrap();
+    drop(archive);
+
+    let restored = |path: &Path| {
+        let archive = Archive::open(path).unwrap();
+        assert_eq!(archive.verify().unwrap(), Vec::<String>::new());
+        archive.project(None, None).unwrap().total().tokens
+    };
+    std::fs::write(&live, b"not a database, but long enough to be read as one").unwrap();
+    assert!(matches!(
+        Archive::open(&live),
+        Err(ArchiveError::NotAnArchive(_))
+    ));
+    let kept = recover(&live, &backup).unwrap().unwrap();
+    assert!(std::fs::read(&kept).unwrap().starts_with(b"not a database"));
+    assert_eq!(restored(&live), 10);
+
+    // Only a write-ahead log is left. Replaying it would bring back 100.
+    std::fs::remove_file(&live).unwrap();
+    std::fs::write(dir.path().join("usage.sqlite-wal"), wal).unwrap();
+    assert!(recover(&live, &backup).unwrap().is_some());
+    assert_eq!(restored(&live), 10);
+
+    std::fs::remove_file(&live).unwrap();
+    assert_eq!(recover(&live, &backup).unwrap(), None);
+    assert_eq!(restored(&live), 10);
+}
+
+#[test]
+fn a_damaged_backup_never_replaces_the_archive() {
+    let mut fixture = Fixture::new();
+    fixture.scan(&[row("a", 10, 0.1)]);
+    let (live, backup) = (fixture.path("usage.sqlite"), fixture.path("backup.sqlite"));
+    fixture.archive.backup(&backup).unwrap();
+    let conn = rusqlite::Connection::open(&backup).unwrap();
+    conn.execute("UPDATE unit SET tokens = 11", []).unwrap();
+    drop(conn);
+    assert!(matches!(
+        recover(&live, &backup),
+        Err(ArchiveError::Damaged(_))
+    ));
+    fixture.restart();
+    fixture.check_days(&[(TODAY, 10)]);
+}
+
+#[test]
+fn a_newer_schema_or_another_database_is_refused_untouched() {
+    let mut fixture = Fixture::new();
+    fixture.scan(&[row("a", 10, 0.1)]);
+    let newer = fixture.path("newer.sqlite");
+    fixture.archive.backup(&newer).unwrap();
+    let conn = rusqlite::Connection::open(&newer).unwrap();
+    conn.pragma_update(None, "user_version", 2).unwrap();
+    drop(conn);
+    let other = fixture.path("other.sqlite");
+    let conn = rusqlite::Connection::open(&other).unwrap();
+    conn.execute_batch("CREATE TABLE mine (x)").unwrap();
+    drop(conn);
+
+    let bytes = [&newer, &other].map(|path| std::fs::read(path).unwrap());
+    assert!(matches!(
+        Archive::open(&newer),
+        Err(ArchiveError::NewerSchema { found: 2 })
+    ));
+    assert!(matches!(
+        recover(&fixture.path("usage.sqlite"), &newer),
+        Err(ArchiveError::NewerSchema { found: 2 })
+    ));
+    assert!(matches!(
+        Archive::open(&other),
+        Err(ArchiveError::NotAnArchive(_))
+    ));
+    assert_eq!(
+        [&newer, &other].map(|path| std::fs::read(path).unwrap()),
+        bytes
+    );
+}

@@ -1,3 +1,4 @@
+mod archive;
 mod capabilities;
 mod client_diagnostics;
 mod filters;
@@ -136,6 +137,8 @@ enum Commands {
         #[command(flatten)]
         date: DateRangeFlags,
     },
+    #[command(about = "Reconcile and read the opt-in permanent usage archive")]
+    Archive(archive::ArchiveArgs),
     #[command(about = "Amp thread sync commands (exports threads via the amp CLI)")]
     Amp {
         #[command(subcommand)]
@@ -313,10 +316,11 @@ fn validate_bucket_timezone(cli: &Cli) -> Result<Option<String>> {
         None => cli.report.json,
         Some(Commands::Models(args)) => args.json,
         Some(Commands::Graph { .. }) => true,
+        Some(Commands::Archive(args)) => args.scans(),
         _ => false,
     };
     if !allowed {
-        anyhow::bail!("--bucket-timezone is supported only for JSON model reports and graph");
+        anyhow::bail!("--bucket-timezone is supported only for JSON model reports, graph and archive reconcile");
     }
     let zone = tm_core::BucketTimezone::from_pinned_name(Some(raw));
     match zone.pinned_name() {
@@ -331,7 +335,7 @@ fn initialize(cli: &Cli, zone: Option<&str>) -> Result<()> {
     }
     if cli.offline {
         match &cli.command {
-            None | Some(Commands::Models(_) | Commands::Graph {..} | Commands::Clients {..}) => {}
+            None | Some(Commands::Models(_) | Commands::Graph {..} | Commands::Clients {..} | Commands::Archive(_)) => {}
             Some(Commands::Pricing {model_id,..}) if !model_id.eq_ignore_ascii_case("refresh") => {}
             _ => bail!("This command requires online mode; omit --offline. Offline mode supports local reports, TUI, cached pricing and local imports"),
         }
@@ -351,7 +355,12 @@ fn main() -> Result<()> {
     let cli = token_monitor::parse_cli(std::env::args_os())?;
     let zone = validate_bucket_timezone(&cli)?;
     let windows = parse_report_windows(&cli)?;
-    if !matches!(cli.command, Some(Commands::Capabilities { .. })) {
+    let reads_settings = match &cli.command {
+        Some(Commands::Capabilities { .. }) => false,
+        Some(Commands::Archive(args)) => args.scans(),
+        _ => true,
+    };
+    if reads_settings {
         initialize(&cli, zone.as_deref())?;
     }
     match cli.command {
@@ -394,6 +403,7 @@ fn main() -> Result<()> {
                 strict,
             )
         }
+        Some(Commands::Archive(args)) => archive::run(args, cli.home, zone),
         Some(Commands::Amp { subcommand }) => {
             reject_unsupported_home_override(&cli.home, "amp")?;
             match subcommand {

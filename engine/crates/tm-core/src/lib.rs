@@ -1,6 +1,7 @@
 #![deny(clippy::all)]
 
 mod aggregator;
+pub mod archive;
 pub mod bucket_tz;
 mod cc_mirror;
 pub mod claude_desktop;
@@ -1677,6 +1678,10 @@ trait MessageSink {
         true
     }
 
+    /// One scanned file and what it held, before copies in other files are
+    /// merged. Only the usage archive needs to know which file a value is from.
+    fn observe_source(&mut self, _observation: SourceObservation<'_>) {}
+
     fn accept_with_estimate_source(
         &mut self,
         message: UnifiedMessage,
@@ -1684,6 +1689,17 @@ trait MessageSink {
     ) {
         self.accept(message);
     }
+}
+
+/// See [`MessageSink::observe_source`].
+struct SourceObservation<'a> {
+    client: ClientId,
+    path: &'a Path,
+    /// The loader could not read the file to its end.
+    read_failed: bool,
+    messages: &'a [UnifiedMessage],
+    /// Keys in `messages` that the source cache kept after the file lost them.
+    retained: &'a HashSet<String>,
 }
 
 struct ScopedMessageSink<'a, S> {
@@ -1705,6 +1721,10 @@ impl<S: MessageSink> MessageSink for ScopedMessageSink<'_, S> {
 
     fn uses_observed_zed_usage(&self) -> bool {
         self.sink.uses_observed_zed_usage()
+    }
+
+    fn observe_source(&mut self, observation: SourceObservation<'_>) {
+        self.sink.observe_source(observation);
     }
 
     fn accept(&mut self, message: UnifiedMessage) {
@@ -1783,6 +1803,10 @@ impl<S: MessageSink> MessageSink for CustomPricingSink<'_, S> {
     }
     fn needs_antigravity_recount(&self) -> bool {
         self.sink.needs_antigravity_recount()
+    }
+
+    fn observe_source(&mut self, observation: SourceObservation<'_>) {
+        self.sink.observe_source(observation);
     }
 
     fn accept(&mut self, message: UnifiedMessage) {
@@ -4420,6 +4444,16 @@ fn parse_all_messages_streaming<S: MessageSink>(
             outcome
         })
         .collect();
+    // Before deleted transcripts join from the cache: those have no file to ask.
+    for (path, outcome) in claude_paths.iter().zip(&claude_outcomes) {
+        sink.observe_source(SourceObservation {
+            client: ClientId::Claude,
+            path,
+            read_failed: outcome.invalidate_cache,
+            messages: &outcome.messages,
+            retained: &outcome.retained_message_keys,
+        });
+    }
     if include_all || include_synthetic || clients.iter().any(|client| client == "claude") {
         let enabled = HashSet::from([ClientId::Claude]);
         let mut history_roots = vec![PathBuf::from(
@@ -5689,20 +5723,32 @@ fn parse_all_messages_streaming<S: MessageSink>(
         .get(ClientId::Reasonix)
         .par_iter()
         .map(|path| {
-            let mut outcome = load_or_parse_source_with_fingerprint(
+            let mut outcome = load_or_parse_source_with_fingerprint_and_policy(
                 message_cache::CacheIdentity::for_client(ClientId::Reasonix),
                 path,
                 &source_cache,
                 pricing,
                 price_window,
+                HistoryRetention::LiveFileOnly,
                 message_cache::SourceFingerprint::check_reasonix_path_samples_only,
-                sessions::reasonix::parse_reasonix_file,
+                |path, _| sessions::reasonix::parse_reasonix_file_checked(path),
             );
             machine_labeler.label_messages(path, &mut outcome.messages);
             outcome
         })
         .collect();
-    for outcome in reasonix_outcomes {
+    for (path, outcome) in scan_result
+        .get(ClientId::Reasonix)
+        .iter()
+        .zip(reasonix_outcomes)
+    {
+        sink.observe_source(SourceObservation {
+            client: ClientId::Reasonix,
+            path,
+            read_failed: outcome.invalidate_cache,
+            messages: &outcome.messages,
+            retained: &outcome.retained_message_keys,
+        });
         all_messages.extend(outcome.messages);
         if let Some(entry) = outcome.cache_entry {
             source_cache.insert(entry);
