@@ -18,10 +18,11 @@ const report = values => ({ entries: Object.entries(values).map(([client, input]
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 async function fixture(t, { clients = 'claude,codex', mode } = {}) {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-catch-up-'));
+  // Emit the same long paths as the Windows watcher, even with an 8.3 TEMP.
+  const homeDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-catch-up-'));
   const watcher = Object.assign(new EventEmitter(), { close() {} });
   if (mode) {
-    for (const dir of ['.claude/projects', '.gemini/antigravity/conversations']) {
+    for (const dir of ['.claude/projects', '.codex/sessions', '.gemini/antigravity/conversations']) {
       fs.mkdirSync(path.join(homeDir, dir), { recursive: true });
     }
     t.mock.method(require('../../src/shared/fileWatcher'), 'watch', () => watcher);
@@ -68,6 +69,7 @@ async function fixture(t, { clients = 'claude,codex', mode } = {}) {
 }
 
 test('repeated isolated timeouts recover against the newest healthy partition without overlapping scans', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await fixture(t);
   const lastSuccessAt = f.updates[0].updatedAt;
   f.slow.add('codex');
@@ -89,6 +91,9 @@ test('repeated isolated timeouts recover against the newest healthy partition wi
   assert.equal(f.updates.at(-1).today.totalTokens, 41);
   f.jobs[0].resolve(report({ codex: 32 }));
   await flush();
+  await f.handle.whenIdle();
+  // A synthetic watch tick with no drained Live writes must not start a retry.
+  t.mock.timers.tick(1500);
   await f.handle.whenIdle();
   const summary = f.updates.at(-1);
   assert.deepEqual([summary.today, summary.month, summary.allTime].map(p => p.totalTokens), [53, 113, 173]);
@@ -218,6 +223,89 @@ test('Smart keeps a write that arrived after the catch-up captured its report', 
   await f.handle.whenIdle();
   assert.deepEqual(f.scans.slice(offset), ['claude']);
   assert.equal(f.updates.at(-1).today.totalTokens, 38);
+});
+
+test('Live replays writes newer than the recovery report once, targeting only the blocked client', async t => {
+  const f = await fixture(t, { mode: 'live' });
+  f.slow.add('claude');
+  await f.tick();
+  await f.tick();
+  const captured = report({ claude: 14 });
+  const offset = f.scans.length;
+  f.values.claude = 18;
+  f.write('.claude/projects/new.jsonl');
+  t.mock.timers.tick(10);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(offset), []);
+
+  f.values.codex = 25;
+  f.write('.claude/projects/new.jsonl');
+  f.write('.codex/sessions/new.jsonl');
+  t.mock.timers.tick(10);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(offset), ['codex']);
+  assert.equal(f.updates.at(-1).today.totalTokens, 35);
+  f.slow.clear();
+  f.jobs[0].resolve(captured);
+  await flush();
+  await f.handle.whenIdle();
+  assert.equal(f.updates.at(-1).today.totalTokens, 39);
+  t.mock.timers.tick(10);
+  await f.handle.whenIdle();
+  assert.equal(f.updates.at(-1).today.totalTokens, 43);
+  t.mock.timers.tick(60000);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(offset), ['codex', 'claude']);
+});
+
+test('Live holds direct writes across failed recovery and cooldown until the client is eligible', async t => {
+  const f = await fixture(t, { mode: 'live' });
+  f.slow.add('codex');
+  await f.tick();
+  await f.tick();
+  const offset = f.scans.length;
+  f.write('.codex/sessions/new.jsonl');
+  t.mock.timers.tick(10);
+  await f.handle.whenIdle();
+  f.jobs[0].reject(timeout());
+  await flush();
+  const retryAt = Date.now() + 600000;
+  f.slow.clear();
+  f.values.codex = 27;
+  t.mock.timers.tick(60000);
+  f.write('.codex/sessions/new.jsonl');
+  t.mock.timers.tick(10);
+  await f.handle.whenIdle();
+  const attemptedAt = f.handle.getDiagnostics().lastTickAttemptAt;
+  t.mock.timers.tick(retryAt - Date.now() - 1);
+  await f.handle.whenIdle();
+  assert.equal(f.handle.getDiagnostics().lastTickAttemptAt, attemptedAt);
+  assert.deepEqual(f.scans.slice(offset), []);
+  t.mock.timers.tick(1);
+  t.mock.timers.tick(10);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(offset), ['codex']);
+  assert.equal(f.updates.at(-1).today.totalTokens, 37);
+  assert.deepEqual(f.statuses.at(-1), []);
+});
+
+test('a full scan covers deferred Live writes without a redundant retry', async t => {
+  const f = await fixture(t, { mode: 'live' });
+  f.slow.add('claude');
+  await f.tick();
+  await f.tick();
+  f.write('.claude/projects/new.jsonl');
+  t.mock.timers.tick(10);
+  await f.handle.whenIdle();
+  f.slow.clear();
+  f.values.claude = 18;
+  await f.handle.tick('manual');
+  assert.equal(f.jobs[0].signal.aborted, true);
+  assert.equal(f.updates.at(-1).today.totalTokens, 38);
+  const count = f.scans.length;
+  t.mock.timers.tick(600000);
+  await f.handle.whenIdle();
+  assert.equal(f.scans.length, count);
 });
 
 test('a drained source request waits through failed recovery and runs once at the cooldown deadline', async t => {

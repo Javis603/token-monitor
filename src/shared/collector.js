@@ -2022,7 +2022,10 @@ function startCollector(options) {
   let recoveryDrain;
   const recovery = createTodayRecovery({
     commandTimeoutMs, log,
-    onRetryChanged: client => sourceSyncQueue.recheck(client),
+    onRetryChanged(client) {
+      sourceSyncQueue.recheck(client);
+      if (deferredLive.has(client)) retryDeferredLive();
+    },
     onStaleSources: sources => { if (!stopped) options.onStaleSources?.(sources); },
     async scan(client, budget, signal) {
       const now = collectionDate(options.now);
@@ -2062,6 +2065,8 @@ function startCollector(options) {
   // Direct callers can gate intervals and enable Live debounce independently.
   // Widening a future Live scan after a failure must not wake idle intervals.
   const liveBatch = createWatchBatch();
+  const deferredLive = new Set();
+  let liveRetryTimer = null;
   const intervalActivity = createWatchBatch();
   let scheduledUsageWatch = false;
   let qoderMigrationRevision = 0;
@@ -2865,6 +2870,10 @@ function startCollector(options) {
       let transformedSummary;
       try {
         transformedSummary = await onUpdate?.(summary, reason);
+        // A saved report can predate the write. Only a fresh scan covers it.
+        if (!recovered && deferredLive.size) {
+          for (const client of captured.scannedClients) deferredLive.delete(client);
+        }
         recovery.success(captured.scannedClients, recovered?.capturedAt ?? summary.updatedAt);
         if (captured?.wslResult) {
           if (!anchored) anchor.wslCoverageIncomplete = false;
@@ -3180,7 +3189,10 @@ function startCollector(options) {
       return response(initialOutcome);
     } finally {
       tickInFlight = false;
-      if (!stopped) void recovery.start();
+      if (!stopped) {
+        void recovery.start();
+        retryDeferredLive();
+      }
       if (idleWaiters.length > 0) {
         const waiters = idleWaiters;
         idleWaiters = [];
@@ -3192,6 +3204,28 @@ function startCollector(options) {
         resolveWaiters(waiters, false);
       }
     }
+  }
+
+  // Direct clients have no source-sync timer. Wait for the recovery callback
+  // while a child owns the client, or for the earliest finite cooldown. Feed
+  // ready clients back through Live's debounce so fresh writes join the retry.
+  function retryDeferredLive() {
+    if (liveRetryTimer) clearTimeout(liveRetryTimer);
+    liveRetryTimer = null;
+    // An in-flight scan may cover the write. Recheck after its publication.
+    if (stopped || tickInFlight || !deferredLive.size) return;
+    const ready = [];
+    let delay = Infinity;
+    for (const client of deferredLive) {
+      const wait = recovery.msUntilEligible(client);
+      if (wait > 0) delay = Math.min(delay, wait);
+      else {
+        deferredLive.delete(client);
+        ready.push(client);
+      }
+    }
+    if (ready.length) scheduleTick('watch:recovery', ready);
+    if (delay !== Infinity) liveRetryTimer = setTimeout(retryDeferredLive, clampTimerDelayMs(delay, watchDebounceMs));
   }
 
   function scheduleTick(reason, eventClients, catalogOnly = false) {
@@ -3229,6 +3263,11 @@ function startCollector(options) {
       // cadence. Its cache is deliberately outside the watcher, so a sync here
       // cannot create the issue #15 self-trigger loop.
       const targetClients = liveBatch.targets();
+      // Preserve direct writes when claiming the batch, before runTick can
+      // coalesce it or filter blocked targets. Empty targets cover everyone.
+      for (const client of targetClients.length ? targetClients : trackedClients) {
+        if (!SELF_SYNCED_CLIENTS.has(client) && recovery.blocked(client)) deferredLive.add(client);
+      }
       liveBatch.claim([]);
       const antigravityCatalogOnly = !scheduledUsageWatch && targetClients.length === 1 && targetClients[0] === 'antigravity';
       scheduledUsageWatch = false;
@@ -3623,6 +3662,7 @@ function startCollector(options) {
     cursorSource?.stop();
     pricingRefresher?.stop();
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+    if (liveRetryTimer) { clearTimeout(liveRetryTimer); liveRetryTimer = null; }
     if (intervalTimer) { clearTimeout(intervalTimer); intervalTimer = null; }
     if (deferredAnchorWrite) queueAnchorWrite(deferredAnchorWrite.pricingRevision, deferredAnchorWrite.sourceRevision);
     activityScheduler?.stop();
