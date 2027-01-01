@@ -202,6 +202,15 @@ pub struct LiveConversation {
     pub responses: BTreeSet<String>,
 }
 
+/// Bound to an existing response by [`SourceEvidenceEnvelope::antigravity_revision_proof`].
+/// The current scan cannot establish the prior session from its own facts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PriorAntigravityResponse {
+    realm: SourceRealm,
+    response_id: String,
+    session: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum PiGeneration {
     PreSplit,
@@ -241,9 +250,10 @@ pub enum DeduplicationProof {
     },
     AntigravityResponse {
         response_id: String,
-        /// Empty for a native response. Otherwise parent through live successor.
+        /// Empty for a native observation. Otherwise parent through live successor.
         replacement_chain: Vec<LiveConversation>,
     },
+    AntigravityNativeRevision(PriorAntigravityResponse),
     PiEvent {
         generation: PiGeneration,
         response_id: String,
@@ -281,6 +291,14 @@ impl UnitIdentity {
 
     pub fn stable_key(&self) -> &[u8] {
         &self.stable_key
+    }
+
+    fn antigravity(realm: &SourceRealm, response_id: &str) -> Result<Self> {
+        Ok(Self {
+            realm: realm.clone(),
+            authority: SourceLane::Antigravity.authority(),
+            stable_key: digest("response", &[response_id])?.into_bytes(),
+        })
     }
 
     /// No fact values, fingerprints, or parser versions enter this function.
@@ -322,7 +340,11 @@ impl UnitIdentity {
                 digest("cursor-event", &[event_id])?
             }
             (Antigravity, AntigravityResponse { response_id, .. }) => {
-                digest("response", &[response_id])?
+                return Self::antigravity(realm, response_id);
+            }
+            (Antigravity, AntigravityNativeRevision(prior)) => {
+                require(&prior.realm == realm, "Antigravity realm mismatch")?;
+                return Self::antigravity(realm, &prior.response_id);
             }
             (
                 Pi | Omp,
@@ -428,13 +450,14 @@ impl FactEvidence {
         Self::convert(message, None)
     }
 
-    /// Only consume the parser's aggregate marker. Never copy its path,
+    /// Accept parser aggregates and verified daily floors. Never copy a path,
     /// workspace, dedup key or clamped message_count into the archive.
     pub fn reasonix(message: &UnifiedMessage, requests: i64) -> Result<Self> {
         require(
             message.client == "reasonix"
                 && (message.session_id.is_empty()
-                    || message.session_id.starts_with("reasonix-stats:")),
+                    || message.session_id.starts_with("reasonix-stats:")
+                    || crate::recovery::is_daily(message)),
             "unexpected Reasonix session",
         )?;
         Self::convert(message, Some(requests))
@@ -527,7 +550,7 @@ impl FactEvidence {
             "invalid archive year",
         )?;
         require(
-            self.reasoning >= 0
+            (0..=self.output).contains(&self.reasoning)
                 && self.messages >= 0
                 && self.requests.is_none_or(|v| v >= 0)
                 && self.duration_ms.is_none_or(|v| v >= 0)
@@ -620,6 +643,45 @@ impl SourceEvidenceEnvelope {
     }
     pub fn units(&self) -> impl ExactSizeIterator<Item = &ObservedUnit> {
         self.units.values()
+    }
+
+    /// Take the witness from the prior accepted observation. A move to a
+    /// different conversation still needs the live response containment chain.
+    pub fn antigravity_revision_proof(&self, response_id: &str) -> Result<DeduplicationProof> {
+        let identity = UnitIdentity::antigravity(&self.realm, response_id)?;
+        let prior = self
+            .units
+            .get(&identity)
+            .filter(|unit| unit.disposition == UnitDisposition::Active)
+            .ok_or(EvidenceError("missing prior Antigravity response"))?;
+        // An append can establish a new response, but cannot ratify a move.
+        require(
+            matches!(
+                (&self.completeness, prior.change),
+                (SourceCompleteness::Complete, _)
+                    | (SourceCompleteness::VerifiedAppend { .. }, Change::Observed)
+            ),
+            "incomplete prior observation",
+        )?;
+        let session = prior
+            .facts
+            .first()
+            .and_then(|fact| fact.session.as_deref())
+            .ok_or(EvidenceError("missing prior Antigravity session"))?;
+        require(
+            prior
+                .facts
+                .iter()
+                .all(|fact| fact.session.as_deref() == Some(session)),
+            "ambiguous prior Antigravity session",
+        )?;
+        Ok(DeduplicationProof::AntigravityNativeRevision(
+            PriorAntigravityResponse {
+                realm: self.realm.clone(),
+                response_id: response_id.into(),
+                session: session.into(),
+            },
+        ))
     }
 
     /// Evidence may be recorded even when the read was incomplete. It is
@@ -732,6 +794,10 @@ impl SourceEvidenceEnvelope {
                     "ambiguous Cursor conversation",
                 )?;
             }
+            AntigravityNativeRevision(prior) => require(
+                change == Change::VerifiedRevision && matches_session(&prior.session),
+                "native Antigravity revision must stay in the prior session",
+            )?,
             AntigravityResponse {
                 response_id,
                 replacement_chain,

@@ -325,6 +325,32 @@ fn source_evidence_reasonix_file_generation_path_reuse_and_requests() {
 }
 
 #[test]
+fn source_evidence_reasonix_accepts_only_structural_daily_recovery_markers() {
+    let mut original = message("reasonix");
+    original.session_id = "reasonix-stats:/private/stats.jsonl".into();
+    original.workspace_key = Some("/private".into());
+    let mut recovered = Vec::new();
+    tm_core::recovery::merge(&mut recovered, vec![], vec![original], |_| true);
+    assert_eq!(recovered.len(), 1);
+    let mut daily = recovered.pop().unwrap();
+    assert!(tm_core::recovery::is_daily(&daily));
+    assert!(FactEvidence::from_message(&daily).is_err());
+    let row = FactEvidence::reasonix(&daily, 1).unwrap();
+    assert_eq!((row.requests, row.messages), (Some(1), 0));
+    assert!(row.session.is_none() && row.project.is_none());
+    assert!(envelope(Reasonix, Complete)
+        .observe(FileGeneration, VerifiedSnapshot, vec![row.clone()])
+        .is_err());
+    let mut e = envelope(Recovery, Complete);
+    let unit = e.observe(floor(), Observed, vec![row]).unwrap();
+    assert_eq!(unit.disposition, UnitDisposition::Held);
+    daily.dedup_key = Some("local-recovery:daily:different".into());
+    assert!(FactEvidence::reasonix(&daily, 1).is_err());
+    daily.dedup_key = None;
+    assert!(FactEvidence::reasonix(&daily, 1).is_err());
+}
+
+#[test]
 fn source_evidence_cumulative_balance_requires_checkpoint_and_dated_allocations() {
     for (lane, client) in [(Zed, "zed"), (Droid, "droid")] {
         let first = fact(client);
@@ -425,6 +451,92 @@ fn source_evidence_cursor_owner_generation_and_unique_legacy_link() {
     let mut other = scoped("two");
     other.observe(proof(None), Observed, vec![row]).unwrap();
     assert_ne!(only(&other).identity, only(&e).identity);
+}
+
+#[test]
+fn source_evidence_antigravity_native_revision_requires_matching_prior_session() {
+    let mut prior = envelope(Antigravity, Complete);
+    prior
+        .observe(
+            AntigravityResponse {
+                response_id: "a".into(),
+                replacement_chain: vec![],
+            },
+            Observed,
+            vec![fact("antigravity")],
+        )
+        .unwrap();
+    assert!(prior.antigravity_revision_proof("unseen").is_err());
+    let proof = prior.antigravity_revision_proof("a").unwrap();
+    let mut revised = fact("antigravity");
+    revised.cost = 0.1;
+    let mut e = envelope(Antigravity, Complete);
+    let mut moved = revised.clone();
+    moved.session = Some("fork".into());
+    assert!(e
+        .observe(proof.clone(), VerifiedRevision, vec![moved.clone()])
+        .is_err());
+    assert!(e
+        .observe(
+            proof.clone(),
+            VerifiedRevision,
+            vec![revised.clone(), moved]
+        )
+        .is_err());
+    let mut other = SourceEvidenceEnvelope::new(
+        SourceRealm::wsl("Ubuntu", "/home/user").unwrap(),
+        Antigravity,
+        source("first"),
+        Complete,
+    );
+    assert!(other
+        .observe(proof.clone(), VerifiedRevision, vec![revised.clone()])
+        .is_err());
+    let mut append = envelope(
+        Antigravity,
+        VerifiedAppend {
+            previous_boundary: 123,
+        },
+    );
+    append
+        .observe(proof.clone(), VerifiedRevision, vec![revised.clone()])
+        .unwrap();
+    assert!(!can_supersede_prior_facts(&append, only(&append)));
+    assert!(append.antigravity_revision_proof("a").is_err());
+    e.observe(proof, VerifiedRevision, vec![revised]).unwrap();
+    assert_eq!(only(&prior).identity, only(&e).identity);
+    assert!(can_supersede_prior_facts(&e, only(&e)));
+    assert_eq!(e.antigravity_revision_proof("a").unwrap(), only(&e).proof);
+}
+
+#[test]
+fn source_evidence_antigravity_prior_must_establish_one_session() {
+    let native = AntigravityResponse {
+        response_id: "a".into(),
+        replacement_chain: vec![],
+    };
+    let row = fact("antigravity");
+    let mut missing = row.clone();
+    missing.session = None;
+    let mut other = row.clone();
+    other.session = Some("other".into());
+    for (state, rows) in [
+        (
+            Partial {
+                reason: "truncated".into(),
+            },
+            vec![row.clone()],
+        ),
+        (Complete, vec![missing]),
+        (Complete, vec![row, other]),
+    ] {
+        let mut prior = envelope(Antigravity, state);
+        prior.observe(native.clone(), Observed, rows).unwrap();
+        assert!(prior.antigravity_revision_proof("a").is_err());
+    }
+    let mut zero = envelope(Antigravity, Complete);
+    zero.observe(native, ExplicitZero, vec![]).unwrap();
+    assert!(zero.antigravity_revision_proof("a").is_err());
 }
 
 #[test]
@@ -689,6 +801,22 @@ fn source_evidence_message_only_cost_only_unknown_and_unpriced_survive() {
     f.tokens += 7;
     f.unpriced = f.tokens;
     f.validate().unwrap();
+}
+
+#[test]
+fn source_evidence_reasoning_is_a_subset_of_inclusive_output() {
+    let mut m = message("pi");
+    m.tokens = TokenBreakdown {
+        output: 5,
+        reasoning: 5,
+        ..Default::default()
+    };
+    let mut row = FactEvidence::from_message(&m).unwrap();
+    assert_eq!((row.output, row.reasoning, row.tokens), (5, 5, 5));
+    row.reasoning = 6;
+    assert!(row.validate().is_err());
+    m.tokens.reasoning = 6;
+    assert!(FactEvidence::from_message(&m).is_err());
 }
 
 #[test]
