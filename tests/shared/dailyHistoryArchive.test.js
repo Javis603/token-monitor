@@ -1665,61 +1665,101 @@ test('retainLiveDailyHistory skips rebasing if liveDays[today] changed concurren
   assert.equal(writes, 1);
 });
 
-test('startCollector rebases liveDays[today] on clean full scans while preserving max-wins on anchored ticks', { timeout: 12000 }, async (t) => {
-  const { startCollector } = require('../../src/shared/collector');
-  const temp = fs.realpathSync.native(os.tmpdir());
-  const home = fs.mkdtempSync(path.join(temp, 'tm-livedays-rebase-'));
-  const archivePath = path.join(home, 'daily-history-calendars.json');
-  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
-  let handle;
-  t.after(async () => {
-    try {
-      handle?.stop();
-      await handle?.whenIdle();
-    } finally {
-      if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
-      else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
-      assert.ok(path.resolve(home).startsWith(path.resolve(temp) + path.sep));
-      fs.rmSync(home, { recursive: true, force: true });
-    }
-  });
-  process.env.TOKEN_MONITOR_SHARED_DIR = path.join(home, 'shared');
-  const nowIso = new Date().toISOString();
-  let phase = 'spike';
-  handle = startCollector({
-    clients: 'claude', homeDir: home, env: {}, projectsEnabled: false,
-    historyEnabled: true, dailyHistoryArchiveEnabled: true, dailyHistoryArchiveWriteEnabled: true,
-    dailyHistoryArchiveOptions: { path: archivePath },
-    codexLocalUsageEnabled: false, wslScanEnabled: false, osInfo: {},
-    allTimeSince: '2024-01-01', watchEnabled: false, intervalMs: 60_000,
-    runTokscale: async () => {
-      if (phase === 'spike') {
-        return { entries: [
-          { client: 'claude', model: 'opus-a', sessionId: 's1', input: 600, output: 0, lastUsedAt: nowIso },
-          { client: 'claude', model: 'opus-b', sessionId: 's2', input: 600, output: 0, lastUsedAt: nowIso }
-        ] };
-      }
-      return { entries: [
-        { client: 'claude', model: 'opus-b', sessionId: 's2', input: 600, output: 0, lastUsedAt: nowIso }
-      ] };
-    },
-    runTokscaleGraph: async () => ({ contributions: [] })
-  });
-  await handle.whenIdle();
-  const readTodayLive = () => {
-    const doc = JSON.parse(fs.readFileSync(archivePath, 'utf8'));
-    const scope = Object.values(doc.calendars || {})[0] || doc;
-    const todayLive = Object.values(scope.liveDays || {})[0];
-    return Object.values(todayLive?.observations || {}).reduce((sum, row) => sum + row.tokens, 0);
-  };
-  assert.equal(readTodayLive(), 1200);
+test('fullScanRebase can correct today liveDays down to zero when coverage is complete', () => {
+  const date = '2026-12-25';
+  const tz = 'Asia/Shanghai';
+  const spiked = captureLiveDailyHistory({}, livePeriod(1200, 12), { todayKey: date, timeZone: tz });
+  const zeroPeriod = { totalTokens: 0, costUsd: 0, clients: {}, clientCosts: {}, models: {}, modelCosts: {} };
 
-  // Anchored today-only refresh must keep max-wins.
-  phase = 'clean';
-  await handle.tick('manual', { todayOnly: true });
-  assert.equal(readTodayLive(), 1200);
+  // Without opt-in or with incomplete coverage, max-wins retains 1200.
+  const withoutFlag = captureLiveDailyHistory(spiked, zeroPeriod, { todayKey: date, timeZone: tz });
+  assert.equal(Object.values(withoutFlag.calendars[tz].liveDays[date].observations)[0].tokens, 1200);
+  const partialCoverage = captureLiveDailyHistory(spiked, zeroPeriod, {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['codex']
+  });
+  assert.equal(Object.values(partialCoverage.calendars[tz].liveDays[date].observations)[0].tokens, 1200);
 
-  // Clean full scan covering the same client set rebases liveDays[today] down.
-  await handle.tick('manual', { todayOnly: false });
-  assert.equal(readTodayLive(), 600);
+  // Verified full scan covering the retained client clears liveDays[date] and bumps liveDayRebases.
+  const cleared = captureLiveDailyHistory(spiked, zeroPeriod, {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['claude']
+  });
+  assert.equal(cleared.calendars[tz].liveDays?.[date], undefined);
+  assert.equal(cleared.calendars[tz].liveDayRebases?.[date], 1);
+});
+
+test('stale collector liveDays overlays predating an accepted rebase are rejected while same-generation updates survive', () => {
+  const date = '2026-12-25';
+  const tz = 'Asia/Shanghai';
+  const initial = captureLiveDailyHistory({}, livePeriod(1200, 12), { todayKey: date, timeZone: tz });
+  const staleOverlay = JSON.parse(JSON.stringify(initial.calendars[tz].liveDays));
+
+  // Collector A rebases disk down to 600 (generation 1).
+  let stored = captureLiveDailyHistory(initial, livePeriod(600, 6), {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['claude']
+  });
+  assert.equal(stored.calendars[tz].liveDayRebases?.[date], 1);
+  assert.equal(stored.calendars[tz].liveDays[date].rebaseGeneration, 1);
+
+  // Collector B still holds its stale gen-0 1200-token overlay and runs a non-rebasing write with 650.
+  const afterCollectorB = retainLiveDailyHistory(livePeriod(650, 6.5), {
+    todayKey: date,
+    timeZone: tz,
+    liveDays: staleOverlay,
+    readJson: () => JSON.parse(JSON.stringify(stored)),
+    writeJsonAtomic: (_file, value) => { stored = value; }
+  });
+  const tokensB = Object.values(afterCollectorB.calendars[tz].liveDays[date].observations)[0].tokens;
+  assert.equal(tokensB, 650, 'stale gen-0 overlay must not restore the 1200 spike');
+  assert.equal(afterCollectorB.calendars[tz].liveDays[date].rebaseGeneration, 1);
+
+  // A genuinely newer unwritten watch observation on gen-1 is preserved.
+  const newerGen1Overlay = captureLiveDailyHistory(afterCollectorB, livePeriod(800, 8), {
+    todayKey: date, timeZone: tz
+  }).calendars[tz].liveDays;
+  assert.equal(newerGen1Overlay[date].rebaseGeneration, 1);
+  const withWatchOverlay = retainLiveDailyHistory(livePeriod(700, 7), {
+    todayKey: date,
+    timeZone: tz,
+    liveDays: newerGen1Overlay,
+    readJson: () => JSON.parse(JSON.stringify(stored)),
+    writeJsonAtomic: (_file, value) => { stored = value; }
+  });
+  const tokensWatch = Object.values(withWatchOverlay.calendars[tz].liveDays[date].observations)[0].tokens;
+  assert.equal(tokensWatch, 800, 'newer same-generation unwritten watch observation must be preserved');
+
+  // Stale gen-0 overlay also cannot revive a day that was rebased to zero.
+  stored = captureLiveDailyHistory(stored, { totalTokens: 0, costUsd: 0, clients: {} }, {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['claude']
+  });
+  assert.equal(stored.calendars[tz].liveDays?.[date], undefined);
+  assert.equal(stored.calendars[tz].liveDayRebases?.[date], 2);
+  const afterZero = retainLiveDailyHistory({ totalTokens: 0, costUsd: 0, clients: {} }, {
+    todayKey: date,
+    timeZone: tz,
+    liveDays: staleOverlay,
+    readJson: () => JSON.parse(JSON.stringify(stored)),
+    writeJsonAtomic: (_file, value) => { stored = value; }
+  });
+  assert.equal(afterZero.calendars[tz].liveDays?.[date], undefined);
+});
+
+test('retainLiveDailyHistory withholds downward rebase when archive changed after baselineArchive snapshot', () => {
+  const date = '2026-12-25';
+  const tz = 'Asia/Shanghai';
+  const baselineArchive = captureLiveDailyHistory({}, livePeriod(700, 7), { todayKey: date, timeZone: tz });
+  // Peer writes 1200 during the async full scan, before retainLiveDailyHistory runs.
+  let stored = captureLiveDailyHistory(baselineArchive, livePeriod(1200, 12), { todayKey: date, timeZone: tz });
+  let writes = 0;
+  const result = retainLiveDailyHistory(livePeriod(600, 6), {
+    todayKey: date,
+    timeZone: tz,
+    fullScanRebase: true,
+    rebaseClients: ['claude'],
+    baselineArchive,
+    readJson: () => JSON.parse(JSON.stringify(stored)),
+    writeJsonAtomic: (_file, value) => { writes += 1; stored = value; }
+  });
+  const tokens = Object.values(result.calendars[tz].liveDays[date].observations)[0].tokens;
+  assert.equal(tokens, 1200, 'peer write during scan window must block stale downward rebase');
+  assert.equal(writes, 0);
 });

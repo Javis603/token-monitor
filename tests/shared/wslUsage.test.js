@@ -558,13 +558,43 @@ test('collectWslUsage logs and skips a home that throws, keeps others', async ()
     if (home.includes('Debian')) throw new Error('9p down');
     return entriesJson(7);
   };
-  const { bundle } = await collectWslUsage(
+  const { bundle, state, complete } = await collectWslUsage(
     { clients: 'claude', allTimeSince: '2025-01-01', commandTimeoutMs: 1000, runTokscale, logger: (m) => logs.push(m) },
     deps
   );
   assert.equal(bundle.today.totalTokens, 7); // Ubuntu counted, Debian skipped
+  assert.equal(state, 'ok');
+  assert.equal(complete, false);
   assert.equal(logs.length, 1);
   assert.match(logs[0], /Debian/);
+});
+
+test('collectWslUsage reports complete=true only when WSL is not installed or all homes succeed', async () => {
+  const notInstalled = await collectWslUsage(
+    { clients: 'claude', allTimeSince: '2025-01-01', commandTimeoutMs: 1000, runTokscale: async () => ({}) },
+    { platform: 'win32', exec: () => { throw new Error('missing'); } }
+  );
+  assert.equal(notInstalled.state, 'not-installed');
+  assert.equal(notInstalled.complete, true);
+
+  const notRunning = await collectWslUsage(
+    { clients: 'claude', allTimeSince: '2025-01-01', commandTimeoutMs: 1000, runTokscale: async () => ({}) },
+    { platform: 'win32', exec: (cmd) => (cmd === 'reg' ? 'Lxss' : '') }
+  );
+  assert.equal(notRunning.state, 'not-running');
+  assert.equal(notRunning.complete, false);
+
+  const ok = await collectWslUsage(
+    { clients: 'claude', allTimeSince: '2025-01-01', commandTimeoutMs: 1000, runTokscale: async () => entriesJson(5) },
+    {
+      platform: 'win32',
+      exec: (cmd) => (cmd === 'reg' ? 'Lxss' : 'Ubuntu\n'),
+      readdirSync: () => [],
+      existsSync: (p) => p.endsWith('\\root\\.claude\\projects')
+    }
+  );
+  assert.equal(ok.state, 'ok');
+  assert.equal(ok.complete, true);
 });
 
 test('detectWslClientsAsync probes requested clients asynchronously in a single pass', async () => {

@@ -140,7 +140,7 @@ async function collectWslUsage(options = {}, deps = {}) {
   const bundle = emptyWslBundle();
   const detected = new Set();
   throwIfAborted(options.signal, 'WSL usage scan aborted');
-  if (!trackedClients) return { bundle, detected: [] };
+  if (!trackedClients) return { bundle, detected: [], complete: true };
   // Only attribute markers for clients the user is actually tracking — a marker
   // for an untracked client must not surface in the panel.
   // Reasonix aggregate usage is supported on the host, but remains excluded
@@ -152,6 +152,7 @@ async function collectWslUsage(options = {}, deps = {}) {
     .join(',');
   const { homes, state } = await discoverWslHomes(deps, options.signal);
   throwIfAborted(options.signal, 'WSL usage scan aborted');
+  let failedHomes = 0;
   for (const { home, clients: homeDataClients } of homes) {
     throwIfAborted(options.signal, 'WSL usage scan aborted');
     for (const id of homeDataClients) {
@@ -181,10 +182,12 @@ async function collectWslUsage(options = {}, deps = {}) {
       bundle.allTime = mergePeriods(bundle.allTime, periods.allTime);
     } catch (error) {
       throwIfAborted(options.signal, 'WSL usage scan aborted');
+      failedHomes += 1;
       if (typeof logger === 'function') logger(`wsl usage scan failed for ${home}: ${error.message}`);
     }
   }
-  return { bundle, detected: [...detected], state };
+  const complete = state === 'not-installed' || (state === 'ok' && failedHomes === 0);
+  return { bundle, detected: [...detected], state, complete };
 }
 
 // Give fast homes one second to join the initiating publication. A slow

@@ -2944,6 +2944,14 @@ function startCollector(options) {
         antigravitySourceScanDue = true;
       }
       const watchEvent = String(reason || '').startsWith('watch:');
+      let preScanDailyHistoryArchive = null;
+      if (!anchored && historyEnabled !== false && options.dailyHistoryArchiveEnabled) {
+        try {
+          preScanDailyHistoryArchive = readDailyHistoryArchive(options.dailyHistoryArchiveOptions);
+        } catch (_) {
+          preScanDailyHistoryArchive = null;
+        }
+      }
       const summary = await collectUsageOnce({
         ...options,
         ampSyncManaged: true,
@@ -3283,10 +3291,11 @@ function startCollector(options) {
             : visibleSummary.today;
           const wslComplete = (options.platform || process.platform) !== 'win32'
             || options.wslScanEnabled !== true
-            || Boolean(captured?.wslResult);
+            || captured?.wslResult?.complete === true;
           const fullScanRebase = Boolean(
             !anchored
             && captured
+            && preScanDailyHistoryArchive
             && trackedClients.size > 0
             && captured.timedOutClients.length === 0
             && captured.wslPending !== true
@@ -3301,6 +3310,7 @@ function startCollector(options) {
             pricingRevision: tickPricingRevision,
             fullScanRebase,
             rebaseClients: fullScanRebase ? [...trackedClients] : undefined,
+            baselineArchive: fullScanRebase ? preScanDailyHistoryArchive : undefined,
             // Watch ticks update the in-memory maximum on every refresh, but
             // only full/history ticks write it. This avoids a disk write for
             // every few-second watch event without dropping the value before
