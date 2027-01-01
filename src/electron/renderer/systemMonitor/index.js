@@ -316,12 +316,21 @@
   function storagePercent(storage) {
     return storage ? (storage.total-storage.free)*100/storage.total : null;
   }
-  /** @param {string} key @param {SystemReading|undefined} row */
-  function usageReading(key,row) {
-    const percent=key==='sysStorage' ? storagePercent(row?.storage) : row && percentOf(key,row);
-    const size=key==='sysRam' && row ? fmt('ram',row.ram)+' / '+fmt('ram',row.total) : '';
-    const detail=size ? el('small','sm-dim',size) : key==='sysStorage' && row?.storage ? storageFree(row.storage.free) : null;
-    return {percent:percent ?? null, detail};
+  /** @param {string} key @param {SystemReading} row */
+  function fleetPercent(key,row) {
+    return key==='sysStorage' ? storagePercent(row.storage) : percentOf(key,row) ?? null;
+  }
+  /** @param {string} key @param {SystemReading} row */
+  function usageReading(key,row,shareRamUnit=false) {
+    const percent=fleetPercent(key,row);
+    let detail=null;
+    if (key==='sysRam') {
+      const used=fmt('ram',row.ram), total=fmt('ram',row.total);
+      const [amount,unit]=used.split(' ');
+      const usedLabel=shareRamUnit && unit && total.endsWith(' '+unit) ? amount : used;
+      detail=el('small','sm-dim',usedLabel+' / '+total);
+    } else if (key==='sysStorage' && row.storage) detail=storageFree(row.storage.free);
+    return {percent,detail};
   }
   /** @param {number} at */
   function updatedAgo(at) {
@@ -453,10 +462,10 @@
   function fleetStrip(row) {
     const strip=el('div','sm-fleet-strip');
     for (const key of fleetKeys) {
-      const storage=key==='sysStorage';
-      const field=storage ? 'cpu' : metrics[key][1];
-      const caption=storage ? t('used') : metrics[key][5] ? t(metrics[key][5]) : '';
-      const value=storage ? storagePercent(row.storage) : row[field];
+      const usage=fleetUsage.includes(key);
+      const field=usage ? 'cpu' : metrics[key][1];
+      const caption=key==='sysStorage' ? t('used') : metrics[key]?.[5] ? t(metrics[key][5]) : '';
+      const value=usage ? fleetPercent(key,row) : row[field];
       const item=el('div','sm-fleet-reading');
       item.setAttribute('role','img');
       item.setAttribute('aria-label',[label(key),caption,fmt(field,value)].filter(Boolean).join(' · '));
@@ -488,31 +497,32 @@
   /** @param {SystemReading} row */
   function fleetReadings(row) {
     const grid=el('div','sm-dock-metrics');
-    for (const key of fleetUsage) {
+    for (const key of ['sysCpu','sysGpu','sysRam','sysStorage']) {
       const item=el('div','sm-dock-metric');
-      const {percent,detail}=usageReading(key,row);
+      const {percent,detail}=usageReading(key,row,true);
       const heading=title(key);
       heading.append(el('strong','',fmt('cpu',percent)));
       item.append(heading,usageBar(key,percent));
       if (detail) item.append(detail);
       grid.append(item);
     }
+    const transfers=el('div','sm-dock-transfers');
     for (const key of transferKeys) {
       const [,first,,,second]=metrics[key];
-      const item=el('div','sm-dock-metric');
-      const rates=el('div','sm-dock-rates');
-      for (const [field,arrow] of /** @type {[SystemField|undefined,string][]} */ (key==='sysNet'
-        ? [[first,'↓'],[second,'↑']] : [[first,'→'],[second,'←']])) {
-        if (!field) continue;
+      if (!second) continue;
+      const item=el('div','sm-dock-transfer');
+      item.append(title(key));
+      const [forward,reverse]=key==='sysNet' ? ['↓','↑'] : ['→','←'];
+      for (const [field,arrow] of /** @type {const} */ ([[first,forward],[second,reverse]])) {
         const value=fmt(field,row[field]);
-        const rate=el('span','',arrow+' '+value);
+        const rate=el('span','sm-dock-rate',arrow+' '+value);
         rate.setAttribute('role','img');
         rate.setAttribute('aria-label',t('transfer.'+field)+' '+value);
-        rates.append(rate);
+        item.append(rate);
       }
-      item.append(title(key),rates);
-      grid.append(item);
+      transfers.append(item);
     }
+    grid.append(transfers);
     return grid;
   }
   /** @param {string} key @param {SystemReading} row @param {HTMLButtonElement} [existing] @param {number} [from] */

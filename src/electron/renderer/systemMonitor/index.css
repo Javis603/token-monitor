@@ -97,6 +97,7 @@ system-meter .sm-fleet {
   flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none;
 }
 .sm-dock-peer { gap:8px; }
+.sm-dock-peer:has(.sm-dock-metrics) { gap:10px; }
 .sm-dock-peer + .sm-dock-peer { border-top:1px solid var(--sm-line); padding-top:10px; }
 .sm-dock-peer .sm-between { justify-content:flex-start; min-width:0; gap:6px; }
 .sm-dock-peer .sm-between b { font-size:13px; }
@@ -109,16 +110,17 @@ system-meter .sm-fleet {
 .sm-fleet-reading { display:grid; justify-items:center; gap:4px; font-size:11px; }
 .sm-fleet-reading svg { width:17px; height:17px; }
 .sm-fleet-reading span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.sm-dock-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 12px; }
+.sm-dock-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px 12px; }
 .sm-dock-metric { display:grid; gap:3px; align-content:start; min-width:0; }
-.sm-dock-metric .sm-title { min-width:0; gap:4px; font-size:11px; line-height:14px; font-weight:500; color:var(--muted); }
-.sm-dock-metric .sm-title span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.sm-dock-metric .sm-title svg { width:13px; height:13px; }
-.sm-dock-metric .sm-title strong { margin-inline-start:auto; font-weight:600; color:var(--text); }
+.sm-dock-metrics .sm-title { min-width:0; gap:4px; font-size:11px; line-height:14px; font-weight:500; color:var(--muted); }
+.sm-dock-metrics .sm-title span,.sm-dock-rate { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sm-dock-metrics .sm-title svg { width:13px; height:13px; }
+.sm-dock-metric .sm-title strong { margin-inline-start:auto; font-size:13px; font-weight:600; color:var(--text); }
 .sm-dock-metric .sm-track { height:3px; }
-.sm-dock-metric small,.sm-dock-rates { font-size:10px; }
-.sm-dock-rates { display:flex; flex-wrap:wrap; gap:2px 8px; }
-.sm-dock-rates span { white-space:nowrap; }
+.sm-dock-transfers { grid-column:1/-1; display:grid; gap:5px; padding-top:3px; }
+.sm-dock-transfer { display:grid; grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,1.05fr)); gap:6px; align-items:center; }
+.sm-dock-metric small,.sm-dock-transfer .sm-title,.sm-dock-rate { font-size:10px; }
+.sm-dock-rate { color:var(--muted); text-align:end; }
 @media(max-width:850px) {
   .sm-toolbar { flex-wrap:wrap; }
   .sm-grid { gap:5px; }

@@ -313,7 +313,7 @@ test('Fleet bubble layouts share device identity and counts while showing differ
     async systemRead() {
       const row = { at: Date.now() - 5000, cpu: 25, ram: 2 ** 30, total: 8 * 2 ** 30, gpu: 24, rx: 4500, tx: 0, read: 69000 };
       const local = { ...row, deviceId: 'local', storage: { total: 1000e9, free: 320e9 } };
-      const remote = [{ ...row, deviceId: 'peer', storage: { total: 500e9, free: 500e9 } }, { ...row, deviceId: 'unknown' }];
+      const remote = [{ ...row, deviceId: 'peer', storage: { total: 500e9, free: 500e9 } }, { ...row, deviceId: 'unknown', ram: 512 * 2 ** 20 }];
       return { generation: 1, localDeviceId: 'local', local, history: [], remote, activeSessionsByDevice: { local: 0, peer: 2 } };
     }
   });
@@ -332,11 +332,14 @@ test('Fleet bubble layouts share device identity and counts while showing differ
   assert.equal(local.querySelector('.sm-activity-count').textContent, '0');
   assert.equal(peer.querySelector('.sm-activity-count').textContent, '2');
   assert.equal(unknown.querySelector('.sm-activity-count'), null);
-  assert.deepEqual(Array.from(local.querySelectorAll('.sm-title strong'), value => value.textContent), ['25%', '13%', '24%', '68%']);
-  assert.deepEqual(Array.from(local.querySelectorAll('.sm-track'), track => track.firstChild.style.width), ['25%', '12.5%', '24%', '68%']);
-  assert.match(local.textContent, /1 GiB \/ 8 GiB/);
-  assert.match(local.textContent, /↓ 4\.5 KB\/s↑ 0 B\/s/);
-  assert.match(local.textContent, /→ 69 KB\/s← —/);
+  assert.deepEqual(Array.from(local.querySelectorAll('.sm-title strong'), value => value.textContent), ['25%', '24%', '13%', '68%']);
+  assert.deepEqual(Array.from(local.querySelectorAll('.sm-track'), track => track.firstChild.style.width), ['25%', '24%', '12.5%', '68%']);
+  assert.match(local.textContent, /1 \/ 8 GiB/);
+  assert.match(unknown.textContent, /512 MiB \/ 8 GiB/);
+  assert.deepEqual(Array.from(local.querySelectorAll('.sm-dock-transfer'), transfer =>
+    Array.from(transfer.querySelectorAll('.sm-dock-rate'), rate => rate.textContent)), [
+    ['↓ 4.5 KB/s', '↑ 0 B/s'], ['→ 69 KB/s', '← —']
+  ]);
   assert.equal(peer.querySelectorAll('.sm-title strong')[3].textContent, '0%');
   assert.equal(unknown.querySelectorAll('.sm-title strong')[3].textContent, '—');
 
@@ -347,7 +350,8 @@ test('Fleet bubble layouts share device identity and counts while showing differ
   assert.equal(compactPeer.querySelector('.sm-activity-count').textContent, '2');
   assert.equal(compactUnknown.querySelector('.sm-activity-count'), null);
   assert.equal(compactLocal.querySelector('.sm-track'), null);
-  assert.deepEqual(Array.from(compactLocal.querySelectorAll('.sm-fleet-reading'), value => value.textContent), ['25%', '1G', '24%', '68%', '4.5K', '69K']);
+  assert.deepEqual(Array.from(compactLocal.querySelectorAll('.sm-fleet-reading'), value => value.textContent), ['25%', '13%', '24%', '68%', '4.5K', '69K']);
+  assert.equal(compactUnknown.querySelectorAll('.sm-fleet-reading')[1].getAttribute('aria-label'), 'system.memory · 6%');
   assert.equal(compactLocal.querySelectorAll('.sm-fleet-reading')[4].getAttribute('aria-label'), 'system.network · system.down · 4.5 KB/s');
   assert.equal(compactUnknown.querySelectorAll('.sm-fleet-reading')[3].textContent, '—');
 });
