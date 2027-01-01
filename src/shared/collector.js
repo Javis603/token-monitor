@@ -73,7 +73,6 @@ const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDa
 const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
-const { spawnTokscaleHelp } = require('./tokscaleProcess');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
@@ -3863,7 +3862,6 @@ module.exports = {
   pruneAttemptedResetBoundaries,
   getTokscaleStatus,
   resolvePlatformBinary,
-  resetTokscaleCapabilityCache: () => defaultEngine.invalidate(),
   kimiWorkSessionsRoots,
   resolveWatchUsePolling,
   selfSyncSourceRootsForClients,
@@ -3873,7 +3871,6 @@ module.exports = {
   selfSyncThrottle,
   isSelfWatchSqliteSidecarEvent,
   shouldIncludeHistory,
-  spawnTokscaleHelp,
   startCollector,
   tokscaleCommand,
   tokscaleClientFilter,

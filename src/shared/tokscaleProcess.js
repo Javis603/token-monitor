@@ -7,9 +7,7 @@ const { StringDecoder } = require('node:string_decoder');
 const { abortReason } = require('./abortSignal');
 const { lowerSubprocessPriority } = require('./subprocessPriority');
 const { createSubprocessTermination, terminationUnconfirmedError } = require('./subprocessTermination');
-const { parseSupportedClients } = require('./tokscaleCapabilities');
 
-const TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS = 10_000;
 const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
 
 // Repeated targeted Today scans use less CPU time with a smaller Rayon pool.
@@ -40,7 +38,7 @@ function liveScanEnvironment(env, platform = process.platform, arch = process.ar
  * @param {Command} command
  * @param {string[]} args
  * @param {TerminationOptions & {
- *   timeoutMs: number, operation: string, help?: boolean, signal?: AbortSignal, killTree?: boolean
+ *   timeoutMs: number, operation: string, signal?: AbortSignal, killTree?: boolean
  * }} options
  * @returns {Promise<Output>}
  */
@@ -51,7 +49,7 @@ function captureTokscale(command, args, options) {
     const child = childProcess.spawn(command.bin, [...command.prefixArgs, ...args], {
       env: command.env, windowsHide: true, ...(killTree && process.platform !== 'win32' ? { detached: true } : {})
     });
-    if (!options.help) lowerSubprocessPriority(child);
+    lowerSubprocessPriority(child);
     // A pipe chunk can end inside a multibyte workspace key or diagnostic.
     const outDecoder = new StringDecoder('utf8');
     const errDecoder = new StringDecoder('utf8');
@@ -95,9 +93,8 @@ function captureTokscale(command, args, options) {
     }
 
     const onAbort = () => stop(abortReason(signal));
-    const label = options.help ? 'tokscale capability probe' : 'tokscale';
     const timeout = setTimeout(() => {
-      stop(Object.assign(new Error(`${label} timed out after ${timeoutMs}ms`), { code: 'ETIMEDOUT' }));
+      stop(Object.assign(new Error(`tokscale timed out after ${timeoutMs}ms`), { code: 'ETIMEDOUT' }));
     }, timeoutMs);
     // Continue draining both pipes after cancellation without retaining more data.
     child.stdout.on('data', chunk => { if (!settled && !terminalError) stdout += outDecoder.write(chunk); });
@@ -154,17 +151,4 @@ async function spawnTokscaleJson(args, timeoutMs, command, signal, options = {})
   throw error;
 }
 
-// Capability discovery is shared across collectors. Cancelling one scan
-// cancels its wait in the collector, never the underlying help command.
-/** @param {Command} command @param {TerminationOptions & { timeoutMs?: number }} [options] */
-async function spawnTokscaleHelp(command, options = {}) {
-  const { code, stdout, stderr } = await captureTokscale(command, ['--help'], {
-    help: true, operation: 'tokscale capability probe',
-    timeoutMs: options.timeoutMs ?? TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS,
-    terminationOptions: options.terminationOptions, onTerminationUnconfirmed: options.onTerminationUnconfirmed
-  });
-  if (code !== 0) throw new Error(`--help exited with code ${code}: ${stderr.trim() || stdout.trim()}`);
-  return parseSupportedClients(`${stdout}\n${stderr}`);
-}
-
-module.exports = { liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS };
+module.exports = { liveScanEnvironment, spawnTokscaleJson };
