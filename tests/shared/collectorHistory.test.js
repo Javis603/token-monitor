@@ -156,6 +156,46 @@ test('Fx promotion retains a missing named session across repeated disk captures
   assert.equal((await collect([{ ...a, model: 'named', output: 50 }, b])).history.summary.totalTokens, 450);
 });
 
+test('Fx daily scans replace a returning session without losing missing calls or their components', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-daily-sessions-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const now = new Date(2026, 5, 7, 12);
+  const date = localTodayKey(now);
+  const file = path.join(homeDir, 'history.json');
+  const entry = (sessionId, tokens, pending = false) => ({
+    sessionId, client: 'fx', model: pending ? 'fx-unknown' : 'named',
+    input: tokens * 0.9, output: tokens / 10, cost: pending ? 0 : tokens / 100, messages: Number(!pending)
+  });
+  for (const [entries, total] of [
+    [[entry('A', 120, true), entry('B', 300)], 420],
+    [[entry('A', 120)], 420],
+    [[entry('B', 300), entry('C', 50), entry('C', 80, true)], 550],
+    [[entry('C', 130)], 550],
+    [[entry('C', 130)], 550],
+    [[entry('C', 100)], 520]
+  ]) {
+    const clients = entries.map(({ model, input, output, cost, messages }) =>
+      ({ client: 'fx', modelId: model, tokens: { input, output }, cost, messages }));
+    const summary = await collectUsageOnce({
+      clients: 'fx', deviceId: 'fx-history', allTimeSince: '2026-01-01', now, homeDir,
+      projectsEnabled: false, wslScanEnabled: false, includeHistory: true,
+      dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: file },
+      runTokscale: async () => ({ entries }),
+      runGraph: async () => ({ contributions: [{ date, clients }] })
+    });
+    assert.equal(summary.history.summary.totalTokens, total);
+    const scope = JSON.parse(fs.readFileSync(file, 'utf8')).calendars[summary.periodWindows.timeZone];
+    for (const day of [scope.days[date], scope.liveDays[date]]) {
+      const rows = Object.values(day.observations);
+      assert.equal(rows.reduce((sum, row) => sum + row.tokens, 0), total);
+      if (entries.length === 1 && entries[0].sessionId === 'C') {
+        assert.deepEqual([rows[0].messages, rows[0].cost, rows[0].outputTokens], [3, total / 100, total / 10]);
+      }
+    }
+    assert.equal(scope.liveDays[date].componentSummary.outputTokens, total / 10);
+  }
+});
+
 test('collectHistoryOnce returns null when the graph run throws', async () => {
   const statuses = [];
   const history = await collectHistoryOnce({

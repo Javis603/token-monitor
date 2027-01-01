@@ -1759,6 +1759,102 @@ test('older Fx pending rows already include their earlier calls in the sole name
   assert.equal(historyFrom(graphFromDailyHistoryArchive([], saved)).daily[0].tokens, 470);
 });
 
+function fxRow(sessionId, modelId, tokens, output = 0) {
+  const named = modelId !== 'fx-unknown';
+  return {
+    ...client('fx', modelId, tokens, named ? tokens / 100 : 0, Number(named)),
+    sessionId, tokens: { input: tokens - output, output }
+  };
+}
+
+function rescanFx(saved, rows, options = {}) {
+  return captureDailyHistoryArchive(JSON.parse(JSON.stringify(saved)), graph('2026-07-18', rows), options);
+}
+
+function promotedFxDay() {
+  const initial = rescanFx({}, [fxRow('A', 'fx-unknown', 120), fxRow('B', 'named', 300, 30)]);
+  const saved = captureLiveDailyHistory(initial, {
+    totalTokens: 420, clients: { fx: 420 }, clientModels: { fx: { 'fx-unknown': 120, named: 300 } },
+    models: { 'fx-unknown': 120, named: 300 }, outputTokens: 30, clientOutputs: { fx: 30 },
+    modelOutputs: { named: 30 }, capabilities: { tokenComponents: true }
+  }, { todayKey: '2026-07-18' });
+  return rescanFx(saved, [fxRow('A', 'named', 120, 12)]);
+}
+
+test('Fx keeps C’s baseline while A is retained outside the current scan', () => {
+  let saved = rescanFx(promotedFxDay(), [
+    fxRow('B', 'named', 300, 30), fxRow('C', 'named', 50, 5), fxRow('C', 'fx-unknown', 80, 8)
+  ]);
+  assert.equal(historyFrom(graphFromDailyHistoryArchive([], saved)).daily[0].tokens, 550);
+  for (let i = 0; i < 2; i++) {
+    saved = rescanFx(saved, [fxRow('C', 'named', 130, 13)]);
+    const [row] = Object.values(saved.days['2026-07-18'].observations);
+    assert.equal(row.tokens, 550);
+    assert.equal(row.outputTokens, 55);
+    assert.equal(row.messages, 3);
+    assert.equal(row.cost, 5.5);
+    const live = saved.liveDays['2026-07-18'];
+    assert.deepEqual(live.observations, saved.days['2026-07-18'].observations);
+    assert.equal(live.componentSummary.outputTokens, 55);
+    assert.equal(live.componentSummary.perClient.fx.outputTokens, 55);
+    assert.equal(live.componentSummary.perModel.named.outputTokens, 55);
+  }
+});
+
+function legacyFxPending(...named) {
+  return { days: { '2026-07-18': { observations: [
+    { client: 'fx', modelId: 'fx-unknown', tokens: 120, fxPending: [{ sessionId: 'A', named: 50, tokens: 120 }] },
+    ...named.map(([modelId, tokens, messages]) => ({ client: 'fx', modelId, tokens, cost: tokens / 100, messages }))
+  ] } } };
+}
+
+test('legacy Fx migration matches an existing baseline across multiple named models', () => {
+  const saved = rescanFx(legacyFxPending(['x', 50, 1], ['y', 300, 1]), [fxRow('A', 'x', 170)]);
+  const [day] = historyFrom(graphFromDailyHistoryArchive([], saved)).daily;
+  assert.deepEqual([day.perModel.x.tokens, day.perModel.y.tokens, day.tokens], [170, 300, 470]);
+});
+
+test('legacy Fx migration replaces the price and messages of the earlier named call', () => {
+  for (const explicitShare of [false, true]) {
+    let saved = legacyFxPending(['named', 350, 2]);
+    if (explicitShare) {
+      saved.days['2026-07-18'].observations[1].fxNamed = [{ sessionId: 'A', tokens: 50, unclassifiedTokens: 50 }];
+    }
+    for (let i = 0; i < 2; i++) {
+      saved = rescanFx(saved, [fxRow('A', 'named', 170)]);
+      const [row] = Object.values(saved.days['2026-07-18'].observations);
+      assert.deepEqual([row.tokens, row.cost, row.messages], [470, 4.7, 2]);
+    }
+  }
+});
+
+test('Fx rollover retains missing A across a larger graph-only update and later B scan', () => {
+  const options = { todayKey: '2026-07-19' };
+  const interim = rescanFx(promotedFxDay(), [client('fx', 'named', 430, 4.3, 1)], options);
+  assert.equal(Object.values(interim.days['2026-07-18'].observations)[0].tokens, 430);
+  for (const day of [interim.days['2026-07-18'], interim.liveDays['2026-07-18']]) {
+    assert.deepEqual(Object.keys(day.fxSessions).sort(), ['A', 'B']);
+  }
+  const saved = rescanFx(interim, [fxRow('B', 'named', 430, 43)], options);
+  const [row] = Object.values(saved.days['2026-07-18'].observations);
+  assert.deepEqual([row.tokens, row.outputTokens, row.messages], [550, 55, 2]);
+  assert.equal(saved.liveDays['2026-07-18'].componentSummary.outputTokens, 55);
+});
+
+test('Fx replaces every model of a returning session and keeps session IDs local', () => {
+  const before = rescanFx({}, [
+    fxRow('private-session-A', 'first', 50), fxRow('private-session-A', 'second', 20),
+    fxRow('private-session-B', 'second', 80, 8)
+  ]);
+  const after = rescanFx(before, [fxRow('private-session-A', 'first', 30, 3)]);
+  const projected = graphFromDailyHistoryArchive([], after);
+  const [day] = historyFrom(projected).daily;
+  assert.deepEqual([day.tokens, day.perModel.first.tokens, day.perModel.second.tokens], [110, 30, 80]);
+  assert.equal(day.outputTokens, 11);
+  assert.doesNotMatch(JSON.stringify(projected), /private-session|fxSessions|fxLegacy/);
+  assert.doesNotMatch(JSON.stringify(historyFrom(projected)), /private-session|fxSessions|fxLegacy/);
+});
+
 test('a stale Fx period cannot attribute another session’s graph usage', () => {
   const date = '2026-07-18';
   const original = captureDailyHistoryArchive({}, graph(date, [
