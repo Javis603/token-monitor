@@ -14,6 +14,7 @@ const motionPreference = require('../motionPreference');
 const { attachNativeMaterialVisibility, syncNativeMaterialVisibility, getNativeMaterialState } = require('../nativeMaterialVisibility');
 
 const OWNER_DISMISS_EVENTS = ['blur', 'hide', 'closed', 'move', 'resize', 'minimize'];
+const MAX_GAP_RETRIES = 3;
 
 function historyBounds(owner, rect, workArea, zoom = 1) {
   const width = Math.min(Math.round(310 * zoom), workArea.width - 16);
@@ -46,6 +47,10 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
   let visibleRequestId = null;
   let activated = false;
   let anchor = null;
+  let ownerHovered = false;
+  let panelHovered = false;
+  let leavePoint = null;
+  let gapRetries = 0;
   let currentPayload = null;
   let renderSequence = 0;
   let expectedRender = 0;
@@ -158,13 +163,23 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     win.webContents.send('limitsHistory:render', { ...payload, opening: opening || !presented, renderToken: expectedRender,
       layoutWidth: placement.bounds.width / win.webContents.getZoomFactor(), nativeMaterial: getNativeMaterialState(win) });
   }
-  function cancelClose() { clearTimer(timer); timer = null; }
+  function samePoint(a, b) {
+    return Boolean(a && b && a.x === b.x && a.y === b.y);
+  }
+  function cancelClose() {
+    clearTimer(timer);
+    timer = null;
+    leavePoint = null;
+    gapRetries = 0;
+  }
   function hide({ keepInteractiveOpen = false } = {}) {
     const instant = reducedMotion();
     refreshRevision += 1;
     if (!keepInteractiveOpen || !pendingOpen?.interactive) pendingOpen = null;
     activated = false;
     anchor = null;
+    ownerHovered = false;
+    panelHovered = false;
     cancelClose();
     visible = false;
     visibleRequestId = null;
@@ -191,13 +206,36 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     ownerListeners = [];
     owner = null;
   }
-  function leave() {
-    cancelClose();
+  function leave(isGapRetry = false) {
+    clearTimer(timer);
+    timer = null;
+    if (!isGapRetry) {
+      leavePoint = screen.getCursorScreenPoint();
+      gapRetries = 0;
+    }
     if (visible && !activated) timer = setTimer(() => {
       timer = null;
+      if (!visible || activated || ownerHovered || panelHovered) return;
       const point = screen.getCursorScreenPoint();
-      if (!visible || activated || containsPoint(point) || inside(point, anchor)) return;
-      if (crossingGap(point)) return leave();
+      // On Linux (Wayland/XWayland), once the pointer leaves onto the desktop
+      // or a native Wayland window, getCursorScreenPoint() stops updating and
+      // stays frozen at the last exit pixel (or {0, 0} under native Wayland).
+      // Neither the owner row nor the preview window has received pointerenter
+      // since leave, so a stale Linux cursor coordinate must not pin it open.
+      if (platform === 'linux') {
+        const staleLinuxCursor = samePoint(point, leavePoint) || (point && point.x === 0 && point.y === 0);
+        if (!staleLinuxCursor && crossingGap(point) && gapRetries < MAX_GAP_RETRIES) {
+          gapRetries += 1;
+          return leave(true);
+        }
+        hide({ keepInteractiveOpen: true });
+        return;
+      }
+      if (containsPoint(point) || inside(point, anchor)) return;
+      if (crossingGap(point) && gapRetries < MAX_GAP_RETRIES) {
+        gapRetries += 1;
+        return leave(true);
+      }
       hide({ keepInteractiveOpen: true });
     }, 600);
   }
@@ -256,8 +294,10 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     if (!rect || !['x', 'y', 'width', 'height'].every(k => Number.isFinite(rect[k]))) return false;
     const interactive = request.interactive === true;
     const requestId = interactive && Number.isSafeInteger(request.requestId) ? request.requestId : null;
-    if (!interactive && (getOpenMode() === 'click' || activated || containsPoint(screen.getCursorScreenPoint()))) return false;
+    const cursorInPanel = platform === 'linux' ? panelHovered : containsPoint(screen.getCursorScreenPoint());
+    if (!interactive && (getOpenMode() === 'click' || activated || cursorInPanel)) return false;
     if (visible && owner === parent && key === request.key) {
+      if (!interactive) ownerHovered = true;
       cancelClose();
       if (interactive) {
         pendingOpen = null;
@@ -311,6 +351,8 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     visible = true;
     visibleRequestId = requestId;
     activated = interactive;
+    ownerHovered = !interactive;
+    panelHovered = false;
     parent.webContents.send('limitsHistory:state', true, key);
     const bounds = parent.getBounds();
     const zoom = parent.webContents.getZoomFactor();
@@ -340,13 +382,26 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
       if (event.sender === pendingOpen?.parent.webContents && leavingKey === pendingOpen.key && !pendingOpen.interactive) {
         pendingOpen = null;
       }
-      if (event.sender === win?.webContents || event.sender === owner?.webContents && leavingKey === key) leave();
+      if (event.sender === win?.webContents) {
+        panelHovered = false;
+        ownerHovered = false;
+        leave();
+      } else if (event.sender === owner?.webContents && leavingKey === key) {
+        ownerHovered = false;
+        leave();
+      }
     });
     ipcMain.on('limitsHistory:enter', (event, enteringKey) => {
       if (event.sender === win?.webContents) {
+        panelHovered = true;
+        ownerHovered = false;
         cancelClose();
         if (pendingOpen && !pendingOpen.interactive) pendingOpen = null;
-      } else if (event.sender === owner?.webContents && enteringKey === key) cancelClose();
+      } else if (event.sender === owner?.webContents && enteringKey === key) {
+        ownerHovered = true;
+        panelHovered = false;
+        cancelClose();
+      }
     });
     ipcMain.on('limitsHistory:close', (event, requestId) => {
       if (Number.isSafeInteger(requestId)) {
