@@ -381,7 +381,7 @@ impl SourceFingerprint {
     }
 
     /// Plain rollouts use bounded checkpoints. Compressed archives retain
-    /// their full digest and exact decoded-size limit.
+    /// their full digest, exact decoded-size limit and file generation.
     pub(crate) fn from_codex_path(path: &Path) -> Option<Self> {
         if !crate::sessions::utils::is_zst_path(path) {
             let mut file = File::open(path).ok()?;
@@ -438,7 +438,7 @@ impl SourceFingerprint {
             modified_ns,
             sample_hashes,
             content_hash,
-            related_files: vec![codex_archive_limit_fingerprint(path)],
+            related_files: codex_archive_related(path, &archive.file),
         })
     }
 
@@ -573,26 +573,37 @@ impl SourceFingerprint {
         path: &Path,
         cached: Option<&Self>,
     ) -> Option<FingerprintStatus> {
-        if !crate::sessions::utils::is_zst_path(path) {
-            if cached.is_some_and(|cached| Self::codex_path_matches(path, cached)) {
-                return Some(FingerprintStatus::Unchanged);
-            }
-            return Self::from_codex_path(path).map(FingerprintStatus::Changed);
+        if cached.is_some_and(|cached| Self::codex_path_matches(path, cached)) {
+            return Some(FingerprintStatus::Unchanged);
         }
+        Self::from_codex_path(path).map(FingerprintStatus::Changed)
+    }
 
-        // Independent zstd frames can change between sample windows without
-        // changing size or mtime. Hash the compressed bytes without decoding.
-        let current = Self::from_codex_path(path)?;
-        Some(if cached == Some(&current) {
-            FingerprintStatus::Unchanged
-        } else {
-            FingerprintStatus::Changed(current)
-        })
+    /// Independent zstd frames can change between sample windows without
+    /// changing size or mtime. The generation covers such a change, so a warm
+    /// scan never reads whole archives. Without one, only the digest of every
+    /// compressed byte can prove the file is unchanged. Each check uses a
+    /// single handle because opening files dominates this path on Windows.
+    fn codex_archive_matches(path: &Path, cached: &Self) -> Option<bool> {
+        let mut file = File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        if (metadata.len(), modified.as_nanos() as u64) != (cached.size, cached.modified_ns)
+            || compute_sample_hashes_from_file(&mut file, cached.size)? != cached.sample_hashes
+        {
+            return Some(false);
+        }
+        // Read the generation last so it covers the samples.
+        let related = codex_archive_related(path, &file);
+        Some(
+            cached.related_files == related
+                && (related.len() > 1 || Self::from_codex_path(path).as_ref() == Some(cached)),
+        )
     }
 
     fn codex_path_matches(path: &Path, cached: &Self) -> bool {
         if crate::sessions::utils::is_zst_path(path) {
-            return Self::from_codex_path(path).as_ref() == Some(cached);
+            return Self::codex_archive_matches(path, cached).unwrap_or(false);
         }
         if primary_fingerprint_matches(path, cached) != Some(true) {
             return false;
@@ -1265,9 +1276,8 @@ impl SourceFingerprint {
 }
 
 /// Reads a `.zst` Codex rollout while computing CRC32C over its compressed
-/// bytes. Every warm scan checks whole archives, and CRC32C is hardware
-/// accelerated on both arm64 and x86_64. It detects changed files, not
-/// deliberate collisions.
+/// bytes. CRC32C is hardware accelerated on both arm64 and x86_64. It detects
+/// changed files, not deliberate collisions.
 pub(crate) struct CodexArchiveReader {
     file: File,
     opened: Option<fs::Metadata>,
@@ -1323,6 +1333,41 @@ fn codex_archive_limit_fingerprint(path: &Path) -> RelatedFileFingerprint {
         modified_ns: 0,
         sample_hashes: Vec::new(),
         content_hash: [0; 32],
+    }
+}
+
+/// Virtual inputs to an archive fingerprint. The generation is absent where the
+/// filesystem reports no change time.
+fn codex_archive_related(path: &Path, file: &File) -> Vec<RelatedFileFingerprint> {
+    let mut related = vec![codex_archive_limit_fingerprint(path)];
+    related.extend(codex_archive_generation(path, file));
+    related
+}
+
+/// File identity plus the change time the filesystem maintains itself. Unlike
+/// mtime, callers cannot set it back after rewriting an archive in place.
+fn codex_archive_generation(path: &Path, file: &File) -> Option<RelatedFileFingerprint> {
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata().ok()?;
+        format!("{}.{}", metadata.ctime(), metadata.ctime_nsec())
+    };
+    #[cfg(windows)]
+    let changed = {
+        const FILE_BASIC_INFO: i32 = 0;
+        // Creation, access, write and change times, then padded attributes.
+        let info: [u64; 5] = windows_file_information(file, FILE_BASIC_INFO)?;
+        // Volumes without a change time, such as FAT, report zero.
+        (info[3] != 0).then_some(info[3])?
+    };
+    #[cfg(not(any(unix, windows)))]
+    return None;
+    #[cfg(any(unix, windows))]
+    {
+        let mut generation = codex_file_identity(path, file)?;
+        generation.suffix = format!("{}@{changed}", generation.suffix);
+        Some(generation)
     }
 }
 
@@ -6688,6 +6733,31 @@ fn codex_creation_identity(file: &File) -> Option<String> {
     Some(format!("created:{created:?}"))
 }
 
+#[cfg(windows)]
+fn windows_file_information<const N: usize>(file: &File, class: i32) -> Option<[u64; N]> {
+    use std::os::windows::io::AsRawHandle;
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            handle: *mut std::ffi::c_void,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    let mut info = [0u64; N];
+    // SAFETY: the handle is live for the call and info is a writable,
+    // 8-byte aligned buffer of exactly the size passed to Windows.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            class,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    (ok != 0).then_some(info)
+}
+
 /// Like the archive limit, file identity is a virtual input to the Codex
 /// fingerprint. Both indexed history and ordinary warm hits must check it,
 /// even when a replacement preserved size, mtime and all five samples.
@@ -6700,34 +6770,13 @@ fn codex_file_identity(path: &Path, file: &File) -> Option<RelatedFileFingerprin
     };
     #[cfg(windows)]
     let identity = {
-        use std::os::windows::io::AsRawHandle;
         // Rust's volume_serial_number/file_index are still unstable. Use
         // FILE_ID_INFO (volume serial followed by the 128-bit file ID).
-        unsafe extern "system" {
-            fn GetFileInformationByHandleEx(
-                handle: *mut std::ffi::c_void,
-                class: i32,
-                info: *mut std::ffi::c_void,
-                size: u32,
-            ) -> i32;
-        }
         const FILE_ID_INFO: i32 = 18;
-        let mut info = [0u64; 3];
-        // SAFETY: the handle is live for the call and info is a writable,
-        // 8-byte aligned buffer of exactly the size passed to Windows.
-        let ok = unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FILE_ID_INFO,
-                info.as_mut_ptr().cast(),
-                std::mem::size_of_val(&info) as u32,
-            )
-        };
-        if ok == 0 {
+        match windows_file_information::<3>(file, FILE_ID_INFO) {
+            Some(info) => format!("{}:{}:{}", info[0], info[1], info[2]),
             // Some volumes and network shares do not support FileIdInfo.
-            codex_creation_identity(file)?
-        } else {
-            format!("{}:{}:{}", info[0], info[1], info[2])
+            None => codex_creation_identity(file)?,
         }
     };
     #[cfg(not(any(unix, windows)))]

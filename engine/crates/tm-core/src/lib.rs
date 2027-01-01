@@ -27970,6 +27970,49 @@ mod tests {
     }
 
     #[test]
+    fn warm_codex_archive_checks_skip_the_digest_until_the_file_changes() {
+        use message_cache::{FingerprintStatus, SourceFingerprint};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        // Byte 50,000 sits between sample windows.
+        let mut bytes: Vec<u8> = (0..500_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let mtime = path.metadata().unwrap().modified().unwrap();
+        let cached = SourceFingerprint::from_codex_path(&path).unwrap();
+        let unchanged = |cached: &SourceFingerprint| {
+            matches!(
+                SourceFingerprint::check_codex_path(&path, Some(cached)),
+                Some(FingerprintStatus::Unchanged)
+            )
+        };
+
+        // A digest that cannot match proves the warm check never computed one.
+        let mut unread = cached.clone();
+        unread.content_hash = [7; 32];
+        assert!(unchanged(&unread));
+        // Without a change time the digest still decides.
+        unread.related_files.truncate(1);
+        assert!(!unchanged(&unread));
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        bytes[50_000] ^= 0xff;
+        let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, &bytes).unwrap();
+        file.set_modified(mtime).unwrap();
+        drop(file);
+        let Some(FingerprintStatus::Changed(current)) =
+            SourceFingerprint::check_codex_path(&path, Some(&cached))
+        else {
+            panic!("an in-place rewrite with its mtime restored must miss");
+        };
+        assert_eq!(
+            (cached.size, cached.modified_ns, &cached.sample_hashes),
+            (current.size, current.modified_ns, &current.sample_hashes)
+        );
+        assert_ne!(cached.content_hash, current.content_hash);
+    }
+
+    #[test]
     #[serial_test::serial]
     fn codex_archive_entries_with_legacy_digests_miss_once_and_upgrade() {
         let cache_home = tempfile::tempdir().unwrap();
@@ -28006,10 +28049,12 @@ mod tests {
             current.fingerprint,
             message_cache::SourceFingerprint::from_codex_path(&path).unwrap()
         );
-        let limit = &current.fingerprint.related_files;
-        assert_eq!((limit.len(), limit[0].content_hash), (1, [0; 32]));
+        // The decoded-size limit, then the file generation.
+        let related = &current.fingerprint.related_files;
+        assert_eq!((related.len(), related[0].content_hash), (2, [0; 32]));
 
-        // Earlier versions stored SHA-256 beside the same all-zero limit marker.
+        // Earlier versions stored SHA-256 beside the same all-zero limit marker
+        // and no file generation.
         // Also cover an entry that carries no whole-file digest at all.
         let sha256 = message_cache::SourceFingerprint::from_path(&path)
             .unwrap()
@@ -28017,6 +28062,7 @@ mod tests {
         for digest in [sha256, [0; 32]] {
             let mut legacy = current.clone();
             legacy.fingerprint.content_hash = digest;
+            legacy.fingerprint.related_files.truncate(1);
             legacy.codex_incremental.as_mut().unwrap().prefix_hash = digest;
             legacy.messages[0].tokens.input = 7777;
             let mut cache = message_cache::SourceMessageCache::load();
