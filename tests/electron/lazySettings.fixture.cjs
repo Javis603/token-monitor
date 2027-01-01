@@ -21,6 +21,7 @@ const stats = { periods: { today: period, month: period, allTime: period }, devi
 let settings = { ...desktopSettings(), limitAccountForms: limitAccountFormsForRenderer(), language: 'en', reduceMotion: 'on', systemMonitorEnabled: true };
 const writes = [];
 const shares = [];
+const cursorRequests = [];
 const handlers = {
   'settings:get': () => settings,
   'settings:update': (_, patch) => {
@@ -37,6 +38,14 @@ const handlers = {
   'app:getInfo': () => ({ version: 'fixture', platform: process.platform }),
   'appearance:getBackgroundImage': () => null,
   'appearance:getNativeMaterial': () => null,
+  'antigravity:accounts': () => [{ id: 'antigravity-a' }],
+  'mimo:accounts': () => [{ id: 'mimo-a' }],
+  'workbuddy:accounts': () => [{ id: 'workbuddy-a' }],
+  'cursor:isKeychainEnabled': () => false,
+  'cursor:status': (_, options) => {
+    cursorRequests.push(options);
+    return { accounts: [], loggedIn: false };
+  },
   'hub:getInfo': () => ({ mode: 'local', devices: [] }),
   'stream:status': () => ({ connected: true, mode: 'local' }),
   'plugins:list': () => ({ enabled: true, plugins: [] }),
@@ -73,6 +82,9 @@ async function run() {
   await until('initialSettingsApplied && Boolean(state.stats)');
   await until('window.SystemMonitor?.active === true');
   assert.equal(await js('window.TokenMonitorCanHibernateWidget()'), true);
+  for (const id of ['antigravity', 'mimo', 'workbuddy']) await until(`state.settings.${id}ManagedAccounts?.[0]?.id === "${id}-a"`);
+  await until('Boolean(legacyAccountOwners.cursor.state.cursorAccount.status)');
+  assert.deepEqual(cursorRequests, [{ force: false, discover: true }]);
   const cli = { ok: true, activeId: 'a', activeAccountKey: 'a', accounts: [{ id: 'a', accountKey: 'a', enabled: true }] };
   wc.send('antigravity:cliAccountsChanged', cli);
   await until('legacyAccountOwners.antigravity.cli.activeId === "a"');
@@ -134,6 +146,28 @@ async function run() {
   await until('initialSettingsApplied && Boolean(state.stats)');
   await js('openHomeSettings()');
   assert.equal(await js('isSettingsPanelOpen() && state.settingsSections.main && state.mainSettingsView === "home"'), true);
+  // Adding or editing from the Subscriptions page needs the sheet before Settings has opened.
+  settings = { ...settings, language: 'ja', subscriptions: [{ id: 'plan-a', provider: 'claude', kind: 'recurring', periods: [{ id: 'period-a', planName: 'Pro', amountMinor: 2000, currency: 'USD', interval: 'month', startDate: '2026-01-05' }] }] };
+  for (const [selector, step] of [['.subs-head-add', 'picker'], ['button.subs-row', 'summary']]) {
+    await win.loadFile(file);
+    await until('initialSettingsApplied && Boolean(state.stats)');
+    await js('setBreakdown("subscriptions", { allowHidden: true }); render()');
+    await until(`Boolean(els.subscriptionsPanel.querySelector(${JSON.stringify(selector)}))`);
+    assert.equal(await js('Boolean(document.getElementById("settingsMarkup"))'), true);
+    await js(`els.subscriptionsPanel.querySelector(${JSON.stringify(selector)}).click()`);
+    await until('subscriptionEditorOpen() && els.subscriptionAddDetails.matches(":popover-open")');
+    assert.equal(await js('isSettingsPanelOpen()'), false);
+    assert.equal(await js('els.subscriptionEditorHost.querySelector(".subs-editor").dataset.step'), step);
+    assert.equal(await js('els.subscriptionCloseEditor.getAttribute("aria-label")'), MESSAGES.ja['subscriptions.summary.close']);
+    if (step === 'picker') {
+      await js('els.subscriptionEditorHost.querySelector(".subs-picker-item").click()');
+      await until('els.subscriptionEditorHost.querySelector(".subs-editor-currency")?.nextElementSibling?.classList.contains("select-control-trigger")');
+    }
+    await js('els.subscriptionCloseEditor.click()');
+    await until('!subscriptionEditorOpen() && !els.subscriptionEditorHost.children.length');
+    await js('els.settingsButton.click()');
+    assert.equal(await js('isSettingsPanelOpen() && els.languageInput.value'), 'ja');
+  }
   assert.deepEqual(errors, []);
   console.log('Lazy settings and seven language switches passed');
 }

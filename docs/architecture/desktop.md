@@ -6,7 +6,7 @@
 
 ## Renderer lifetime
 
-The widget keeps its Settings markup in an inert `<template>`. `mountSettings()` inserts it and binds its controls once, before the panel is first shown. Closing Settings only hides it, so drafts survive. Code that runs before then must tolerate missing Settings elements, and bindings to them belong in the mount path. Load data that other views need at startup, as the account owners do in `start()`.
+The widget keeps its Settings markup in an inert `<template>`. `mountSettings()` inserts it and binds its controls once, before the panel or the subscription sheet inside it is first shown. Closing Settings only hides it, so drafts survive. Code that runs before then must tolerate missing Settings elements, and bindings to them belong in the mount path. Load data that other views need at startup, as the account owners do in `start()`, which `init()` calls once `state.settings` exists.
 
 Desktop windows share a renderer through process-per-site. Keep collection and archive work in the usage worker. A renderer crash affects every surface. Reload affected pages with bounded retries and republish settings and stats on load.
 

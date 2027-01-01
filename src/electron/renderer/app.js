@@ -4776,6 +4776,8 @@ function subscriptionEditorOpen() {
 // Opens the sheet on `start`, or, when it is already up, moves the editor in
 // it to `start` the way a step inside it moves.
 function showSubscriptionEditor(start) {
+  // The sheet and its pickers are part of Settings, which may not have opened yet.
+  mountSettings();
   if (subscriptionEditorOpen()) {
     cancelSubscriptionEditorClose();
     // A replacement form reads the current list, so capture the current write
@@ -16167,6 +16169,8 @@ async function init() {
   // and settings have not loaded yet, so repainting from here would only churn.
   if (!systemUiThemeSeeded) state.systemDarkUi = state.appInfo?.systemDarkUi === true;
   state.settings = await window.tokenMonitor.getSettings();
+  // The owners write their account lists into state.settings.
+  for (const owner of Object.values(legacyAccountOwners)) owner.start?.();
   if (state.settings.systemMonitorEnabled === true) void syncSystemMonitor();
   if (state.settings.periodTabOrder?.length) ensureVisiblePeriod(state.settings.periodTabOrder);
   await refreshAccountSlotPanels();
@@ -20143,6 +20147,8 @@ function mountSettings() {
   const markup = document.getElementById('settingsMarkup');
   if (!markup) return;
   // Runs once. Closing Settings only hides it, so drafts and controllers stay.
+  // Translated here because the subscription sheet can show without Settings opening.
+  i18n.applyTranslations(markup.content, currentLocale(), state.appInfo?.platform);
   markup.replaceWith(markup.content);
   bindSettingsElements();
   setupSyncControls();
@@ -20247,6 +20253,5 @@ function createLegacyAccountOwners() {
  return owners;
 }
 legacyAccountOwners = createLegacyAccountOwners();
-for (const owner of Object.values(legacyAccountOwners)) owner.start?.();
 window.TokenMonitorCanHibernateWidget = canHibernateWidget;
 init();
