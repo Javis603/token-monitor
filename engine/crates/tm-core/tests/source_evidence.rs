@@ -580,6 +580,92 @@ fn source_evidence_proma_guard_and_recovery_precedence() {
 }
 
 #[test]
+fn source_evidence_recovered_gemini_floor_keeps_thoughts() {
+    let file = tempfile::Builder::new()
+        .prefix("session-")
+        .suffix(".json")
+        .tempfile()
+        .unwrap();
+    std::fs::write(
+        file.path(),
+        r#"{"stats":{"models":{"gemini-2.5-pro":{"tokens":{"prompt":0,"candidates":10,"thoughts":20}}}}}"#,
+    )
+    .unwrap();
+    let parsed = tm_core::sessions::gemini::parse_gemini_file(file.path());
+    let mut recovered = Vec::new();
+    tm_core::recovery::merge(&mut recovered, vec![], parsed, |_| true);
+    assert_eq!(recovered.len(), 1);
+    let m = &recovered[0];
+    assert!(tm_core::recovery::is_daily(m));
+    assert_eq!((m.tokens.output, m.tokens.reasoning), (10, 20));
+    let mut e = envelope(Recovery, Complete);
+    let unit = e
+        .observe(
+            floor(),
+            Observed,
+            vec![FactEvidence::from_message(m).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(unit.disposition, UnitDisposition::Held);
+    let f = &unit.facts[0];
+    assert_eq!((f.output, f.reasoning, f.tokens), (30, 20, 30));
+}
+
+#[test]
+fn source_evidence_recovered_requests_follow_history_reasoning_contract() {
+    for client in [
+        "gemini",
+        "reasonix",
+        "antigravity",
+        "antigravity-cli",
+        "antigravity-extension",
+        "codex",
+        "droid",
+        "dsh",
+        "grok",
+        "zcode",
+        "opencode",
+        "muse",
+        "codebuddy",
+        "workbuddy",
+        "cherrystudio",
+        "hermes",
+        "jcode",
+        "junie",
+        "qoder",
+        "qodercn",
+        "mistral",
+        "vibe",
+        "raven",
+        " Gemini ",
+    ] {
+        let mut request = message(client);
+        request.dedup_key = Some("request".into());
+        if client == "reasonix" {
+            request.session_id = "".into();
+        }
+        let mut recovered = Vec::new();
+        tm_core::recovery::merge(&mut recovered, vec![request], vec![], |_| true);
+        assert_eq!(recovered.len(), 1, "{client}");
+        let m = &recovered[0];
+        let f = if client == "reasonix" {
+            FactEvidence::reasonix(m, 1)
+        } else {
+            FactEvidence::from_message(m)
+        }
+        .unwrap();
+        assert_eq!((f.output, f.reasoning, f.tokens), (7, 2, 25), "{client}");
+    }
+    for client in ["pi", "omp", "fx", "goose", "unknown"] {
+        let f = fact(client);
+        assert_eq!((f.output, f.reasoning, f.tokens), (5, 2, 23), "{client}");
+    }
+    let mut overflow = message("gemini");
+    overflow.tokens.output = i64::MAX;
+    assert!(FactEvidence::from_message(&overflow).is_err());
+}
+
+#[test]
 fn source_evidence_message_only_cost_only_unknown_and_unpriced_survive() {
     let mut e = envelope(ClaudeCode, Complete);
     for (id, messages, cost) in [("message", 1, 0.0), ("cost", 0, 1.25)] {

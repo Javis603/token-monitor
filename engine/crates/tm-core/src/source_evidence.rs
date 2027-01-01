@@ -387,6 +387,38 @@ pub struct FactEvidence {
     recovered: bool,
 }
 
+// Mirror hasDisjointReasoning in src/shared/history.js, including the raw
+// Antigravity and Mistral aliases. Recovery can supply any parser's client id.
+fn has_disjoint_reasoning(client: &str) -> bool {
+    const CLIENTS: &[&str] = &[
+        "antigravity",
+        "antigravity-cli",
+        "antigravity-extension",
+        "cherrystudio",
+        "codebuddy",
+        "codex",
+        "droid",
+        "dsh",
+        "gemini",
+        "grok",
+        "hermes",
+        "jcode",
+        "junie",
+        "mistral",
+        "muse",
+        "opencode",
+        "qoder",
+        "qodercn",
+        "raven",
+        "reasonix",
+        "vibe",
+        "workbuddy",
+        "zcode",
+    ];
+    let client = client.trim();
+    CLIENTS.iter().any(|id| client.eq_ignore_ascii_case(id))
+}
+
 impl FactEvidence {
     pub fn from_message(message: &UnifiedMessage) -> Result<Self> {
         require(
@@ -416,12 +448,12 @@ impl FactEvidence {
         )?;
         // JS exposes reasoning-inclusive output. Pi/OMP's reasoning, for
         // example, is already a subset of output.
-        let output = match &*m.client {
-            "reasonix" | "antigravity" | "codex" | "droid" | "qoder" => t
-                .output
+        let output = if has_disjoint_reasoning(&m.client) {
+            t.output
                 .checked_add(t.reasoning)
-                .ok_or(EvidenceError("output overflow"))?,
-            _ => t.output,
+                .ok_or(EvidenceError("output overflow"))?
+        } else {
+            t.output
         };
         let aggregate = requests.is_some() || crate::recovery::is_daily(m);
         let day = match &*m.date {
