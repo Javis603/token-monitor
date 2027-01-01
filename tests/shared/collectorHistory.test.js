@@ -78,6 +78,46 @@ test('collectHistoryOnce normalizes injected graph JSON into a History', async (
   assert.ok(statuses[0].durationMs >= 0);
 });
 
+test('Fx uses native day sessions to distinguish promotion from identical graph growth', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-history-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const now = new Date(2026, 5, 7, 12);
+  const date = localTodayKey(now);
+  for (const sessionId of ['A', 'B', 'C']) {
+    const file = path.join(homeDir, sessionId + '.json');
+    let entries = [
+      { client: 'fx', sessionId: 'A', model: 'fx-unknown', input: 100, output: 20 },
+      { client: 'fx', sessionId: 'B', model: 'named', input: 100, output: 0 }
+    ];
+    let clients = entries.map(({ model, input, output }) =>
+      ({ client: 'fx', modelId: model, tokens: { input, output }, messages: Number(model === 'named') }));
+    const collect = () => collectUsageOnce({
+      clients: 'fx', deviceId: 'fx-history', allTimeSince: '2026-01-01', now, homeDir,
+      projectsEnabled: false, wslScanEnabled: false, includeHistory: true,
+      dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: file },
+      runTokscale: async () => ({ entries }),
+      runGraph: async () => ({ contributions: [{ date, clients }] })
+    });
+    assert.equal((await collect()).history.summary.totalTokens, 220);
+    const promoted = sessionId === 'A';
+    entries = [
+      ...(sessionId === 'B' ? [] : [entries[1]]),
+      { client: 'fx', sessionId, model: 'named', input: sessionId === 'B' ? 200 : 100, output: 30 }
+    ];
+    clients = [{ client: 'fx', modelId: 'named', tokens: { input: 200, output: 30 }, messages: 2 }];
+    const expected = promoted ? 230 : 350;
+    for (let scan = 0; scan < 2; scan++) {
+      const summary = await collect();
+      assert.equal(summary.history.summary.totalTokens, expected);
+      const scope = JSON.parse(fs.readFileSync(file, 'utf8')).calendars[summary.periodWindows.timeZone];
+      for (const day of [scope.days[date], scope.liveDays[date]]) {
+        assert.equal(Object.values(day.observations).reduce((sum, row) => sum + row.tokens, 0), expected);
+      }
+      assert.equal(scope.liveDays[date].componentSummary.outputTokens, promoted ? 30 : 50);
+    }
+  }
+});
+
 test('collectHistoryOnce returns null when the graph run throws', async () => {
   const statuses = [];
   const history = await collectHistoryOnce({

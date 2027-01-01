@@ -557,6 +557,7 @@ async function collectHistoryOnce(options) {
         || (clients.split(',').includes('qoder') && qoderMigrationWatchSources(options).some(({ file }) => fs.existsSync(file))));
       const retainedGraph = retainDailyHistory(rawGraphs, {
         ...(options.dailyHistoryArchiveOptions || {}),
+        dailyScanPeriods: options.dailyScanPeriods,
         liveDays: options.dailyHistoryLiveDays,
         timeZone: options.timeZone,
         pricingRevision: options.pricingRevision,
@@ -1414,6 +1415,8 @@ async function collectUsageOnce(options) {
       dailyHistoryArchiveEnabled: options.dailyHistoryArchiveEnabled,
       dailyHistoryArchiveWriteEnabled: options.dailyHistoryArchiveWriteEnabled,
       dailyHistoryArchiveOptions: options.dailyHistoryArchiveOptions,
+      // Only same-day native sessions can explain a change in the graph.
+      dailyScanPeriods: { ...nativeDays, [periodWindows.today.key]: windowsPeriods.today },
       dailyHistoryLiveDays,
       homeDir: options.homeDir,
       env: options.env || options.sessionMetadataDeps?.env,

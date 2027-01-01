@@ -13,6 +13,7 @@ const {
 } = require('./clientIdentitySplits');
 
 const ARCHIVE_VERSION = 1;
+const FX_UNKNOWN_KEY = JSON.stringify(['fx', 'fx-unknown']);
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function observationKey(value) {
@@ -63,6 +64,8 @@ function normalizeObservation(value) {
     tokens,
     cost,
     messages,
+    ...(client === 'fx' && modelId === 'fx-unknown' && validFxPending(value.fxPending, tokens)
+      ? { fxPending: value.fxPending } : {}),
     ...(typeof value.pricingRevision === 'string' ? { pricingRevision: value.pricingRevision } : {}),
     ...(unclassifiedTokens > 0 ? { unclassifiedTokens } : {}),
     ...(tokenComponentsAvailable ? {
@@ -307,6 +310,10 @@ function observationsFromGraphs(graphs, options = {}) {
           outputTokens: sumOutputTokens(raw?.tokens, client)
         });
         if (!candidate) continue;
+        if (client === 'fx' && raw.sessionId) {
+          day.fxSessions ||= new Map();
+          recordFxUsage(day.fxSessions, raw.sessionId, candidate.modelId, candidate.tokens, candidate);
+        }
         const key = observationKey(candidate);
         day.observations[key] = addObservation(day.observations[key], candidate);
       }
@@ -359,37 +366,121 @@ function reconcileQoderLiveDay(liveDay, scanned) {
   return replaceLiveClient(liveDay, 'qoder', previous, incoming);
 }
 
-// Fx can replace a provisional delta with a named model. Once attributed,
-// a daily row combines sessions without their IDs. A smaller rescan can
-// mean a missing log, so keep the usual maximum for each retained model.
-function reconcileFxDay(day, incoming, { live = false, archived = day } = {}) {
-  const previous = clientObservations(day.observations, 'fx');
-  if (live && !previous.length) return day;
+// Keep only the contributors to fx-unknown on disk. A session may already
+// have named calls before its next set/usage, so remember that baseline too.
+function validFxPending(rows, tokens) {
+  return Array.isArray(rows) && rows.length > 0
+    && rows.every(row => typeof row?.sessionId === 'string' && row.sessionId
+      && Number.isSafeInteger(row.tokens) && row.tokens > 0
+      && Number.isSafeInteger(row.named) && row.named >= 0)
+    && rows.reduce((sum, row) => sum + row.tokens, 0) === tokens;
+}
+
+function recordFxUsage(sessions, sessionId, model, tokens, components) {
+  const row = sessions.get(sessionId) || { sessionId, named: 0, tokens: 0 };
+  if (model === 'fx-unknown') {
+    row.tokens += tokens;
+    for (const field of ['outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'cost']) {
+      if (components?.[field]) row[field] = num(row[field]) + num(components[field]);
+    }
+    if (!components || components.tokenComponentsAvailable === false) {
+      row.unclassifiedTokens = num(row.unclassifiedTokens) + tokens;
+    }
+  } else {
+    row.named += tokens;
+  }
+  sessions.set(sessionId, row);
+}
+
+// The graph and usage scans are separate reads. Don't borrow session
+// identities from a different snapshot, a broader window or a partial scan.
+function fxSessionsForDay(entries, period, sessions = new Map()) {
+  if (!sessions.size && period?.sessions) {
+    if (period.clientModels?.fx && entries.some(([, row]) => row.tokens !== num(period.clientModels.fx[row.modelId]))) {
+      return null;
+    }
+    for (const session of Object.values(period.sessions)) {
+      if (session?.client !== 'fx' || !session.sessionId) continue;
+      for (const [model, tokens] of Object.entries(session.models || {})) {
+        const parts = model === 'fx-unknown' && session.modelTokenComponents?.[model];
+        recordFxUsage(sessions, session.sessionId, model, tokens, parts?.totalTokens === tokens
+          ? { ...parts, cost: session.modelCosts?.[model] } : null);
+      }
+    }
+  }
+  if (!sessions.size) return null;
+  const unknown = entries.find(([, row]) => row.modelId === 'fx-unknown')?.[1];
+  const pending = [];
+  let total = 0;
+  for (const row of sessions.values()) {
+    total += row.tokens + row.named;
+    if (row.tokens) pending.push(row);
+  }
+  if (total !== observationTotals(entries).tokens
+    || pending.reduce((sum, row) => sum + row.tokens, 0) !== num(unknown?.tokens)) return null;
+  if (pending.length) unknown.fxPending = pending;
+  return sessions;
+}
+
+function reconcileFxUnknown(previous, incoming, sessions) {
+  const pending = new Map(incoming?.fxPending?.map(row => [row.sessionId, row]));
+  for (const saved of previous.fxPending) {
+    const current = sessions.get(saved.sessionId);
+    if (current && (current.tokens >= saved.tokens || current.named > saved.named)) continue;
+    pending.set(saved.sessionId, saved);
+  }
+  const rows = [...pending.values()];
+  if (isDeepStrictEqual(rows, previous.fxPending)) return previous;
+  if (!rows.length) return null;
+  if (isDeepStrictEqual(rows, incoming?.fxPending)) return incoming;
+  // A partial promotion must leave contributions from missing logs intact.
+  let result;
+  for (const row of rows) {
+    result = addObservation(result, normalizeObservation({
+      ...row, client: 'fx', modelId: 'fx-unknown', providerId: 'unknown',
+      tokenComponentsAvailable: !row.unclassifiedTokens
+    }));
+  }
+  return { ...result, fxPending: rows };
+}
+
+function reconcileFxRows(previous, incoming, sessions, archived) {
   const next = new Map(previous);
-  const provisional = previous.find(([, row]) => row.modelId === 'fx-unknown');
-  if (provisional) {
-    const [key, row] = provisional;
-    // Live observations omit the provider and message count. Recover them
-    // from a matching graph row so a legacy zai snapshot stays independent.
-    const source = archived.observations[key]?.tokens === row.tokens ? archived.observations[key] : row;
-    const named = incoming.filter(([, model]) => model.modelId !== 'fx-unknown' && model.tokens > 0);
-    const growth = named.reduce((sum, [id, model]) =>
-      sum + Math.max(0, model.tokens - num(next.get(id)?.tokens)), 0);
-    const remaining = incoming.find(([id]) => id === key)?.[1];
-    // A missing log is not evidence of attribution. Require enough growth
-    // to cover the missing balance, except when a new model replaces an old
-    // request-counting snapshot or splits an unknown-only day across dates.
-    const migration = named.some(([id]) => !next.has(id))
-      && (source.messages > 0 || (previous.length === 1 && remaining !== undefined));
-    if ((!source.providerId || source.providerId === 'unknown') && growth > 0
-      && (growth + num(remaining?.tokens) >= row.tokens || migration)) next.delete(key);
+  const row = next.get(FX_UNKNOWN_KEY);
+  for (const [key, model] of incoming) {
+    if (shouldReplaceObservation(next.get(key), model)) next.set(key, model);
   }
-  for (const [key, row] of incoming) {
-    if (shouldReplaceObservation(next.get(key), row)) next.set(key, row);
+  if (!row) return next;
+
+  // Live snapshots omit provider and message count. Only borrow them from
+  // the matching graph observation. A zai fallback is a separate snapshot.
+  const source = archived?.[FX_UNKNOWN_KEY]?.tokens === row.tokens ? archived[FX_UNKNOWN_KEY] : row;
+  if (source.providerId && source.providerId !== 'unknown') return next;
+  const saved = row.fxPending ? row : source;
+  const fresh = incoming.find(([key]) => key === FX_UNKNOWN_KEY)?.[1];
+  if (saved.fxPending && sessions) {
+    const remaining = reconcileFxUnknown(saved, fresh, sessions);
+    if (remaining) next.set(FX_UNKNOWN_KEY, remaining === saved ? row : remaining);
+    else next.delete(FX_UNKNOWN_KEY);
+  } else if (saved.fxPending && (!fresh || fresh.tokens <= row.tokens)) {
+    next.set(FX_UNKNOWN_KEY, row);
+  } else if (archived && !saved.fxPending && source.messages > 0
+    && incoming.some(([key, model]) => key !== FX_UNKNOWN_KEY && model.tokens && !archived[key])) {
+    // Only the pre-4.29 native snapshot counted requests on fx-unknown.
+    // Its inclusive counters can shrink and move across dates on upgrade.
+    if (fresh) next.set(FX_UNKNOWN_KEY, fresh);
+    else next.delete(FX_UNKNOWN_KEY);
   }
-  if (live && next.size === previous.length && previous.every(([key, row]) => next.get(key)?.tokens === row.tokens)) {
-    return day;
-  }
+  return next;
+}
+
+function reconcileFxDay(day, incoming, sessions, archived) {
+  const previous = clientObservations(day.observations, 'fx');
+  const live = Boolean(archived);
+  if (live && !previous.length) return day;
+  const next = reconcileFxRows(previous, incoming, sessions, (archived || day).observations);
+  if (live && next.size === previous.length && previous.every(([key, row]) => next.get(key)?.tokens === row.tokens
+    && isDeepStrictEqual(next.get(key)?.fxPending, row.fxPending))) return day;
   return replaceLiveClient(day, 'fx', previous, [...next]);
 }
 
@@ -519,17 +610,18 @@ function captureDailyHistoryArchive(existingArchive, graphs, options = {}) {
       if (observation.client === 'fx' || (options.reconcileQoderHistory && observation.client === 'qoder')) continue;
       if (shouldReplaceObservation(previous.observations[key], observation)) next.observations[key] = observation;
     }
-    if (fx.length) next.observations = reconcileFxDay(next, fx).observations;
+    let liveDay = archive.liveDays?.[date];
+    const pending = incoming.observations[FX_UNKNOWN_KEY] || previous.observations[FX_UNKNOWN_KEY]
+      || liveDay?.observations[FX_UNKNOWN_KEY];
+    const sessions = pending && fx.length ? fxSessionsForDay(fx, options.dailyScanPeriods?.[date], incoming.fxSessions) : null;
+    if (fx.length) next.observations = reconcileFxDay(next, fx, sessions).observations;
     const reconciledQoder = options.reconcileQoderHistory && reconcileQoderObservations(next.observations, incoming.observations);
     const normalized = normalizeDay(next, date);
     if (normalized) archive.days[date] = normalized;
     // When the collector rescans with current pricing, matching source usage
     // owns its price (including explicit zero). Keep archive-only usage and
     // richer live metadata, but do not let an older live cost undo repricing.
-    let liveDay = archive.liveDays?.[date];
-    if (liveDay && fx.length) {
-      liveDay = archive.liveDays[date] = reconcileFxDay(liveDay, fx, { live: true, archived: previous });
-    }
+    if (liveDay && fx.length) liveDay = archive.liveDays[date] = reconcileFxDay(liveDay, fx, sessions, previous);
     if (liveDay && reconciledQoder) {
       liveDay = archive.liveDays[date] = reconcileQoderLiveDay(liveDay, incoming.observations);
     }
@@ -756,18 +848,44 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
   };
 }
 
+// A watch tick can replace the live maximum before the next graph scan.
+// Merge only Fx into the fresh day, leaving other clients' snapshots alone.
+function retainLiveFx(incoming, previous, period) {
+  const fresh = clientObservations(incoming.observations, 'fx');
+  const pending = incoming.observations[FX_UNKNOWN_KEY] || previous?.observations[FX_UNKNOWN_KEY];
+  const sessions = pending && fresh.length ? fxSessionsForDay(fresh, period) : null;
+  if (!previous) return incoming;
+  const next = reconcileFxRows(clientObservations(previous.observations, 'fx'), fresh, sessions);
+  if (fresh.length === next.size && fresh.every(([key, row]) => next.get(key) === row)) return incoming;
+  // Live observations store components separately. A shared model's total
+  // cannot be assigned to Fx alone.
+  const summary = previous.componentSummary;
+  for (const [key, row] of next) {
+    if (row !== previous.observations[key] || row.tokenComponentsAvailable || !summary) continue;
+    const shared = Object.values(previous.observations).some(other => other.client !== 'fx' && other.modelId === row.modelId);
+    if (!shared) next.set(key, normalizeObservation({
+      ...row, unclassifiedTokens: 0, tokenComponentsAvailable: summary.tokenComponentsAvailable,
+      ...summary.perModel[row.modelId]
+    }));
+  }
+  return replaceLiveClient(incoming, 'fx', fresh, [...next]);
+}
+
 // The live-day half of captureLiveDailyHistory, without the archive read or
 // normalization. A watch tick that may not write only needs the in-memory live
 // maximum; keeping this pure lets that path avoid a synchronous read, parse and
 // two normalizations every few seconds.
 function captureLiveDay(previous, period, options = {}) {
   const date = String(options.todayKey || '').slice(0, 10);
-  const incoming = periodLiveDay(period, date);
+  let incoming = periodLiveDay(period, date);
   if (!incoming) return previous || null;
   if (typeof options.pricingRevision === 'string') {
     for (const observation of Object.values(incoming.observations)) {
       observation.pricingRevision = options.pricingRevision;
     }
+  }
+  if (incoming.observations[FX_UNKNOWN_KEY] || previous?.observations[FX_UNKNOWN_KEY] || period.clientModels?.fx) {
+    incoming = retainLiveFx(incoming, previous, period);
   }
   if (!previous) return incoming;
   const equalUsage = dayTokens(incoming) === dayTokens(previous);

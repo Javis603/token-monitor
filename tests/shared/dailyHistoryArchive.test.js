@@ -1585,6 +1585,20 @@ test('Fx migration replaces inflated native totals across days and retains unava
   assert.equal(live.componentSummary.perModel['fx-unknown'], undefined);
 });
 
+test('an Fx upgrade still replaces the legacy snapshot when live capture precedes the graph', () => {
+  const todayKey = '2026-07-18';
+  const old = archivedFxDay(todayKey, 'fx-unknown', 2120);
+  const live = captureLiveDailyHistory(old, {
+    totalTokens: 1553, clients: { fx: 1540, codex: 13 },
+    clientModels: { fx: { named: 1540 }, codex: { shared: 13 } }
+  }, { todayKey });
+  const next = captureDailyHistoryArchive(live, graph(todayKey, [client('fx', 'named', 1540, 2, 1)]));
+  for (const day of [next.days[todayKey], next.liveDays[todayKey]]) {
+    const fx = Object.values(day.observations).filter(row => row.client === 'fx');
+    assert.deepEqual(fx.map(row => [row.modelId, row.tokens]), [['named', 1540]]);
+  }
+});
+
 test('an Fx model_call replaces the provisional row on disk and in the live overlay', () => {
   const date = '2026-07-18';
   let stored = archivedFxDay(date, 'fx-unknown', 120);
@@ -1665,7 +1679,70 @@ test('Fx can retain shared model buckets without inferring their individual clie
   assert.equal(summary.perModel.b.outputTokens, 15);
 });
 
-test('small Fx model growth cannot erase a missing log from the archive or live overlay', () => {
+test('independent Fx growth past the missing session total preserves 350 tokens on disk and live', () => {
+  const todayKey = '2026-07-18';
+  const initial = captureDailyHistoryArchive({}, graph(todayKey, [
+    { ...client('fx', 'fx-unknown', 120, 0, 0), sessionId: 'A', tokens: { input: 100, output: 20 } },
+    { ...client('fx', 'named', 100, 0, 1), sessionId: 'B' }
+  ]));
+  const saved = captureLiveDailyHistory(initial, {
+    totalTokens: 220, clients: { fx: 220 }, clientModels: { fx: { 'fx-unknown': 120, named: 100 } },
+    models: { 'fx-unknown': 120, named: 100 }, outputTokens: 20, clientOutputs: { fx: 20 },
+    modelOutputs: { 'fx-unknown': 20 }, capabilities: { tokenComponents: true },
+    sessions: {
+      'fx:A': { client: 'fx', sessionId: 'A', models: { 'fx-unknown': 120 } },
+      'fx:B': { client: 'fx', sessionId: 'B', models: { named: 100 } }
+    }
+  }, { todayKey });
+  const scan = graph(todayKey, [
+    { ...client('fx', 'named', 230, 0, 2), sessionId: 'B', tokens: { input: 200, output: 30 } }
+  ]);
+  const next = captureDailyHistoryArchive(JSON.parse(JSON.stringify(saved)), scan);
+  for (const day of [next.days[todayKey], next.liveDays[todayKey]]) {
+    assert.equal(Object.values(day.observations).reduce((sum, row) => sum + row.tokens, 0), 350);
+  }
+  assert.equal(next.liveDays[todayKey].componentSummary.outputTokens, 50);
+  assert.equal(next.liveDays[todayKey].componentSummary.perModel['fx-unknown'].outputTokens, 20);
+  assert.equal(historyFrom(graphFromDailyHistoryArchive([], next)).daily[0].tokens, 350);
+});
+
+test('Fx promotions consume only the matching provisional session, including after a restart', () => {
+  const date = '2026-07-18';
+  const pending = (sessionId, input, output) => ({
+    ...client('fx', 'fx-unknown', 0, 0, 0), sessionId, tokens: { input, output }
+  });
+  const original = captureDailyHistoryArchive({}, graph(date, [pending('A', 100, 20), pending('S', 120, 0)]));
+  for (const tokens of [120, 150]) {
+    const scan = graph(date, [{ ...client('fx', 'named', tokens, 1, 1), sessionId: 'S' }]);
+    const single = captureDailyHistoryArchive({}, graph(date, [pending('S', 120, 0)]));
+    const promoted = captureDailyHistoryArchive(single, scan);
+    assert.equal(historyFrom(graphFromDailyHistoryArchive([], promoted)).daily[0].tokens, tokens);
+    let saved = original;
+    for (let i = 0; i < 2; i++) {
+      saved = captureDailyHistoryArchive(JSON.parse(JSON.stringify(saved)), scan);
+      const [day] = historyFrom(graphFromDailyHistoryArchive([], saved)).daily;
+      assert.equal(day.tokens, 120 + tokens);
+      assert.equal(day.perModel['fx-unknown'].tokens, 120);
+      assert.equal(day.perModel['fx-unknown'].outputTokens, 20);
+    }
+  }
+});
+
+test('a stale Fx period cannot attribute another session’s graph usage', () => {
+  const date = '2026-07-18';
+  const original = captureDailyHistoryArchive({}, graph(date, [
+    { ...client('fx', 'fx-unknown', 120, 0, 0), sessionId: 'A' }
+  ]));
+  const next = captureDailyHistoryArchive(original, graph(date, [client('fx', 'named', 150, 0, 1)]), {
+    dailyScanPeriods: { [date]: {
+      sessions: { 'fx:A': { client: 'fx', sessionId: 'A', models: { different: 150 } } },
+      clientModels: { fx: { different: 150 } }
+    } }
+  });
+  assert.equal(historyFrom(graphFromDailyHistoryArchive([], next)).daily[0].tokens, 270);
+});
+
+test('Fx growth without session evidence cannot erase a missing log from the archive or live overlay', () => {
   const date = '2026-07-18';
   const original = captureDailyHistoryArchive({}, graph(date, [
     client('fx', 'fx-unknown', 120, 0, 0), client('fx', 'named', 100, 0, 1)
@@ -1678,9 +1755,9 @@ test('small Fx model growth cannot erase a missing log from the archive or live 
     for (const day of [saved.days[date], saved.liveDays[date]]) {
       const rows = Object.values(day.observations);
       assert.equal(rows.find(row => row.modelId === 'named').tokens, named);
-      assert.equal(rows.find(row => row.modelId === 'fx-unknown')?.tokens, named === 110 ? 120 : undefined);
+      assert.equal(rows.find(row => row.modelId === 'fx-unknown')?.tokens, 120);
     }
-    assert.equal(historyFrom(graphFromDailyHistoryArchive([], saved)).daily[0].tokens, 230);
+    assert.equal(historyFrom(graphFromDailyHistoryArchive([], saved)).daily[0].tokens, named + 120);
   }
 });
 
@@ -1696,12 +1773,13 @@ test('a smaller Fx scan cannot claim unrelated provisional usage', () => {
 test('Fx keeps the unclaimed remainder on its own day and leaves a legacy snapshot intact', () => {
   const todayKey = '2026-07-18';
   const options = { todayKey, timeZone: 'UTC' };
-  const before = captureDailyHistoryArchive({}, graph(todayKey, [
-    client('fx', 'fx-unknown', 120, 0, 0, { providerId: 'unknown' })
-  ]), options);
+  const session = (model, tokens, messages) => ({
+    ...client('fx', model, tokens, 0, messages, { providerId: 'unknown' }), sessionId: 'S'
+  });
+  const before = captureDailyHistoryArchive({}, graph(todayKey, [session('fx-unknown', 120, 0)]), options);
   const after = captureDailyHistoryArchive(before, [
-    graph('2026-07-17', [client('fx', 'fx-unknown', 20, 0, 0)]),
-    graph(todayKey, [client('fx', 'resolved', 90, 1, 1), client('fx', 'fx-unknown', 10, 0, 0)])
+    graph('2026-07-17', [session('fx-unknown', 20, 0)]),
+    graph(todayKey, [session('resolved', 90, 1), session('fx-unknown', 10, 0)])
   ], options);
   const days = historyFrom(graphFromDailyHistoryArchive([], after, options)).daily;
   assert.deepEqual(days.map(day => [day.date, day.tokens]), [['2026-07-17', 20], [todayKey, 100]]);
