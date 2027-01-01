@@ -1616,10 +1616,9 @@
     // against a single account would claim it three times over; the rollup is
     // the only honest denominator.
     const usageCostUsd = subscriptionUsageCostUsd(subscription.provider);
-    if (usageCostUsd === null) return rows;
     const rollup = subscriptionApi.providerRollup(subscriptionList(), subscription.provider, currencyApi, today);
     const multiple = subscriptionApi.valueMultiple(rollup.monthlyUsd, usageCostUsd);
-    if (multiple === null) return rows;
+    if (multiple === null && rollup.count <= 1) return rows;
 
     rows.push({ separator: true });
     if (rollup.count > 1) {
@@ -1631,6 +1630,8 @@
         })
       });
     }
+    // The total is what was paid, so it stays without a usage figure to compare.
+    if (multiple === null) return rows;
     rows.push({
       label: t('subscription.tooltip.monthUsage'),
       // Prefixed with "≈" and titled below: this is tokscale's equivalent API
