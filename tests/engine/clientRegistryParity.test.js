@@ -10,6 +10,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { CLIENT_IDS, FORK_ONLY_CLIENT_IDS } = require('../../src/shared/clientCatalog');
 const { antigravityCliDataDir, clientSourceRoots } = require('../../src/shared/clientSources');
+const { clientDiagnosticRoots } = require('../../src/shared/clientSourceObservations');
 const { tokscaleClientFilter } = require('../../src/shared/engine/cliAdapter');
 const { normalizeClientName } = require('../../src/shared/usage');
 const {
@@ -288,10 +289,28 @@ test('OpenClaw scans the legacy agent stores as well as the current store', t =>
   }
 });
 
+test('Windows home-rooted sources use the supplied profile unless HOME is native and absolute', () => {
+  const homeDir = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\fixture';
+  const USERPROFILE = 'C:\\Users\\runneradmin';
+  for (const HOME of [undefined, '/home/runner', 'C:relative', 'D:\\redirect']) {
+    const options = { platform: 'win32', homeDir, env: { USERPROFILE, HOME } };
+    const home = HOME === 'D:\\redirect' ? HOME : homeDir;
+    const candidates = clientWatchCandidates('dsh,cline,cherrystudio', options);
+    assert.deepEqual(candidates.dsh, [path.win32.join(home, '.dsh/sessions')]);
+    assert.ok(candidates.cline.includes(path.join(home, '.config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks')));
+    assert.ok(candidates.cherrystudio.includes(path.join(home, 'AppData/Roaming/CherryStudio/.claude/projects')));
+    const roots = clientDiagnosticRoots('antigravity', options).antigravity;
+    assert.equal(roots.find(root => root.id === 'antigravity-cli-data').dir,
+      path.join(home, '.gemini/antigravity-cli/conversations'));
+    assert.ok(roots.some(root => root.id === 'antigravity-ide-source' && root.dir === path.join(homeDir, '.gemini/antigravity')));
+  }
+});
+
 test('Windows HOME redirects scanner roots while APPDATA and LOCALAPPDATA add native stores', t => {
   const options = fixture(t);
   const { homeDir } = options;
   const env = {
+    USERPROFILE: 'C:\\Users\\runneradmin',
     HOME: process.platform === 'win32' ? path.join(homeDir, 'redirect') : 'D:\\redirect',
     APPDATA: path.join(homeDir, 'roaming'), LOCALAPPDATA: path.join(homeDir, 'local')
   };
