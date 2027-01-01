@@ -42,7 +42,6 @@ const TRANSFORMED = Object.freeze({ transformed: true, ownsSummary: true });
 const CALLER_OPTION_KEYS = Object.freeze([
   'onUpdate',
   'onSessionActivity',
-  'onStaleSources',
   'onCursorLoginChanged',
   'onPreview',
   'onError',
@@ -93,7 +92,6 @@ function createUsageHostCoordinator(deps = {}) {
       liveSubprocesses: createLiveSubprocessTable(),
       callbacks: {
         ...(typeof options.onCursorLoginChanged === 'function' ? { cursorLoginChanged: true } : {}),
-        ...(typeof options.onStaleSources === 'function' ? { staleSources: true } : {}),
         ...(typeof options.onSessionActivity === 'function' ? { activity: true } : {}),
         preview: typeof options.onPreview === 'function',
         error: typeof options.onError === 'function',
@@ -145,7 +143,6 @@ function createUsageHostCoordinator(deps = {}) {
       worker = null;
       queued.length = 0;
       workerDisabled = true;
-      if (diagnostics?.staleSources?.length) notify(options.onStaleSources, []);
       diagnostics = null;
       archiveState = null;
       notify(options.onDiagnosticEvent, { subsystem: 'usage-runtime', code: 'usage-worker-failed' });
@@ -173,9 +170,6 @@ function createUsageHostCoordinator(deps = {}) {
       switch (message?.type) {
         case 'cursorLoginChanged':
           if (!stopped) notify(options.onCursorLoginChanged);
-          return;
-        case 'staleSources':
-          if (!stopped) notify(options.onStaleSources, message.staleSources);
           return;
         case 'activity':
           if (stopped) return;

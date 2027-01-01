@@ -704,19 +704,3 @@ test('a delayed local completion keeps its own range, native rows and history po
   assert.equal(complete.historyPreview, first.historyPreview);
   assert.equal(sync.completeLocalSyncStats(context.localStats).historyPreview, null);
 });
-
-test('desktop source warnings preserve Hub disconnection details without making a stats publication', () => {
-  const { context } = collectorHarness('client');
-  const pushes = [];
-  Object.assign(context, {
-    mode: 'sync', streamConnected: false, streamFailure: { reason: 'timeout' }, staleSources: [],
-    syncStatsPublication: { flush() {} }, sendPush: payload => pushes.push(payload)
-  });
-  context.startSyncCollector();
-  const sources = [{ client: 'codex', lastSuccessAt: '2026-12-29T08:00:00Z', consecutiveTimeouts: 2, catchingUp: true }];
-  context.options.onStaleSources(sources);
-  context.options.onStaleSources([]);
-  assert.deepEqual(JSON.parse(JSON.stringify(pushes)), [sources, []].map(staleSources => ({
-    event: 'status', data: { mode: 'sync', connected: false, reason: 'timeout', staleSources }
-  })));
-});

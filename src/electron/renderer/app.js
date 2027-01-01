@@ -921,7 +921,6 @@ function translatedLimitProviderTag(tagInfo) {
 function applySettingsTranslations() {
   if (els.languageInput) els.languageInput.value = currentLanguage();
   i18n.applyTranslations(document, currentLocale(), state.appInfo?.platform);
-  if (state.staleSources?.length) renderStaleSources();
   setThirdPartyAdapterFields();
   diagnosticsPanel?.render();
   leaderboardView?.render();
@@ -16098,8 +16097,6 @@ async function init() {
   try {
     const status = await window.tokenMonitor.getStreamStatus?.();
     if (status) {
-      state.staleSources = status.staleSources;
-      renderStaleSources();
       state.streamConnected = Boolean(status.connected);
       state.mode = status.mode || state.mode;
       state.streamFailure = status.connected ? null : (status.reason ? { reason: status.reason, detail: status.detail ?? null } : null);
@@ -17575,16 +17572,8 @@ window.tokenMonitor.onHubPush?.((payload) => {
   if (settingsVisible) renderHubStatus();
 });
 
-function renderStaleSources() {
-  const banner = document.getElementById('staleSources');
-  const text = clientStatusPresentationApi.staleSourceText(state.staleSources, clientLabels, currentLocale(), t);
-  if (banner.textContent !== text) banner.textContent = text;
-  banner.hidden = !text;
-}
-
 function renderConnectionStatus(surface = visibleStatsSurface()) {
   if (surface !== 'main') return;
-  renderStaleSources();
   setLiveDot(state.streamConnected);
   setStatus(statusTextFor(state.mode, state.streamConnected));
   if (isSettingsSurfaceVisible()) renderSyncPanel();
@@ -17742,7 +17731,6 @@ window.tokenMonitor.onStatsPush?.((payload) => {
   const wasStreamConnected = state.streamConnected;
   let incomingStats = null;
   if (payload.event === 'status') {
-    state.staleSources = payload.data?.staleSources;
     state.streamConnected = Boolean(payload.data?.connected);
     if (payload.data?.mode) state.mode = payload.data.mode;
     if (payload.data?.icloud) state.icloudStatus = payload.data.icloud;

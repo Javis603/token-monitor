@@ -2026,7 +2026,6 @@ function startCollector(options) {
       sourceSyncQueue.recheck(client);
       if (deferredLive.has(client)) retryDeferredLive();
     },
-    onStaleSources: sources => { if (!stopped) options.onStaleSources?.(sources); },
     async scan(client, budget, signal) {
       const now = collectionDate(options.now);
       if (anchor?.dateKey !== localTodayKey(now) || anchor.calendarKey !== collectionCalendarKey(now)) {
@@ -2036,7 +2035,7 @@ function startCollector(options) {
         clients: client, flags: ['--today'], commandTimeoutMs: budget, signal,
         timeZone: computePeriodWindows(now).timeZone, antigravityAcpPaths
       }, () => emitDiagnosticEvent({ subsystem: 'collector', code: 'subprocess-termination-unconfirmed', operation: 'tokscale-scan' }));
-      return { report, capturedAt: now.toISOString() };
+      return { report };
     },
     publish: (client, recovered, signal) => runTick('catch-up', {
       todayOnly: true, targetClients: [client], recovered, recoverySignal: signal
@@ -2297,7 +2296,6 @@ function startCollector(options) {
         // anchor for previews and let the first interval tick rebuild it.
         const needsDailyRescan = options.dailySessionSyncEnabled === true
           && anchor.nativePastRanges && !anchor.dailySessionPastDays;
-        if (trust.capturedAtMs !== null) recovery.success(trackedClients, new Date(trust.capturedAtMs).toISOString());
         if (trust.capturedAtMs !== null && !needsDailyRescan && !anchor.wslCoverageIncomplete) lastFullScanAt = trust.capturedAtMs;
       }
     } catch (_) {}
@@ -2874,7 +2872,7 @@ function startCollector(options) {
         if (!recovered && deferredLive.size) {
           for (const client of captured.scannedClients) deferredLive.delete(client);
         }
-        recovery.success(captured.scannedClients, recovered?.capturedAt ?? summary.updatedAt);
+        recovery.success(captured.scannedClients);
         if (captured?.wslResult) {
           if (!anchored) anchor.wslCoverageIncomplete = false;
           wslRefresh?.accept(captured.wslResult);
@@ -3721,7 +3719,6 @@ function startCollector(options) {
       lastHistoryFailureCode,
       lastHistoryScanDurationMs,
       lastFailureCode: lastTickFailureCode,
-      staleSources: recovery.staleSources(),
       ...(codexLocalSource ? { codexLocalUsage: codexLocalSource.getDiagnostics() } : {}),
       wslStatus: cloneDiagnosticValue(wslStatusAnchor)
     };

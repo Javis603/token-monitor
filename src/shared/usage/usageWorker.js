@@ -92,7 +92,6 @@ collector = startCollector({
   ...config.options,
   onUpdate: (summary, reason) => transformed('update', summary, reason),
   ...(callbacks.cursorLoginChanged ? { onCursorLoginChanged: () => post({ type: 'cursorLoginChanged' }) } : {}),
-  ...(callbacks.staleSources ? { onStaleSources: staleSources => post({ type: 'staleSources', staleSources, diagnostics: diagnostics() }) } : {}),
   ...(callbacks.activity ? { onSessionActivity: (patch) => post({ type: 'activity', patch }) } : {}),
   ...(callbacks.preview ? { onPreview: (summary, reason) => { transformed('preview', summary, reason); } } : {}),
   ...(callbacks.error

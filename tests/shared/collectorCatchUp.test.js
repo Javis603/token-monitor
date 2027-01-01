@@ -29,7 +29,7 @@ async function fixture(t, { clients = 'claude,codex', mode } = {}) {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date('2026-12-28T12:00:00').getTime() });
   }
   let syncs = 0;
-  const scans = [], updates = [], statuses = [], jobs = [], errors = [];
+  const scans = [], updates = [], jobs = [], errors = [];
   const slow = new Set();
   const values = { claude: 10, codex: 20, antigravity: 30 };
   const handle = startCollector({
@@ -41,7 +41,6 @@ async function fixture(t, { clients = 'claude,codex', mode } = {}) {
     intervalMs: mode === 'smart' ? 60000 : 3600000, projectsEnabled: false,
     onError: error => errors.push(error),
     onUpdate: summary => { updates.push(summary); },
-    onStaleSources: sources => statuses.push(sources),
     runTokscale: async ({ clients, flags, commandTimeoutMs, signal }) => {
       scans.push(clients);
       if (flags.includes('--today') && commandTimeoutMs > 120000) {
@@ -65,24 +64,21 @@ async function fixture(t, { clients = 'claude,codex', mode } = {}) {
   await handle.whenIdle();
   const tick = () => handle.tick('watch:change', { todayOnly: true });
   const write = file => watcher.emit('all', 'change', path.join(homeDir, file));
-  return { handle, tick, scans, updates, statuses, jobs, errors, slow, values, write, get syncs() { return syncs; } };
+  return { handle, tick, scans, updates, jobs, errors, slow, values, write, get syncs() { return syncs; } };
 }
 
 test('repeated isolated timeouts recover against the newest healthy partition without overlapping scans', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await fixture(t);
-  const lastSuccessAt = f.updates[0].updatedAt;
   f.slow.add('codex');
   f.values.claude = 15;
   await f.tick();
-  assert.deepEqual(f.statuses.at(-1), [{ client: 'codex', lastSuccessAt, consecutiveTimeouts: 1, catchingUp: false }]);
   assert.equal(f.jobs.length, 0);
   assert.equal(f.updates.at(-1).today.totalTokens, 35);
   await f.tick();
   assert.equal(f.jobs.length, 1);
   assert.equal(f.jobs[0].commandTimeoutMs, 360000);
   assert.equal(f.jobs[0].clients, 'codex');
-  assert.deepEqual(f.handle.getDiagnostics().staleSources, [{ client: 'codex', lastSuccessAt, consecutiveTimeouts: 2, catchingUp: true }]);
   const offset = f.scans.length;
   f.values.claude = 21;
   await f.tick();
@@ -97,20 +93,18 @@ test('repeated isolated timeouts recover against the newest healthy partition wi
   await f.handle.whenIdle();
   const summary = f.updates.at(-1);
   assert.deepEqual([summary.today, summary.month, summary.allTime].map(p => p.totalTokens), [53, 113, 173]);
-  assert.deepEqual(f.statuses.at(-1), []);
   assert.deepEqual(f.scans.slice(offset), ['claude']);
   assert.deepEqual(f.errors, []);
 });
 
-test('a single targeted timeout reports stale without a publication and ordinary success clears it', async t => {
+test('a single targeted timeout keeps the snapshot and ordinary success resets the timeout streak', async t => {
   const f = await fixture(t);
   f.slow.add('claude');
   assert.equal(await f.handle.refreshClient('claude'), false);
   assert.equal(f.updates.length, 1);
-  assert.equal(f.statuses.at(-1)[0].client, 'claude');
+  assert.equal(f.jobs.length, 0);
   f.slow.clear();
   assert.equal(await f.handle.refreshClient('claude'), true);
-  assert.deepEqual(f.statuses.at(-1), []);
   f.slow.add('claude');
   await f.handle.refreshClient('claude');
   assert.equal(f.jobs.length, 0);
@@ -124,7 +118,6 @@ test('failed catch-up backs off only the missed source and stop drains its next 
   await f.handle.refreshClient('claude');
   f.jobs[0].reject(timeout());
   await flush();
-  assert.equal(f.statuses.at(-1)[0].catchingUp, false);
   const offset = f.scans.length;
   await f.tick();
   await f.tick();
@@ -147,13 +140,13 @@ test('all timed out keeps the snapshot and queues extended scans serially', asyn
   await f.tick();
   assert.equal(f.updates.length, 1);
   assert.equal(f.jobs.length, 1);
-  assert.equal(f.statuses.at(-1).length, 2);
+  assert.equal(f.jobs[0].clients, 'claude');
   f.jobs[0].resolve(report({ claude: 12 }));
   await flush();
   await f.handle.whenIdle();
   assert.equal(f.updates.at(-1).today.totalTokens, 32);
   assert.equal(f.jobs[1].clients, 'codex');
-  assert.deepEqual(f.statuses.at(-1).map(row => row.client), ['codex']);
+  assert.equal(f.jobs.length, 2);
 });
 
 test('a full scan supersedes an extended scan and publishes the new baseline once', async t => {
@@ -167,7 +160,6 @@ test('a full scan supersedes an extended scan and publishes the new baseline onc
   assert.equal(f.jobs[0].signal.aborted, true);
   assert.equal(f.updates.length, 2);
   assert.equal(f.updates.at(-1).today.totalTokens, 58);
-  assert.deepEqual(f.statuses.at(-1), []);
 });
 
 test('a misattributed catch-up cannot overwrite either source', async t => {
@@ -179,7 +171,6 @@ test('a misattributed catch-up cannot overwrite either source', async t => {
   await flush();
   await f.handle.whenIdle();
   assert.match(f.errors.at(-1).message, /Invalid isolated Today report/);
-  assert.equal(f.statuses.at(-1)[0].catchingUp, false);
   f.values.claude = 42;
   await f.tick();
   assert.equal(f.updates.at(-1).today.totalTokens, 62);
@@ -202,7 +193,6 @@ test('recovery that finishes mid-tick waits for the newer healthy publication', 
   await f.handle.whenIdle();
   assert.equal(beforeRelease, 1);
   assert.deepEqual(f.updates.map(row => row.today.totalTokens), [30, 65, 95]);
-  assert.deepEqual(f.statuses.at(-1), []);
 });
 
 test('Smart keeps a write that arrived after the catch-up captured its report', async t => {
@@ -286,7 +276,6 @@ test('Live holds direct writes across failed recovery and cooldown until the cli
   await f.handle.whenIdle();
   assert.deepEqual(f.scans.slice(offset), ['codex']);
   assert.equal(f.updates.at(-1).today.totalTokens, 37);
-  assert.deepEqual(f.statuses.at(-1), []);
 });
 
 test('a full scan covers deferred Live writes without a redundant retry', async t => {
@@ -330,7 +319,6 @@ test('a drained source request waits through failed recovery and runs once at th
   await f.handle.whenIdle();
   assert.equal(f.syncs, syncs + 1);
   assert.deepEqual(f.scans.slice(offset), ['antigravity']);
-  assert.deepEqual(f.statuses.at(-1), []);
 });
 
 for (const mixed of [false, true]) {

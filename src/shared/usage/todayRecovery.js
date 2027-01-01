@@ -7,57 +7,34 @@ const MAX_BUDGET_MS = 10 * 60_000;
 const RETRY_DELAY_MS = 10 * 60_000;
 
 /**
- * @typedef {{ client: string, lastSuccessAt: string | null, consecutiveTimeouts: number, catchingUp: boolean }} StaleSource
- * @typedef {{ consecutiveTimeouts: number, lastTimeoutAt: number, scheduled: boolean, retryAt: number }} Failure
+ * @typedef {{ consecutiveTimeouts: number, scheduled: boolean, retryAt: number }} Failure
  * @param {object} options
  * @param {number} [options.commandTimeoutMs]
- * @param {(sources: StaleSource[]) => void} [options.onStaleSources]
  * @param {(client: string) => void} options.onRetryChanged
  * @param {(message: string) => void} options.log
  * @param {(client: string, budget: number, signal: AbortSignal) => Promise<unknown>} options.scan
  * @param {(client: string, report: unknown, signal: AbortSignal) => Promise<unknown>} options.publish
  */
-function createTodayRecovery({ commandTimeoutMs, onStaleSources, onRetryChanged, log, scan, publish }) {
+function createTodayRecovery({ commandTimeoutMs, onRetryChanged, log, scan, publish }) {
   const base = clampTimerDelayMs(commandTimeoutMs, 120_000);
   const budget = Math.max(base, Math.min(base * 3, MAX_BUDGET_MS));
-  /** @type {Map<string, string>} */
-  const successes = new Map();
   /** @type {Map<string, Failure>} */
   const failures = new Map();
   /** @type {{client: string, controller: AbortController, scan: Promise<unknown>} | null} */
   let active = null;
 
-  function staleSources() {
-    return Array.from(failures, ([client, failure]) => ({
-      client, lastSuccessAt: successes.get(client) ?? null,
-      consecutiveTimeouts: failure.consecutiveTimeouts,
-      catchingUp: active?.client === client && !active.controller.signal.aborted
-    }));
-  }
-
-  function notify() {
-    try { onStaleSources?.(staleSources()); } catch (_) { /* Status never gates accounting. */ }
-  }
-
   /** @param {string} client */
   function timeout(client) {
     const previous = failures.get(client);
     const consecutiveTimeouts = (previous?.consecutiveTimeouts ?? 0) + 1;
-    failures.set(client, { consecutiveTimeouts, lastTimeoutAt: Date.now(), scheduled: consecutiveTimeouts >= 2, retryAt: 0 });
-    notify();
+    failures.set(client, { consecutiveTimeouts, scheduled: consecutiveTimeouts >= 2, retryAt: 0 });
   }
 
-  /** @param {Iterable<string>} clients @param {string} capturedAt */
-  function success(clients, capturedAt) {
-    let changed = false;
+  /** @param {Iterable<string>} clients */
+  function success(clients) {
     for (const client of clients) {
-      successes.set(client, capturedAt);
-      if (failures.delete(client)) {
-        changed = true;
-        onRetryChanged(client);
-      }
+      if (failures.delete(client)) onRetryChanged(client);
     }
-    if (changed) notify();
   }
 
   /** @param {string} client */
@@ -85,24 +62,16 @@ function createTodayRecovery({ commandTimeoutMs, onStaleSources, onRetryChanged,
     const { signal } = controller;
     const pending = scan(client, budget, signal);
     active = { client, controller, scan: pending };
-    notify();
     try {
       const report = await pending;
       if (!signal.aborted) await publish(client, report, signal);
     } catch (error) {
-      if (!signal.aborted) {
-        if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ETIMEDOUT') {
-          failure.consecutiveTimeouts++;
-          failure.lastTimeoutAt = Date.now();
-        }
-        log(`Today catch-up failed for ${client}: ${error}`);
-      }
+      if (!signal.aborted) log(`Today catch-up failed for ${client}: ${error}`);
     } finally {
       active = null;
       if (failures.has(client)) {
         failure.retryAt = signal.aborted ? 0 : Date.now() + RETRY_DELAY_MS;
         onRetryChanged(client);
-        notify();
       }
       if (!signal.aborted) void start();
     }
@@ -121,7 +90,7 @@ function createTodayRecovery({ commandTimeoutMs, onStaleSources, onRetryChanged,
     return active.scan.catch(() => {});
   }
 
-  return { timeout, success, blocked, msUntilEligible, staleSources, start, cancel };
+  return { timeout, success, blocked, msUntilEligible, start, cancel };
 }
 
 module.exports = { createTodayRecovery };

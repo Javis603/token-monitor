@@ -27,13 +27,3 @@ test('unknown or absent status yields no tag', () => {
   assert.equal(clientStatusTag('claude', 'disabled'), null);
   assert.equal(clientStatusTag('claude', ''), null);
 });
-
-test('every language includes stale source labels and capture placeholders', () => {
-  const { MESSAGES } = require('../../src/electron/renderer/i18n');
-  for (const [locale, dictionary] of Object.entries(MESSAGES)) {
-    assert.match(dictionary['status.staleSource'], /\{client\}/, locale);
-    assert.match(dictionary['status.lastCapture'], /\{time\}/, locale);
-    assert.ok(dictionary['status.noCapture'], locale);
-    assert.ok(dictionary['status.catchingUp'], locale);
-  }
-});
