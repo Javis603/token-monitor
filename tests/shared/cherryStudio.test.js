@@ -74,13 +74,7 @@ test('Cherry Studio V1 and V2 roots feed watches and source health', () => {
     : process.platform === 'darwin'
       ? path.join(home, 'Library', 'Application Support')
       : path.join(home, '.config');
-  const xdgConfigHome = path.join(home, '.config');
-  const previousAppData = process.env.APPDATA;
-  const previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
-  const originalHomedir = os.homedir;
-  os.homedir = () => home;
-  process.env.APPDATA = appData;
-  process.env.XDG_CONFIG_HOME = xdgConfigHome;
+  const options = { homeDir: home, env: { APPDATA: appData, XDG_CONFIG_HOME: path.join(home, '.config') } };
 
   try {
     const expected = [
@@ -89,19 +83,19 @@ test('Cherry Studio V1 and V2 roots feed watches and source health', () => {
     ];
     const v2Roots = expected.filter((dir) => dir.includes(path.join('Data', 'Agents')));
     const legacyRoots = expected.filter((dir) => !dir.includes(path.join('Data', 'Agents')));
-    const roots = clientSourceRoots('cherrystudio').cherrystudio;
+    const roots = clientSourceRoots('cherrystudio', options).cherrystudio;
 
     const dataDir = path.join(appData, 'CherryStudio', 'Data');
     assert.deepEqual(roots, [...expected.map((dir) => ({ id: 'cherrystudio-transcripts', dir })), {
       id: 'cherrystudio-db', dir: dataDir, sourcePath: path.join(dataDir, 'cherrystudio.sqlite')
     }]);
-    assert.deepEqual(clientWatchCandidates('cherrystudio').cherrystudio, [...expected, dataDir]);
+    assert.deepEqual(clientWatchCandidates('cherrystudio', options).cherrystudio, [...expected, dataDir]);
 
     const assertSourceState = (existingRoots) => {
       for (const dir of existingRoots) fs.mkdirSync(dir, { recursive: true });
       try {
-        assert.deepEqual(watchPathsForClients('cherrystudio').sort(), [...existingRoots, ...(fs.existsSync(dataDir) ? [dataDir] : [])].sort());
-        const checks = clientSourceChecks('cherrystudio');
+        assert.deepEqual(watchPathsForClients('cherrystudio', options).sort(), [...existingRoots, ...(fs.existsSync(dataDir) ? [dataDir] : [])].sort());
+        const checks = clientSourceChecks('cherrystudio', options);
         assert.deepEqual(checks.cherrystudio, [{ id: 'cherrystudio-transcripts', exists: true }, { id: 'cherrystudio-db', exists: false }]);
         const health = deriveClientHealth('cherrystudio', { clients: {} }, { sourceChecks: checks });
         assert.equal(health.clients.cherrystudio.source.state, 'detected');
@@ -113,11 +107,6 @@ test('Cherry Studio V1 and V2 roots feed watches and source health', () => {
     assertSourceState(v2Roots);
     assertSourceState(legacyRoots);
   } finally {
-    os.homedir = originalHomedir;
-    if (previousAppData === undefined) delete process.env.APPDATA;
-    else process.env.APPDATA = previousAppData;
-    if (previousXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
@@ -130,28 +119,18 @@ test('Cherry Studio ignores foreign-platform roots for watches and source health
   };
   const foreignPlatform = process.platform === 'win32' ? 'darwin' : 'win32';
   const foreignRoot = cherryStudioTranscriptRoots({ homeDir: home, platform: foreignPlatform, env })[0][1];
-  const previousAppData = process.env.APPDATA;
-  const previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
-  const originalHomedir = os.homedir;
-  os.homedir = () => home;
-  process.env.APPDATA = env.APPDATA;
-  process.env.XDG_CONFIG_HOME = env.XDG_CONFIG_HOME;
+  const options = { homeDir: home, env };
 
   try {
     fs.mkdirSync(foreignRoot, { recursive: true });
-    const watchPaths = watchPathsForClients('cherrystudio');
+    const watchPaths = watchPathsForClients('cherrystudio', options);
     assert.equal(watchPaths.includes(foreignRoot), false);
     assert.deepEqual(watchPaths, []);
-    const checks = clientSourceChecks('cherrystudio');
+    const checks = clientSourceChecks('cherrystudio', options);
     assert.deepEqual(checks.cherrystudio, [{ id: 'cherrystudio-transcripts', exists: false }, { id: 'cherrystudio-db', exists: false }]);
     const health = deriveClientHealth('cherrystudio', { clients: {} }, { sourceChecks: checks });
     assert.equal(health.clients.cherrystudio.source.state, 'missing');
   } finally {
-    os.homedir = originalHomedir;
-    if (previousAppData === undefined) delete process.env.APPDATA;
-    else process.env.APPDATA = previousAppData;
-    if (previousXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

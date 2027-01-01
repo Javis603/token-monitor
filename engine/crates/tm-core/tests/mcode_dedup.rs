@@ -212,17 +212,24 @@ async fn mcode_follows_only_reachable_snapshots_and_rechecks_warm_revisions() {
         &dir.join("snapshots/g000000000000--orphan.jsonl"),
         &[call("msg-orphan", "t0", "bad", 8000)],
     );
-    for _ in 0..2 {
-        let local = parse_local_clients(opts.clone()).unwrap();
-        assert_eq!(local.counts.get(ClientId::Mcode), 3);
-        let all = parse_local_unified_messages_with_pricing(opts.clone(), None)
-            .await
-            .unwrap();
-        assert_eq!(all.len(), 3);
-        assert_eq!(all.iter().map(|m| m.tokens.input).sum::<i64>(), 500);
+    let auto = options(home.path());
+    for settings in [&auto, &opts] {
+        for _ in 0..2 {
+            let local = parse_local_clients(settings.clone()).unwrap();
+            assert_eq!(local.counts.get(ClientId::Mcode), 3);
+            let all = parse_local_unified_messages_with_pricing(settings.clone(), None)
+                .await
+                .unwrap();
+            assert_eq!(all.len(), 3);
+            assert_eq!(all.iter().map(|m| m.tokens.input).sum::<i64>(), 500);
+        }
     }
     // Only the oldest parent changes. A cached active file cannot hide that.
     write_rows(&first, &[call("msg-old", "t0", "MiniMax-M3", 9999)]);
+    assert!(parse_local_clients(auto.clone())
+        .unwrap()
+        .messages
+        .is_empty());
     assert!(
         parse_local_unified_messages_with_pricing(opts.clone(), None)
             .await
@@ -243,6 +250,7 @@ async fn mcode_follows_only_reachable_snapshots_and_rechecks_warm_revisions() {
     );
     // Rewind replaces active history. The old snapshots must become unreachable.
     write_rows(&active, &[kept]);
+    assert_eq!(parse_local_clients(auto).unwrap().messages.len(), 1);
     assert_eq!(
         parse_local_unified_messages_with_pricing(opts.clone(), None)
             .await
@@ -272,19 +280,46 @@ fn mcode_legacy_history_ignores_ledger_placeholders_and_ambiguous_overlaps() {
     let real = call("msg-old", "turn", "MiniMax-M3", 123)["message"].clone();
     let mut placeholder = real.clone();
     placeholder["usage"] = json!({"totalTokens":900});
-    let legacy = json!({"schemaVersion":1,"sessionId":"session","deleted":false,
+    let mut legacy = json!({"schemaVersion":1,"sessionId":"session","deleted":false,
         "watermark":{"sessionId":"session","lastSeq":1},"piHistory":[real,placeholder]});
     fs::write(dir.join("snapshot.json"), legacy.to_string()).unwrap();
     fs::write(dir.join("ledger.jsonl"), capture(true, "turn-1")).unwrap();
-    let local = parse_local_clients(opts.clone()).unwrap();
-    assert_eq!(local.messages.len(), 1);
-    assert_eq!(local.messages[0].input, 123);
+    let auto = options(home.path());
+    for settings in [&auto, &opts] {
+        let local = parse_local_clients(settings.clone()).unwrap();
+        assert_eq!(local.messages.len(), 1);
+        assert_eq!(local.messages[0].input, 123);
+    }
     let headless = home.path().join(".config/tokscale/headless/mcode");
     fs::create_dir_all(&headless).unwrap();
     fs::write(headless.join("session.jsonl"), capture(true, "turn-1")).unwrap();
     let local = parse_local_clients(opts.clone()).unwrap();
     assert_eq!(local.messages.len(), 1);
     assert_eq!(local.messages[0].input, 1000);
+    let local = parse_local_clients(auto.clone()).unwrap();
+    assert_eq!(local.messages.iter().map(|m| m.input).sum::<i64>(), 1000);
+    assert_eq!(local.messages.len(), 1);
+
+    legacy["piHistory"].as_array_mut().unwrap().push(json!({
+        "role": "toolResult",
+        "toolName": "advisor",
+        "timestamp": 1789890578370i64,
+        "details": {
+            "providerId": "openai",
+            "modelId": "advisor-model",
+            "inputTokens": 250,
+            "outputTokens": 20,
+        },
+    }));
+    fs::write(dir.join("snapshot.json"), legacy.to_string()).unwrap();
+    let local = parse_local_clients(auto).unwrap();
+    assert_eq!(local.messages.len(), 2);
+    assert_eq!(local.messages.iter().map(|m| m.input).sum::<i64>(), 1250);
+    assert!(local
+        .messages
+        .iter()
+        .any(|m| m.model_id.as_str() == "advisor-model" && m.input == 250));
+
     write_rows(
         &dir.join("messages.jsonl"),
         &[call("msg-new", "turn-2", "MiniMax-M3", 10)],
@@ -387,21 +422,80 @@ fn mcode_does_not_follow_session_or_history_symlinks() {
     assert!(parse_local_clients(opts).unwrap().messages.is_empty());
 }
 
+fn complementary_flat_captures(home: &Path) -> Vec<Value> {
+    let captures = home.join(".config/tokscale/headless/mcode");
+    fs::create_dir_all(&captures).unwrap();
+    let mut calls = Vec::new();
+    for (name, inputs) in [("first", &[100, 200][..]), ("second", &[300][..])] {
+        let mut rows = Vec::new();
+        for &input in inputs {
+            let mut native = call(&format!("msg-{input}"), "turn", "native", input);
+            native["message"]["usage"] = json!({"input":input,"output":input / 10});
+            calls.push(native);
+            rows.push(json!({"type":"message","message":{
+                "role":"assistant","turnId":"turn","timestamp":1789890578370i64,
+                "usage":{"inputTokens":input,"outputTokens":input / 10}
+            }}));
+        }
+        rows.push(
+            json!({"type":"exec.result","sessionId":"session","turnId":"turn",
+            "model":{"providerId":"minimax","modelId":"flat"}}),
+        );
+        write_rows(&captures.join(format!("{name}.jsonl")), &rows);
+    }
+    calls
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn mcode_complementary_flat_captures_survive_missing_or_partial_history() {
+    let cache = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("TOKSCALE_CONFIG_DIR", cache.path().as_os_str())]);
+    let home = tempfile::tempdir().unwrap();
+    let calls = complementary_flat_captures(home.path());
+    for partial in [false, true] {
+        let opts = if partial {
+            let (dir, opts) = runtime(home.path(), "session");
+            write_rows(&dir.join("messages.jsonl"), &calls[..2]);
+            opts
+        } else {
+            options(home.path())
+        };
+        let local = parse_local_clients(opts.clone()).unwrap();
+        assert_eq!(local.messages.iter().map(|m| m.input).sum::<i64>(), 600);
+        assert_eq!(local.messages.iter().map(|m| m.output).sum::<i64>(), 60);
+        let all = parse_local_unified_messages_with_pricing(opts, None)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.iter().map(|m| m.tokens.input).sum::<i64>(), 600);
+        assert_eq!(all.iter().map(|m| m.tokens.output).sum::<i64>(), 60);
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn mcode_complementary_flat_captures_match_native_calls() {
+    let home = tempfile::tempdir().unwrap();
+    let (dir, opts) = runtime(home.path(), "session");
+    let calls = complementary_flat_captures(home.path());
+    write_rows(&dir.join("messages.jsonl"), &calls);
+    let local = parse_local_clients(opts).unwrap();
+    assert_eq!(local.messages.iter().map(|m| m.input).sum::<i64>(), 600);
+    assert_eq!(local.messages.iter().map(|m| m.output).sum::<i64>(), 60);
+    assert_eq!(local.messages.len(), 3);
+    assert!(local
+        .messages
+        .iter()
+        .all(|m| m.model_id.as_str() == "native"));
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn mcode_single_owner_for_flat_envelope_and_runtime_copies_of_one_turn() {
     let cache = tempfile::tempdir().unwrap();
     let _env = EnvGuard::set(&[("TOKSCALE_CONFIG_DIR", cache.path().as_os_str())]);
     let home = tempfile::tempdir().unwrap();
-    let (dir, opts) = runtime(home.path(), "session");
-    let (fork, _) = runtime(home.path(), "earlier-fork");
-    let calls = [
-        call("msg-a", "turn", "m1", 400),
-        call("msg-b", "turn", "m2", 600),
-    ];
-    for root in [dir, fork] {
-        write_rows(&root.join("messages.jsonl"), &calls);
-    }
     let captures = home.path().join(".config/tokscale/headless/mcode");
     fs::create_dir_all(&captures).unwrap();
     let mut flat = [400, 600]
@@ -420,6 +514,25 @@ async fn mcode_single_owner_for_flat_envelope_and_runtime_copies_of_one_turn() {
     );
     fs::write(captures.join("flat.jsonl"), flat).unwrap();
     fs::write(captures.join("envelope.jsonl"), capture(true, "turn")).unwrap();
+    // Without any runtime store, the envelope still describes both flat calls.
+    let headless = options(home.path());
+    for _ in 0..2 {
+        let all = parse_local_unified_messages_with_pricing(headless.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all.iter().map(|m| m.tokens.total()).sum::<i64>(), 1700);
+    }
+    assert_eq!(parse_local_clients(headless).unwrap().messages.len(), 2);
+    let (dir, opts) = runtime(home.path(), "session");
+    let (fork, _) = runtime(home.path(), "earlier-fork");
+    let calls = [
+        call("msg-a", "turn", "m1", 400),
+        call("msg-b", "turn", "m2", 600),
+    ];
+    for root in [dir, fork] {
+        write_rows(&root.join("messages.jsonl"), &calls);
+    }
     assert_eq!(parse_local_clients(opts.clone()).unwrap().messages.len(), 2);
     for _ in 0..2 {
         let all = parse_local_unified_messages_with_pricing(opts.clone(), None)

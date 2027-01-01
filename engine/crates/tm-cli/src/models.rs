@@ -130,6 +130,7 @@ struct ModelReportJson {
     total_output: i64,
     total_cache_read: i64,
     total_cache_write: i64,
+    total_reasoning: i64,
     total_messages: i32,
     total_cost: f64,
     processing_time_ms: u32,
@@ -179,6 +180,10 @@ fn model_report_json(
         group_by: group_by.to_string(),
         sessions,
         workspaces,
+        total_reasoning: report
+            .entries
+            .iter()
+            .fold(0_i64, |total, entry| total.saturating_add(entry.reasoning)),
         entries: report
             .entries
             .into_iter()

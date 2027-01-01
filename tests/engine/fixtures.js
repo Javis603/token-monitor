@@ -403,17 +403,12 @@ const TOKEN_CONTRACT_CASES = Object.freeze([
   },
   {
     client: 'fx',
-    // fx writes one aggregate snapshot per session at
-    // `~/.fx/sessions/<id>/usage-v2.json`; the sibling `session.json` carries
-    // the workspace root and `sessions/index.json` the title. Unlike DSH/Muse
-    // its `output` stays reasoning-inclusive (the wire schema validates
-    // reasoning <= output and the parser emits both verbatim), so `fx` is
-    // deliberately NOT in TOKSCALE_DISJOINT_REASONING_CLIENTS — the separate
-    // `reasoning` bucket is informational, not additive.
-    expectedRow: { model: 'glm-5.2', input: 1200, output: 340, cacheRead: 500, cacheWrite: 80, reasoning: 60 },
+    // Fx snapshots include cache in input and reasoning in output. The
+    // engine splits both overlaps out before reporting the five buckets.
+    expectedRow: { model: 'glm-5.2', input: 620, output: 280, cacheRead: 500, cacheWrite: 80, reasoning: 60 },
     hasExplicitTotal: false,
-    expectedPeriod: { totalTokens: 2120, clientTokens: 2120, clientOutputTokens: 340 },
-    expectedSession: { id: FX_SESSION_ID, totalTokens: 2120, outputTokens: 340, reasoningTokens: 60 },
+    expectedPeriod: { totalTokens: 1540, clientTokens: 1540, clientOutputTokens: 340 },
+    expectedSession: { id: FX_SESSION_ID, totalTokens: 1540, outputTokens: 340, reasoningTokens: 60 },
     writeFixture(home) {
       const sessionDir = path.join(home, '.fx', 'sessions', FX_SESSION_ID);
       fs.mkdirSync(sessionDir, { recursive: true });

@@ -382,6 +382,13 @@ fn session_row_to_messages(db_path: &Path, row: CopilotDesktopSessionRow) -> Vec
         remaining_output = remaining_output.saturating_sub(output);
         remaining_cache_read = remaining_cache_read.saturating_sub(cache_read);
         remaining_reasoning = remaining_reasoning.saturating_sub(reasoning);
+        // Consume the raw SQLite budget first. Only the attributed delta
+        // has proof of overlap, not an unobserved session residual.
+        let output = if shutdown.output_includes_reasoning && reasoning <= output {
+            output - reasoning
+        } else {
+            output
+        };
         let tokens = super::copilot::normalize_input_tokens(
             input,
             output,
@@ -894,6 +901,33 @@ mod tests {
                 "copilot-desktop:session-1:shutdown:9f2c6f0e-1d5a-4a7e-9b30-2c8d4e6f1a02:gpt-5.1-codex"
             ),
             "the shutdown message is keyed by the event's own id"
+        );
+    }
+
+    #[test]
+    fn proven_inclusive_shutdown_consumes_raw_output_before_splitting_reasoning() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("data.db");
+        let conn = create_copilot_desktop_db(&db_path);
+        insert_session(&conn, "session-1", "gpt-5.1-codex", 100, 60, 0, 12);
+        drop(conn);
+        write_events(
+            dir.path(),
+            "session-1",
+            &[
+                SESSION_START,
+                r#"{"type":"session.shutdown","data":{"modelMetrics":{"gpt-5.1-codex":{"usage":{"inputTokens":100,"outputTokens":50,"reasoningTokens":10},"tokenDetails":{"output":{"tokenCount":50}}}}},"id":"shutdown","timestamp":"2026-07-02T00:00:00Z"}"#,
+            ],
+        );
+        let messages = parse_copilot_desktop_db(&db_path);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            (messages[0].tokens.output, messages[0].tokens.reasoning),
+            (40, 10)
+        );
+        assert_eq!(
+            (messages[1].tokens.output, messages[1].tokens.reasoning),
+            (10, 2)
         );
     }
 

@@ -56,6 +56,7 @@ test('tm-engine describes the build and report contract without initializing a h
   }
   const formats = result.reportFormats;
   assert.equal(formats.models, true);
+  assert.equal(formats.clients, true);
   assert.equal(formats.graph, true);
   assert.equal(formats.window, true);
   assert.equal(formats.daily, false);

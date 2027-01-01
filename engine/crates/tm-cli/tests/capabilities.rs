@@ -35,6 +35,7 @@ fn capabilities_describe_the_compiled_engine_without_a_home() {
     expected.extend(tm_core::token_monitor::client_ids());
     // Comparing the array directly also checks strict ordering and uniqueness.
     assert_eq!(data["supportedClients"], json!(expected));
+    assert_eq!(data["reportFormats"]["clients"], true);
     for mode in data["reportFormats"]["groupByModes"].as_array().unwrap() {
         let mode = mode.as_str().unwrap();
         assert_eq!(mode.parse::<GroupBy>().unwrap().to_string(), mode);

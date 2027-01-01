@@ -108,7 +108,10 @@ pub(super) struct TsTokenContributionData {
     mcp_servers: Option<Vec<String>>,
 }
 
-pub(super) fn format(graph: &tm_core::GraphResultV2) -> TsTokenContributionData {
+pub(super) fn format(
+    graph: &tm_core::GraphResultV2,
+    home: Option<&std::path::Path>,
+) -> TsTokenContributionData {
     TsTokenContributionData {
         meta: TsExportMeta {
             generated_at: graph.meta.generated_at.clone(),
@@ -199,7 +202,7 @@ pub(super) fn format(graph: &tm_core::GraphResultV2) -> TsTokenContributionData 
             session_count: tm.session_count,
         }),
         mcp_servers: {
-            let servers = tm_core::mcp::discover_mcp_server_names(None);
+            let servers = tm_core::mcp::discover_mcp_server_names(home);
             if servers.is_empty() {
                 None
             } else {

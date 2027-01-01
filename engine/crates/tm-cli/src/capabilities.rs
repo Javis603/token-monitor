@@ -54,6 +54,7 @@ pub(super) fn print() {
         "flags": flags,
         "reportFormats": {
             "models": has_command("models"),
+            "clients": has_command("clients"),
             "monthly": has_command("monthly"),
             "daily": has_command("daily"),
             "graph": has_command("graph"),

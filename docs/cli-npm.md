@@ -33,7 +33,7 @@ For one machine, choose **Agent + Hub** and keep the Hub local. Save, then run `
 
 The first Agent scan downloads `tm-engine` anonymously from GitHub Container Registry (ghcr.io). The CLI checks the Ed25519 signature, engine revision and SHA-256 digests before caching the executable in the Token Monitor data directory. No Rust toolchain or GitHub login is required. Subsequent scans can use the verified cache offline. Installation, Hub commands and `tm doctor` never download the engine.
 
-Supported Agent targets are macOS and Windows on x64 and arm64, and Linux on x64 and arm64 with glibc or musl. To use your own trusted executable, set `TM_ENGINE_BIN` to its absolute path. This bypasses the signed cache.
+Supported Agent targets are macOS and Windows on x64 and arm64, and Linux on x64 and arm64 with glibc or musl. To use your own trusted executable, set `TM_ENGINE_BIN` to its absolute path. This bypasses the signed cache. Use an executable that accepts the configured clients and the workspace grouping when Projects is enabled. An override without `--window` uses serial period scans.
 
 ![Agent dashboard showing a 30-day token trend, top tools and models, recent sessions and remaining limits](https://raw.githubusercontent.com/Javis603/token-monitor/main/.github/assets/cli-agent.png)
 

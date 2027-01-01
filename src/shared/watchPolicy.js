@@ -835,7 +835,18 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     directChildOnly(name => /^usage-\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)));
   bound('augment', sourceRoots('augment', 'augment-sessions'), recursiveSourceFiles(name => name.endsWith('.json')));
   bound('omp', sourceRoots('omp', 'omp-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
-  bound('pi', sourceRoots('pi', 'pi-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
+  bound('pi', withBasename('pi', 'sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
+  // Follow scanner.rs::discover_pi_roam_stores. Migration copies and the
+  // credential store under <pi>/server must stay outside the worker tree.
+  bound('pi', withBasename('pi', 'pis'), (parts, resolved) => {
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(parts[0])) return true;
+    if (parts.length === 1) return false;
+    if (parts[1] !== 'workers' || parts.length > 4) return true;
+    if (parts.length === 4 && !/^store\.sqlite(?:-wal)?$/.test(parts[3])) return true;
+    // A worker or store link can lead back to the server database.
+    try { return fs.lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink() ?? false; }
+    catch { return true; }
+  });
   bound('goose', candidates.goose || [], directChildOnly((name) => GOOSE_DB_WATCH_PATTERN.test(name)));
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
   bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-wal$/, ''))));
@@ -1275,9 +1286,10 @@ function watcherOptions(usePolling, ignored) {
 // MiniMax Code rewrites runtime-state.sqlite-shm on every read-only metadata scan of a watched data directory (measured on darwin with the pinned 4.23 scanner, first and repeat scans).
 // Cherry Studio, CatPaw and Goose also rewrite their wal-index on repeated read-only WAL scans.
 // Cursor's read-only desktop credential/title queries change state.vscdb-shm too.
+// A cold Pi Roam scan creates store.sqlite-shm and an empty WAL on a closed WAL store.
 const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = new Set([
   'antigravity', 'catpaw', 'cherrystudio', 'copilot', 'cursor', 'devin', 'goose',
-  'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'qoder', 'unsloth', 'zcode', 'zed'
+  'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'pi', 'qoder', 'unsloth', 'zcode', 'zed'
 ]);
 const SQLITE_SIDECAR_PATTERN = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/;
 const pruneSqliteShm = (parts, resolved, stats) => {

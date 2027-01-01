@@ -1402,6 +1402,29 @@ test('an approved day is looked at again once it doubles', async (t) => {
   assert.equal(await send(450e9, 85e9), 'review', 'its output alone');
 });
 
+test('an approved rewrite is looked at again when it doubles, not on a later day', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const first = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'];
+  const second = ['2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08'];
+  const old = (dates, tokens) => dates.map(date => usage(tokens, date));
+  await service.upload(key, [source(A, ...old([...first, ...second], 1e9))]);
+  service.advance(300);
+  const rewrite = await service.upload(key, [source(A, ...old(first, 2.4e9))]);
+  assert.equal(rewrite.body.status, 'review');
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`rewrite:${TODAY}:1`]);
+  await service.review(1, 'approve');
+
+  service.advance(86400);
+  const nextDay = await service.upload(key, [source(A, ...old(second, 2.4e9))]);
+  assert.deepEqual([nextDay.body.status, (await service.call('GET', '/v1/me', { key })).body.reasons], ['ok', []], 'same size on a later day');
+
+  service.advance(86400);
+  const doubled = await service.upload(key, [source(A, ...old(second, 5.5e9))]);
+  assert.equal(doubled.body.status, 'review');
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, ['rewrite:2026-12-25:2']);
+});
+
 test('only the maintainer can open or use the review pages', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
