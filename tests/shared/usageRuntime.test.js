@@ -327,6 +327,101 @@ test('a coalesced manual refresh stays a full scan', async () => {
   }
 });
 
+test('a coalesced manual refresh does not force another self-sync', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-coalesced-force-'));
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const updates = [];
+  let scans = 0;
+  let syncs = 0;
+  let gate = null;
+
+  const runtime = startCollector({
+    clients: 'antigravity',
+    allTimeSince: '2024-01-01',
+    commandTimeoutMs: 1000,
+    deviceId: 'usage-runtime',
+    intervalMs: 60000,
+    watchEnabled: false,
+    historyEnabled: false,
+    homeDir: home,
+    runTokscale: async () => {
+      scans += 1;
+      if (gate) await gate.promise;
+      return emptyTokscaleResult();
+    },
+    runAntigravitySync: async () => { syncs += 1; },
+    onUpdate: (summary, reason) => updates.push({ summary, reason })
+  });
+
+  try {
+    await waitFor(() => updates.length >= 1);
+    const scansAfterStartup = scans;
+    const syncsAfterStartup = syncs;
+
+    let release;
+    gate = { promise: new Promise((resolve) => { release = resolve; }) };
+    const first = runtime.tick('manual', { forceSelfSync: true });
+    await waitFor(() => scans > scansAfterStartup);
+    const second = runtime.tick('manual', { forceSelfSync: true });
+    gate = null;
+    release();
+    await Promise.all([first, second]);
+
+    assert.equal(syncs, syncsAfterStartup + 1);
+    assert.ok(scans > scansAfterStartup + 1, 'the coalesced follow-up still rescans locally');
+  } finally {
+    runtime.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a manual refresh queued behind an ordinary tick still forces a self-sync', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-queued-force-'));
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const updates = [];
+  let scans = 0;
+  let syncs = 0;
+  let gate = null;
+
+  const runtime = startCollector({
+    clients: 'antigravity',
+    allTimeSince: '2024-01-01',
+    commandTimeoutMs: 1000,
+    deviceId: 'usage-runtime',
+    intervalMs: 60000,
+    watchEnabled: false,
+    historyEnabled: false,
+    homeDir: home,
+    runTokscale: async () => {
+      scans += 1;
+      if (gate) await gate.promise;
+      return emptyTokscaleResult();
+    },
+    runAntigravitySync: async () => { syncs += 1; },
+    onUpdate: (summary, reason) => updates.push({ summary, reason })
+  });
+
+  try {
+    await waitFor(() => updates.length >= 1);
+    const scansAfterStartup = scans;
+    const syncsAfterStartup = syncs;
+
+    let release;
+    gate = { promise: new Promise((resolve) => { release = resolve; }) };
+    const ordinary = runtime.tick('interval');
+    await waitFor(() => scans > scansAfterStartup);
+    const refresh = runtime.tick('manual', { forceSelfSync: true });
+    gate = null;
+    release();
+    await Promise.all([ordinary, refresh]);
+
+    assert.equal(syncs, syncsAfterStartup + 1);
+  } finally {
+    runtime.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('coalesced targeted refreshes preserve the union of their clients', async () => {
   const scans = [];
   const updates = [];
