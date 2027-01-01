@@ -21,6 +21,7 @@ function render(windows, { showLimitUsed = false, native = false, details = fals
     limitDetailInfoNode: () => null,
     limitWindowNode: (label, window) => Object.assign(new Element(), { label, window }),
     motion: { remainingPercent: window => window.remainingPercent, displayPercent: value => value, windowKey: label => label },
+    quotaPaceRemainingPercent: () => null,
     ...require('../../src/electron/renderer/limits/displayMode'),
     formatPercent: value => `${Math.round(value)}%`, formatLimitBoundary: window => window.boundaryKind === 'expiry' ? 'Expires 30d' : 'Reset 30d',
     colorWithAlpha: value => value, applyBarScale: (node, value) => { node.scale = value; }, tagUsageItem: node => node,
