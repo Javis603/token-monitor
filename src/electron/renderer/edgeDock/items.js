@@ -26,6 +26,10 @@
   if (node) module.exports = api;
   if (root) root.TokenMonitorEdgeDockItems = api;
 })(typeof window !== 'undefined' ? window : null, function createEdgeDockItems(limitProviders, usageItems, pluginPlacements, antigravity) {
+  function supportsSpecificAccount(provider) {
+    return provider === 'thirdparty' || provider === 'workbuddy';
+  }
+
   // Usage readouts follow the widget's own period choices; each shows tokens
   // with its cost beneath, so tokens and cost are no longer separate items.
   const USAGE_PERIODS = Object.freeze(['today', 'yesterday', 'week', 'last7', 'last30', 'month', 'allTime']);
@@ -128,10 +132,10 @@ const SESSION_CELL_DETAILS = Object.freeze(['clients', 'rate']);
         windowKey: groupLabel ? JSON.stringify(['group', groupLabel]) : normalizeWindowKey(raw.windowKey),
         // A provider with a local login follows that account unless the user
         // explicitly asks for the tightest visible account.
-        accountMode: provider === 'thirdparty' && raw.accountMode === 'specific'
+        accountMode: supportsSpecificAccount(provider) && raw.accountMode === 'specific'
           ? 'specific'
           : hasLocalLogin(provider) && raw.accountMode !== 'lowest' ? 'active' : 'lowest',
-        ...(provider === 'thirdparty' ? { accountKey: typeof raw.accountKey === 'string'
+        ...(supportsSpecificAccount(provider) ? { accountKey: typeof raw.accountKey === 'string'
           ? raw.accountKey.trim().slice(0, 200) : '' } : {})
       };
     }
@@ -219,6 +223,7 @@ const SESSION_CELL_DETAILS = Object.freeze(['clients', 'rate']);
     antigravityGroupLabel,
     selectableLimitWindows,
     selectedLimitWindow,
+    supportsSpecificAccount,
     normalizeEdgeDockItems,
     reorderEdgeDockItems
   };
