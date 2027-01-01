@@ -507,3 +507,14 @@ test('sparklineSvg embeds per-bar descriptions when supplied and escapes them', 
   assert.match(svg, /<desc>6\/7 · 1<\/desc>/);
   assert.match(svg, /<desc>a&lt;b&amp;c<\/desc>/);
 });
+
+test('heatmapSvg hides one group per week for entry and keeps every dated cell in order', () => {
+  const cells = Array.from({ length: 10 }, (_, i) => ({
+    date: `day-${i}`, intensity: 1, x: Math.floor(i / 7) * 14, y: i % 7 * 14, size: 12
+  }));
+  const svg = heatmapSvg({ cells }, { initialHidden: true });
+  assert.equal(svg.match(/<g class="heat-column" data-motion-hidden="true" opacity="0">/g).length, 2);
+  assert.equal(svg.match(/data-motion-hidden/g).length, 2);
+  assert.deepEqual(Array.from(svg.matchAll(/data-d="([^"]+)"/g), match => match[1]), cells.map(cell => cell.date));
+  assert.doesNotMatch(heatmapSvg({ cells }), /heat-column|data-motion-hidden/);
+});
