@@ -399,3 +399,28 @@ test('extension Detail keeps a turn with missing usage unavailable', () => {
   assert.equal(detail.exchanges[0].turns[0].tokensAvailable, false);
   assert.equal(detail.totals.totalTokens, 0);
 });
+
+test('extension Detail resolves each request model and preserves concrete request and usage models', () => {
+  const home = makeExtensionHome({ requests: [
+    { traceId: TRACE, messages: ['u', 'a'], usage: { inputTokens: 10 } },
+    { traceId: 'second', messages: ['b'], model: 'unknown', usage: { model: 'CodeBuddy' } },
+    { traceId: 'third', messages: ['c'], model: 'glm-5.2' },
+    { traceId: 'fourth', messages: ['d'], usage: { modelId: 'kimi-k3.1-pro' } },
+    { traceId: 'missing', messages: ['e'] }
+  ] });
+  const dir = path.join(extensionWorkspace(home), CONVERSATION, 'messages');
+  for (const id of ['a', 'b', 'c', 'd']) {
+    const file = path.join(dir, id + '.json');
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const extra = { ...JSON.parse(record.extra), modelId: 'deepseek-v4.1-flash', modelName: 'Display name' };
+    record.extra = id === 'b' ? { ...extra, modelId: ' ', modelName: 'Kimi-K3.1-Pro' } : JSON.stringify(extra);
+    fs.writeFileSync(file, JSON.stringify(record));
+  }
+  const modelFor = sessionId => readSessionDetail({ client: 'codebuddy', sessionId, home })
+    .exchanges[0].turns[0].model;
+  assert.equal(modelFor(TRACE), 'deepseek-v4.1-flash');
+  assert.equal(modelFor('second'), 'Kimi-K3.1-Pro');
+  assert.equal(modelFor('third'), 'glm-5.2');
+  assert.equal(modelFor('fourth'), 'kimi-k3.1-pro');
+  assert.equal(modelFor('missing'), undefined);
+});

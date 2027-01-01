@@ -79,6 +79,13 @@ struct BuddyProviderData {
 
 #[derive(Debug, Clone, Deserialize)]
 struct BuddyUsage {
+    // Optional CodeBuddy settlement metadata must not invalidate usage.
+    #[serde(default)]
+    model: serde_json::Value,
+    #[serde(default, rename = "modelId")]
+    model_id: serde_json::Value,
+    #[serde(default, rename = "modelName")]
+    model_name: serde_json::Value,
     #[serde(rename = "cachedMissTokens")]
     cached_miss_tokens: Option<i64>,
     #[serde(rename = "cacheMissTokens")]
@@ -571,10 +578,18 @@ pub(crate) fn parse_extension_log_file(
         // whole lifetime of the file.
         let parsed_settled_at = parse_log_timestamp_ms(line);
         let settled_at = parsed_settled_at.unwrap_or(fallback_timestamp);
-        let model_id = prepared_by_agent
-            .get(&agent_id)
-            .map(|prepared| prepared.model_id.clone())
-            .unwrap_or_else(|| default_model.to_string());
+        let settlement_model = if client == "codebuddy" {
+            super::codebuddy::concrete_model([&usage.model, &usage.model_id, &usage.model_name])
+        } else {
+            None
+        };
+        let model_id = settlement_model
+            .or_else(|| {
+                prepared_by_agent
+                    .get(&agent_id)
+                    .map(|prepared| prepared.model_id.as_str())
+            })
+            .unwrap_or(default_model);
         // Keep the released accounting timestamp at settlement. Performance
         // timing is independent of the activity span, which must not extend
         // past settlement or move usage into the preparation day's archive.
@@ -584,7 +599,7 @@ pub(crate) fn parse_extension_log_file(
             }
             _ => None,
         };
-        let provider_id = provider_identity::inferred_provider_from_model(&model_id)
+        let provider_id = provider_identity::inferred_provider_from_model(model_id)
             .unwrap_or(DEFAULT_PROVIDER)
             .to_string();
         let mut message = UnifiedMessage::new(
