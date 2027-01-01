@@ -76,7 +76,9 @@ fn parse_session(client: &str, session: &serde_json::Value) -> Option<UnifiedMes
     // `usage_time` near `i64::MAX` would panic in debug builds and silently
     // wrap to a negative timestamp in release builds.
     let timestamp_ms = usage_time.checked_mul(1000)?;
-    let cost = session["dollar_float"].as_f64().unwrap_or(0.0);
+    let cost = session["dollar_float"]
+        .as_f64()
+        .filter(|cost| cost.is_finite() && *cost >= 0.0);
 
     let extra = &session["extra_info"];
     let input = extra["input_token"].as_i64().unwrap_or(0);
@@ -90,7 +92,7 @@ fn parse_session(client: &str, session: &serde_json::Value) -> Option<UnifiedMes
 
     let dedup_key = Some(format!("trae:{}:{}", session_id, usage_time));
 
-    Some(UnifiedMessage::new_with_dedup(
+    let mut message = UnifiedMessage::new_with_dedup(
         client,
         model_id,
         provider,
@@ -104,9 +106,13 @@ fn parse_session(client: &str, session: &serde_json::Value) -> Option<UnifiedMes
             cache_write_1h: 0,
             reasoning: 0,
         },
-        cost,
+        cost.unwrap_or_default(),
         dedup_key,
-    ))
+    );
+    if cost.is_some() {
+        message.mark_provider_reported_cost();
+    }
+    Some(message)
 }
 
 /// Parse a cache file containing an array of sessions as returned by the API.
@@ -174,8 +180,26 @@ mod tests {
         assert_eq!(m.tokens.cache_read, 200);
         assert_eq!(m.tokens.cache_write, 100);
         assert_eq!(m.cost, 0.5);
+        assert!(m.has_authoritative_cost());
         // timestamp: epoch seconds → ms
         assert_eq!(m.timestamp, 1_776_000_000_000);
+    }
+
+    #[test]
+    fn only_valid_trae_costs_are_authoritative() {
+        let mut session =
+            serde_json::json!({"session_id":"s","usage_time":1,"extra_info":{"input_token":1}});
+        assert!(!parse_session("trae", &session)
+            .unwrap()
+            .has_authoritative_cost());
+        session["dollar_float"] = serde_json::json!(-1);
+        assert!(!parse_session("trae", &session)
+            .unwrap()
+            .has_authoritative_cost());
+        session["dollar_float"] = serde_json::json!(0);
+        assert!(parse_session("trae", &session)
+            .unwrap()
+            .has_authoritative_cost());
     }
 
     #[test]

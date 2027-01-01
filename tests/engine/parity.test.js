@@ -93,6 +93,21 @@ function comparable(text, legacy = false) {
   return result;
 }
 
+test('graph discovers MCP names only in the requested home', { skip: !candidate && 'no prepared engine' }, t => {
+  const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'tm-graph-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const alternate = path.join(home, 'alternate');
+  for (const [root, name] of [[home, 'host'], [alternate, 'alternate']]) {
+    fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.claude', '.mcp.json'), JSON.stringify({ mcpServers: { [name]: {} } }));
+  }
+  const result = spawnSync(candidate, ['--offline', 'graph', '--client', 'codex', '--home', alternate, '--no-spinner'], {
+    env: fixtures.hermeticEnv(home), encoding: 'utf8', timeout: 30000
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).mcpServers, ['alternate']);
+});
+
 test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine' }, async t => {
   const reference = process.env.TM_ENGINE_REFERENCE_BIN;
   let legacyReference = false;

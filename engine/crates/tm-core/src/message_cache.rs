@@ -2635,7 +2635,7 @@ fn parser_version(client: ClientId) -> u32 {
         // `is_turn_start` is now assigned to the earliest-STARTED request
         // per turn instead of the first one seen in completed_at order.
         // Second-round follow-up to #890.
-        ClientId::Zcode => 3,
+        ClientId::Zcode => 4,
         // opencodereview's llm_response timestamp is now back-calculated to
         // the call start (timestamp - duration_ms) instead of the recorded
         // (end-anchored) timestamp. Follow-up to #890. v2->v3: records without
@@ -2875,17 +2875,17 @@ fn parser_version(client: ClientId) -> u32 {
         // provider without `total_tokens`) keeps the reasoning inside the
         // candidates instead of counting it twice.
         ClientId::Qwen => 3,
-        ClientId::Mux => 1,
-        ClientId::Crush => 1,
+        ClientId::Mux => 2,
+        ClientId::Crush => 2,
         // v2->v3: retain dated ledger calls without a session model.
-        ClientId::Goose => 3,
+        ClientId::Goose => 4,
         // v1->v2: fall back to session_meta / file mtime when usage timestamp is null.
         // v2->v3: resolve Antigravity Gemini 4 orchestrator, worker, and placeholder
         // aliases at parse time so v2 cached rows and derived totals invalidate.
         ClientId::Antigravity => 3,
         // v1->v2: include native ChatGPT subscription threads and use their cumulative totals.
         ClientId::Zed => 2,
-        ClientId::Trae => 1,
+        ClientId::Trae => 2,
         ClientId::Warp => 1,
         ClientId::Gjc => 1,
         // Refresh derived reports that counted the cache buckets twice.
@@ -2894,8 +2894,9 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Augment => 2,
         // v1->v2: reads the 1-hour cache-write bucket into `cache_write_1h`.
         ClientId::CherryStudio => 2,
-        ClientId::Mcode => 2,
-        ClientId::LmStudio => 1,
+        // v3->v4: cached capture keys distinguish flat calls from envelopes.
+        ClientId::Mcode => 4,
+        ClientId::LmStudio => 2,
         // v1->v2: split cache-inclusive Hindsight input before pricing. Unchanged
         // monthly ledgers must not replay the old double-counted buckets.
         // v2->v3: distinguish missing cache/input counts from explicit zero.
@@ -9471,7 +9472,7 @@ mod tests {
         assert_eq!(parser_version(ClientId::Junie), 3);
         assert_eq!(parser_version(ClientId::Jcode), 8);
         assert_eq!(parser_version(ClientId::DevinCli), 8);
-        assert_eq!(parser_version(ClientId::Zcode), 3);
+        assert_eq!(parser_version(ClientId::Zcode), 4);
         assert_eq!(parser_version(ClientId::OpenCodeReview), 3);
         assert_eq!(parser_version(ClientId::Kiro), 8);
     }
@@ -14736,8 +14737,8 @@ mod tests {
     fn test_codebuff_chat_family_bump_moves_the_parser_generation() {
         const PRE_BUMP_GENERATION: u64 = 13_555_121_629_452_759_766;
 
-        assert_eq!(parser_version(ClientId::Codebuff), 2);
-        assert_eq!(parser_version(ClientId::Freebuff), 2);
+        assert_eq!(parser_version(ClientId::Codebuff), 3);
+        assert_eq!(parser_version(ClientId::Freebuff), 3);
         assert_ne!(
             parser_generation(),
             PRE_BUMP_GENERATION,
