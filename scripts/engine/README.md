@@ -26,6 +26,18 @@ node --test 'tests/engine/*.test.js'
 
 The executable suite runs the accounting fixtures, client catalog and auxiliary commands against `TM_ENGINE_BIN`, the prepared engine, or a raw Cargo release or debug build, in that order. Without a candidate it skips. Node checks never build or download an engine. Set `TM_ENGINE_REFERENCE_BIN` to the previous Tokscale executable for an optional differential comparison of timestamps, durations, prices and token counts. The comparison allows for elapsed scan time, graph generation time and unordered row iteration.
 
+## Offline scan and IPC benchmark
+
+```sh
+node scripts/engine/bench.js --preset smoke
+node scripts/engine/bench.js --engine /path/to/A --compare /path/to/B --preset medium --out results.json
+node scripts/engine/bench.js --preset large --active-mib 50 --ticks 20 --json
+```
+
+Use `--engine`, `TM_ENGINE_BIN` or a prepared engine, in that order. The benchmark never builds or downloads. Presets use 6 (smoke), 50 (small, default), 500 (medium) or 2,000 (large) synthetic Codex sessions. Large starts with a 200 MiB active rollout per binary. Each engine gets its own temporary home and empty scanner cache. The cold scan covers Today, Month and All Time together. Each warm tick appends one turn and scans only the fixed UTC day using `--since` and `--until`. Any mismatch in uncached input, cached input, visible output, reasoning or messages fails the run.
+
+Comparison starts A then B and reverses order each tick. Speedup is A wall time divided by B wall time (2x means 100% faster). Use `--json` for stdout or `--out FILE` for the full report. Wall time runs from spawn through JSON parsing. Each sample includes stdout bytes, elapsed time from first data to end of stream, parse time and sampled Linux child peak RSS (null when unavailable). The report also includes parent peak RSS, machine and binary details, expected counts and nearest-rank warm percentiles.
+
 ## Identity and build
 
 `node scripts/engine/identity.js` prints H. SHA-256 starts with the bytes of `tm-engine-v1` and one NUL. Each file contributes two frames, its UTF-8 POSIX path relative to `engine/` and its content. Each frame starts with an unsigned big-endian 64-bit byte length. Paths sort by UTF-8 bytes. Text uses LF. Binary fixtures retain their bytes. Symlinks are rejected. The top-level target directory, upstream ledger, editor files and local caches are excluded. Use a clean checkout for release verification.
