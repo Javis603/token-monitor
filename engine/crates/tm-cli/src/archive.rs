@@ -48,12 +48,18 @@ enum ArchiveCommand {
     Verify,
     #[command(about = "Write a verified copy to a new file")]
     Backup { file: PathBuf },
-    #[command(about = "Replace the database with a verified backup, keeping the old file")]
+    #[command(
+        about = "Replace the database with a verified backup. Stop every writer first",
+        long_about = "Replace the database with a verified backup. Stop every process that writes \
+                      to the archive first: a running writer would keep committing to the file \
+                      being replaced. The old files are moved into a new directory next to the \
+                      database, which is printed as `replaced`"
+    )]
     Recover { file: PathBuf },
 }
 
 impl ArchiveArgs {
-    /// Only a scan reads settings, uses a time zone or prices usage.
+    /// Only a scan needs the full report setup, a time zone or prices.
     pub fn scans(&self) -> bool {
         matches!(self.command, ArchiveCommand::Reconcile { .. })
     }
@@ -83,6 +89,7 @@ pub(super) fn run(args: ArchiveArgs, home: Option<String>, zone: Option<String>)
             json!({ "schemaVersion": 1, "clients": clients })
         }
         ArchiveCommand::Project { since, until } => {
+            tm_core::model_alias::set_global(&settings::load_model_aliases_for_home(&home));
             let projection =
                 Archive::open_read_only(&db)?.project(since.as_deref(), until.as_deref())?;
             use Dimension::{Client, Day, Model, Project, Session};

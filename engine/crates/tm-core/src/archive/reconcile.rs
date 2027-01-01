@@ -1,11 +1,12 @@
 //! The write contract: one transaction that compares observations with what is
-//! already archived and changes only what they are allowed to change.
+//! already archived and changes only what they are allowed to change. The rules
+//! for combining the two are in `facts.rs`.
 
+use super::facts::{self, Fact, Facts, Sums};
 use super::{Archive, ArchiveError, Result};
 use crate::{BucketTimezone, SharedStr, TokenBreakdown};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 /// Larger counters are corrupt input, and a few thousand of them would overflow
 /// a SUM. Recovery uses the same bound.
@@ -17,11 +18,12 @@ const MAX_INSTANT_MS: i64 = 253_402_214_400_000;
 /// first time is always inserted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteMode {
-    /// The unit's own source was read completely. Its facts become exactly
-    /// these, including lower counts, other days and zero.
+    /// The unit's own source was read completely. Its usage becomes exactly
+    /// this, including lower counts, other days and zero.
     Replace,
-    /// The evidence may be incomplete, so it can add usage but never remove
-    /// any. Equal usage may still bring a fresh price.
+    /// The evidence may be incomplete. Every archived fact stays, and only the
+    /// counts that exceed the unit's own are added. Equal usage may still bring
+    /// a fresh price.
     Grow,
 }
 
@@ -59,7 +61,8 @@ pub struct UsageRecord {
 pub struct UnitWrite<'a> {
     /// Identity within the client. Never derived from counts, days or models.
     pub key: &'a str,
-    /// The source that supplied this value, from [`Reconcile::read_source`].
+    /// The source that holds all of this value, from [`Reconcile::read_source`].
+    /// `None` when no single source does, and then nothing can lower the unit.
     pub source: Option<i64>,
     pub mode: WriteMode,
     pub records: &'a [UsageRecord],
@@ -124,15 +127,13 @@ struct Scope {
     project: SharedStr,
 }
 
-#[derive(Default)]
-struct Fact {
-    tokens: TokenBreakdown,
-    messages: i64,
-    cost: f64,
-    unpriced: i64,
+/// What one run has shown of a unit that is archived.
+enum Evidence {
+    /// Everything stored.
+    Stored,
+    /// Only this much.
+    Partial(Facts),
 }
-
-type Facts = BTreeMap<(String, i64), Fact>;
 
 /// An open write transaction. Dropping it without [`Self::commit`] rolls
 /// everything back.
@@ -143,7 +144,7 @@ pub struct Reconcile<'a> {
     zones: HashMap<String, BucketTimezone>,
     scopes: HashMap<Scope, i64>,
     /// Units seen in this run, by client.
-    seen: HashMap<String, HashSet<i64>>,
+    seen: HashMap<String, HashMap<i64, Evidence>>,
     summary: Summary,
 }
 
@@ -249,7 +250,7 @@ impl Reconcile<'_> {
     /// Apply one observed unit. Only database errors fail the transaction.
     ///
     /// A key written twice in one run is one unit seen twice, such as a response
-    /// replayed into a forked transcript. The fuller copy wins.
+    /// replayed into a forked transcript. The fuller copy wins in either order.
     pub fn write(&mut self, client: &str, unit: UnitWrite<'_>) -> Result<Outcome> {
         let outcome = self.apply(client, unit)?;
         let counts = self.summary.entry(client.to_string()).or_default();
@@ -288,7 +289,7 @@ impl Reconcile<'_> {
                 [client],
                 |row| row.get(0),
             )?;
-            counts.retained = units - self.seen.get(client).map_or(0, HashSet::len) as u64;
+            counts.retained = units - self.seen.get(client).map_or(0, HashMap::len) as u64;
         }
         self.tx.commit()?;
         Ok(self.summary)
@@ -298,25 +299,21 @@ impl Reconcile<'_> {
         if unit.key.is_empty() || !unit.records.iter().all(is_valid) {
             return Ok(Outcome::Rejected);
         }
-        let sum = |count: fn(&UsageRecord) -> i64| {
-            unit.records
-                .iter()
-                .fold(0i64, |total, record| total.saturating_add(count(record)))
+        let too_many = |count: fn(&UsageRecord) -> i64| {
+            let counts = unit.records.iter().map(count);
+            counts.fold(0i64, i64::saturating_add) > MAX_COUNT
         };
-        let tokens = sum(|record| record.tokens.total());
-        let messages = sum(|record| record.messages);
-        let unpriced = sum(|record| record.unpriced);
-        if tokens > MAX_COUNT || messages > MAX_COUNT {
+        if too_many(|record| record.tokens.total()) || too_many(|record| record.messages) {
             return Ok(Outcome::Rejected);
         }
 
         let Some(prior) = self.prior(client, unit.key)? else {
-            if tokens == 0 && messages == 0 {
-                return Ok(Outcome::Unchanged);
-            }
             let zone = self.zone.clone();
             let facts = self.fold(client, unit.records, &zone)?;
-            let (usage_hash, price_hash) = hashes(&facts);
+            if facts.is_empty() {
+                return Ok(Outcome::Unchanged);
+            }
+            let sums = Sums::of(&facts);
             self.tx
                 .prepare_cached(
                     "INSERT INTO unit (client, key, source, zone, tokens, messages, unpriced,
@@ -328,69 +325,135 @@ impl Reconcile<'_> {
                     unit.key,
                     unit.source,
                     self.zone_name,
-                    tokens,
-                    messages,
-                    unpriced,
-                    usage_hash,
-                    price_hash
+                    sums.tokens,
+                    sums.messages,
+                    sums.unpriced,
+                    sums.usage_hash,
+                    sums.price_hash
                 ])?;
             let id = self.tx.last_insert_rowid();
-            self.mark_seen(client, id);
             self.insert_facts(id, &facts)?;
+            self.saw(client, id, Evidence::Stored);
             return Ok(Outcome::Inserted);
         };
 
-        let first = self.mark_seen(client, prior.id);
-        let replace = first && unit.mode == WriteMode::Replace;
-        let grows = (tokens, messages) > (prior.tokens, prior.messages);
-        if !replace && (tokens, messages) < (prior.tokens, prior.messages) {
-            return Ok(Outcome::Kept);
-        }
         let zone = self.zone_named(&prior.zone)?;
-        let facts = self.fold(client, unit.records, &zone)?;
-        let (usage_hash, price_hash) = hashes(&facts);
-        let same_usage = usage_hash == prior.usage_hash;
-        if same_usage && price_hash == prior.price_hash {
+        let observed = self.fold(client, unit.records, &zone)?;
+        if facts::hashes(&observed) == (prior.usage_hash, prior.price_hash) {
+            self.saw(client, prior.id, Evidence::Stored);
+            if prior.source.is_none() && unit.source.is_some() {
+                self.tx
+                    .prepare_cached("UPDATE unit SET source = ?2 WHERE id = ?1")?
+                    .execute(params![prior.id, unit.source])?;
+            }
             return Ok(Outcome::Unchanged);
         }
-        // A missing price is not a price of zero.
-        let lost_price = same_usage && unpriced > prior.unpriced;
-        if lost_price || !(same_usage || replace || grows) {
+
+        let stored = self.stored(prior.id)?;
+        let seen = self
+            .seen
+            .get_mut(client)
+            .and_then(|units| units.remove(&prior.id));
+        let (target, evidence) = match unit.mode {
+            WriteMode::Grow => {
+                let target = facts::grow(&stored, &observed);
+                let evidence = match seen {
+                    Some(Evidence::Stored) => Evidence::Stored,
+                    _ if facts::same_usage(&target, &observed) => Evidence::Stored,
+                    Some(Evidence::Partial(earlier)) => {
+                        Evidence::Partial(facts::fuller(&earlier, &observed))
+                    }
+                    None => Evidence::Partial(observed.clone()),
+                };
+                (target, evidence)
+            }
+            // The source settles what earlier runs archived. What this run has
+            // already seen of the unit still counts.
+            WriteMode::Replace => {
+                let target = match seen {
+                    Some(Evidence::Stored) => facts::fuller(&stored, &observed),
+                    Some(Evidence::Partial(earlier)) => facts::fuller(&earlier, &observed),
+                    None => observed.clone(),
+                };
+                (self.keep_prices(&stored, target)?, Evidence::Stored)
+            }
+        };
+        self.saw(client, prior.id, evidence);
+        if target == stored {
             return Ok(Outcome::Kept);
         }
+        let repriced = facts::same_usage(&target, &stored);
+        let source = if repriced && prior.source.is_some() {
+            prior.source
+        } else {
+            // Usage put together from several reads has no source to answer for it.
+            unit.source
+                .filter(|_| facts::same_usage(&target, &observed))
+        };
         self.tx
             .prepare_cached("DELETE FROM fact WHERE unit = ?1")?
             .execute([prior.id])?;
-        self.insert_facts(prior.id, &facts)?;
+        self.insert_facts(prior.id, &target)?;
+        let sums = Sums::of(&target);
         self.tx
             .prepare_cached(
-                "UPDATE unit SET source = COALESCE(?2, source), tokens = ?3, messages = ?4,
-                                 unpriced = ?5, usage_hash = ?6, price_hash = ?7
+                "UPDATE unit SET source = ?2, tokens = ?3, messages = ?4, unpriced = ?5,
+                                 usage_hash = ?6, price_hash = ?7
                  WHERE id = ?1",
             )?
             .execute(params![
                 prior.id,
-                unit.source,
-                tokens,
-                messages,
-                unpriced,
-                usage_hash,
-                price_hash
+                source,
+                sums.tokens,
+                sums.messages,
+                sums.unpriced,
+                sums.usage_hash,
+                sums.price_hash
             ])?;
-        Ok(if same_usage {
+        Ok(if repriced {
             Outcome::Repriced
         } else {
             Outcome::Updated
         })
     }
 
-    /// Returns whether this is the first time the run sees the unit.
-    fn mark_seen(&mut self, client: &str, unit: i64) -> bool {
+    fn saw(&mut self, client: &str, unit: i64, evidence: Evidence) {
         if let Some(units) = self.seen.get_mut(client) {
-            return units.insert(unit);
+            units.insert(unit, evidence);
+        } else {
+            self.seen
+                .insert(client.to_string(), HashMap::from([(unit, evidence)]));
         }
-        self.seen.insert(client.to_string(), HashSet::from([unit]));
-        true
+    }
+
+    /// Carry known costs into `target` where it covers the same usage without a
+    /// price for it. Usage that was corrected downwards has no known price.
+    fn keep_prices(&self, stored: &Facts, mut target: Facts) -> Result<Facts> {
+        // A response whose day or session changed is still the same response.
+        let moved = match (stored.iter().next(), target.iter().next()) {
+            (Some((from, fact)), Some((to, _)))
+                if stored.len() == 1 && target.len() == 1 && from != to =>
+            {
+                self.same_model(from.1, to.1)?.then_some(fact)
+            }
+            _ => None,
+        };
+        for (key, fact) in &mut target {
+            if let Some(known) = stored.get(key).or(moved) {
+                fact.keep_price_of(known);
+            }
+        }
+        Ok(target)
+    }
+
+    fn same_model(&self, left: i64, right: i64) -> Result<bool> {
+        Ok(left == right
+            || self.tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM scope a JOIN scope b USING (model, provider)
+                                WHERE a.id = ?1 AND b.id = ?2)",
+                [left, right],
+                |row| row.get(0),
+            )?)
     }
 
     /// Group records by day and attribution. Empty ones leave no fact behind.
@@ -413,13 +476,10 @@ impl Reconcile<'_> {
                 session: record.session.clone(),
                 project: record.project.clone(),
             })?;
-            let fact = facts
+            facts
                 .entry((zone.day_key(record.at_ms), scope))
-                .or_default();
-            fact.tokens += &record.tokens;
-            fact.messages += record.messages;
-            fact.cost += record.cost;
-            fact.unpriced += record.unpriced;
+                .or_default()
+                .add(record);
         }
         Ok(facts)
     }
@@ -445,6 +505,20 @@ impl Reconcile<'_> {
         Ok(id)
     }
 
+    fn stored(&self, unit: i64) -> Result<Facts> {
+        Ok(self
+            .tx
+            .prepare_cached(
+                "SELECT day, scope, input, output, cache_read, cache_write, cache_write_1h,
+                        reasoning, messages, cost, unpriced
+                 FROM fact WHERE unit = ?1",
+            )?
+            .query_map([unit], |row| {
+                Ok(((row.get(0)?, row.get(1)?), Fact::read(row, 2)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
     fn insert_facts(&self, unit: i64, facts: &Facts) -> Result<()> {
         let mut insert = self.tx.prepare_cached(
             "INSERT INTO fact (day, scope, unit, input, output, cache_read, cache_write,
@@ -452,17 +526,18 @@ impl Reconcile<'_> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )?;
         for ((day, scope), fact) in facts {
+            let [input, output, read, write, write_1h, reasoning, messages] = fact.counts;
             insert.execute(params![
                 day,
                 scope,
                 unit,
-                fact.tokens.input,
-                fact.tokens.output,
-                fact.tokens.cache_read,
-                fact.tokens.cache_write,
-                fact.tokens.cache_write_1h,
-                fact.tokens.reasoning,
-                fact.messages,
+                input,
+                output,
+                read,
+                write,
+                write_1h,
+                reasoning,
+                messages,
                 fact.cost,
                 fact.unpriced
             ])?;
@@ -502,31 +577,4 @@ fn is_valid(record: &UsageRecord) -> bool {
         && (0..=tokens.cache_write).contains(&tokens.cache_write_1h)
         && (0..=tokens.total()).contains(&record.unpriced)
         && (0.0..=MAX_COUNT as f64).contains(&record.cost)
-}
-
-fn hashes(facts: &Facts) -> (i64, i64) {
-    let (mut usage, mut price) = (Sha256::new(), Sha256::new());
-    for ((day, scope), fact) in facts {
-        usage.update(day);
-        let tokens = &fact.tokens;
-        for value in [
-            *scope,
-            tokens.input,
-            tokens.output,
-            tokens.cache_read,
-            tokens.cache_write,
-            tokens.cache_write_1h,
-            tokens.reasoning,
-            fact.messages,
-        ] {
-            usage.update(value.to_le_bytes());
-        }
-        price.update(fact.cost.to_bits().to_le_bytes());
-        price.update(fact.unpriced.to_le_bytes());
-    }
-    let short = |hasher: Sha256| {
-        let digest = hasher.finalize();
-        i64::from_le_bytes(digest[..8].try_into().expect("a digest has 32 bytes"))
-    };
-    (short(usage), short(price))
 }

@@ -3,16 +3,16 @@
 //! Messages come from the same streaming parse that reports use, after its fork
 //! merging, pricing and client filtering, so there is no second copy of those
 //! rules here. The only extra input is [`MessageSink::observe_source`], which
-//! says which file each value came from and whether that file was readable.
+//! says which file each value came from and how much of that file was read.
 
 use super::{Archive, ArchiveError, Result, SourceRead, Summary, UnitWrite, UsageRecord};
 use super::{Reconcile, WriteMode};
 use crate::{
-    has_positive_token_usage, model_name_for_grouping, scanner, sessions, BucketTimezone, ClientId,
-    MessageSink, SharedStr, SourceObservation, UnifiedMessage, WorkspaceLabeler, WorktreeRollup,
+    canonical_model_id, pricing, scanner, sessions, BucketTimezone, ClientId, MessageSink,
+    SharedStr, SourceExtent, SourceObservation, TokenBreakdown, UnifiedMessage, WorkspaceLabeler,
+    WorktreeRollup,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
 
 /// Clients with a wired lane. Any other id is refused: archiving it under the
 /// wrong identity rules would be permanent.
@@ -48,7 +48,10 @@ pub async fn reconcile_local(archive: &mut Archive, options: &ReconcileOptions) 
     }
     let home = crate::get_home_dir_string(&options.home_dir).map_err(ArchiveError::Invalid)?;
     let pricing = crate::load_pricing_for_local_parse().await;
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        pricing: pricing.as_deref(),
+        ..Scan::default()
+    };
     // The recovery overlay is skipped. It fills gaps left by deleted sources,
     // which the archive does itself.
     crate::parse_all_messages_streaming(
@@ -72,10 +75,11 @@ pub async fn reconcile_local(archive: &mut Archive, options: &ReconcileOptions) 
 
 /// Everything one parse observed, held until the transaction opens.
 #[derive(Default)]
-struct Scan {
+struct Scan<'a> {
+    pricing: Option<&'a pricing::PricingService>,
     sources: Vec<Source>,
-    /// Which sources hold a Claude response, and how much of it each has.
-    holders: HashMap<String, Vec<(usize, i64)>>,
+    /// Which sources hold a Claude unit, and how much of it each has.
+    holders: HashMap<String, Vec<(usize, TokenBreakdown)>>,
     units: BTreeMap<(SharedStr, String), Vec<UsageRecord>>,
     undated: BTreeMap<SharedStr, u64>,
     projects: HashMap<(SharedStr, Option<SharedStr>), SharedStr>,
@@ -86,23 +90,18 @@ struct Scan {
 struct Source {
     client: ClientId,
     key: String,
-    size: i64,
-    modified_ms: i64,
-    complete: bool,
+    extent: Option<SourceExtent>,
 }
 
-impl MessageSink for Scan {
+impl MessageSink for Scan<'_> {
     fn observe_source(&mut self, observation: SourceObservation<'_>) {
         let SourceObservation {
             client,
             path,
-            read_failed,
+            extent,
             messages,
             retained,
         } = observation;
-        // A failed Claude read is served from the source cache without a mark,
-        // so check that the file itself can be opened.
-        let metadata = File::open(path).and_then(|file| file.metadata());
         let index = self.sources.len();
         let key = path.to_string_lossy().into_owned();
         if client == ClientId::Reasonix {
@@ -112,22 +111,22 @@ impl MessageSink for Scan {
                 .or_default();
         } else {
             for message in messages {
-                if let Some(key) = response_key(message).filter(|key| !retained.contains(*key)) {
-                    self.holders
-                        .entry(key.to_string())
-                        .or_default()
-                        .push((index, message.tokens.total()));
+                let key = claude_unit_key(message);
+                if message.timestamp <= 0 || retained.contains(&key) {
+                    continue;
+                }
+                let tokens = message.tokens.clamped_non_negative();
+                let holders = self.holders.entry(key).or_default();
+                match holders.last_mut() {
+                    Some((last, held)) if *last == index => held.add_assign_saturating(&tokens),
+                    _ => holders.push((index, tokens)),
                 }
             }
         }
         self.sources.push(Source {
             client,
             key,
-            size: metadata
-                .as_ref()
-                .map_or(0, |found| i64::try_from(found.len()).unwrap_or(i64::MAX)),
-            modified_ms: sessions::utils::file_modified_timestamp_ms(path),
-            complete: !read_failed && metadata.is_ok(),
+            extent,
         });
     }
 
@@ -137,23 +136,14 @@ impl MessageSink for Scan {
             return;
         }
         let tokens = message.tokens.clamped_non_negative();
-        let unpriced = has_positive_token_usage(&tokens)
-            && matches!(
-                message.estimate_status,
-                sessions::EstimateStatus::Unpriced | sessions::EstimateStatus::StaleEstimate
-            );
+        let unpriced = self.unpriced(&message, &tokens);
         let mut record = UsageRecord {
             at_ms: message.timestamp,
-            model: model_name_for_grouping(
-                &message.client,
-                &message.provider_id,
-                &message.model_id,
-            )
-            .into(),
+            model: canonical_model_id(&message.model_id).into(),
             provider: message.provider_id.clone(),
             session: message.session_id.clone(),
             project: SharedStr::default(),
-            unpriced: if unpriced { tokens.total() } else { 0 },
+            unpriced,
             tokens,
             messages: i64::from(message.message_count.max(0)),
             cost: message.cost,
@@ -169,11 +159,7 @@ impl MessageSink for Scan {
             key
         } else {
             record.project = self.project(&message);
-            match response_key(&message) {
-                Some(key) => key.to_string(),
-                // Nothing tells these apart, so their session is the unit.
-                None => format!("unkeyed:{}", message.session_id),
-            }
+            claude_unit_key(&message)
         };
         self.units
             .entry((message.client, key))
@@ -182,11 +168,55 @@ impl MessageSink for Scan {
     }
 }
 
-fn response_key(message: &UnifiedMessage) -> Option<&str> {
-    message.dedup_key.as_deref().filter(|key| !key.is_empty())
+fn claude_unit_key(message: &UnifiedMessage) -> String {
+    match message.dedup_key.as_deref() {
+        Some(key) if !key.is_empty() => key.to_string(),
+        // Nothing tells these responses apart, so their session is the unit.
+        _ => format!("unkeyed:{}", message.session_id),
+    }
 }
 
-impl Scan {
+/// Tokens in the buckets that a partial price leaves out. Names come from
+/// `uncovered_buckets`, where a `_tier` is the bucket's rate for long requests.
+fn uncovered_tokens(buckets: &[&str], tokens: &TokenBreakdown) -> i64 {
+    let missing = |name: &str| {
+        buckets.iter().any(|bucket| {
+            bucket
+                .strip_prefix(name)
+                .is_some_and(|rest| matches!(rest, "" | "_tier" | "_long_context_tier"))
+        })
+    };
+    if missing("request") {
+        return tokens.total();
+    }
+    [
+        ("input", tokens.input),
+        ("output", tokens.output + tokens.reasoning),
+        ("cache_read", tokens.cache_read),
+        ("cache_write", tokens.cache_write - tokens.cache_write_1h),
+        ("cache_write_1h", tokens.cache_write_1h),
+    ]
+    .into_iter()
+    .filter(|(name, _)| missing(name))
+    .map(|(_, count)| count)
+    .sum()
+}
+
+impl Scan<'_> {
+    /// Tokens the message's cost does not cover.
+    fn unpriced(&self, message: &UnifiedMessage, tokens: &TokenBreakdown) -> i64 {
+        use sessions::EstimateStatus::{
+            Authoritative, CurrentEstimate, PartialEstimate, StaleEstimate, Unpriced,
+        };
+        match message.estimate_status {
+            Authoritative | CurrentEstimate => 0,
+            Unpriced | StaleEstimate => tokens.total(),
+            PartialEstimate => self.pricing.map_or(tokens.total(), |pricing| {
+                uncovered_tokens(&pricing.explain_message(message).uncovered_buckets, tokens)
+            }),
+        }
+    }
+
     /// The project key reports group by, remembering its label on the way.
     fn project(&mut self, message: &UnifiedMessage) -> SharedStr {
         let Some(workspace) = message.workspace_key.clone() else {
@@ -212,11 +242,19 @@ impl Scan {
         for source in &self.sources {
             let state = run.read_source(
                 source.client.as_str(),
-                SourceRead {
-                    key: &source.key,
-                    size: source.size,
-                    modified_ms: source.modified_ms,
-                    complete: source.complete,
+                match source.extent {
+                    Some(extent) => SourceRead {
+                        key: &source.key,
+                        size: i64::try_from(extent.size).unwrap_or(i64::MAX),
+                        modified_ms: (extent.modified_ns / 1_000_000) as i64,
+                        complete: true,
+                    },
+                    None => SourceRead {
+                        key: &source.key,
+                        size: 0,
+                        modified_ms: 0,
+                        complete: false,
+                    },
                 },
             )?;
             if source.client == ClientId::Reasonix {
@@ -225,20 +263,24 @@ impl Scan {
             states.push(state);
         }
         for ((client, key), records) in &self.units {
+            let mut usage = TokenBreakdown::default();
+            for record in records {
+                usage.add_assign_saturating(&record.tokens);
+            }
             let log = logs
                 .get(key.as_str())
                 .filter(|_| client == ClientId::Reasonix.as_str())
-                .map(|index| [(*index, 0)]);
-            let holders: &[(usize, i64)] = match &log {
+                .map(|index| [(*index, usage.clone())]);
+            let holders = match &log {
                 Some(holder) => holder,
-                None => self.holders.get(key).map_or(&[], Vec::as_slice),
+                None => self.holders.get(key).map_or(&[][..], Vec::as_slice),
             };
-            // The fullest copy is the source that can vouch for the value. The
-            // first one wins a tie, as it does in the parser.
+            // The parser merges copies of a response bucket by bucket, so the
+            // result can be more than any one file holds. Only a file with all
+            // of it can vouch for it. The first wins a tie, as in the parser.
             let owner = holders
                 .iter()
-                .rev()
-                .max_by_key(|(_, tokens)| *tokens)
+                .find(|(_, held)| *held == usage)
                 .map(|(index, _)| states[*index].id);
             // A fork that holds five tokens of a response whose original is gone
             // says nothing about the original, however well the fork was read.

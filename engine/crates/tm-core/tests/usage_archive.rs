@@ -406,6 +406,123 @@ fn partial_evidence_adds_units_but_never_lowers_or_moves_one() {
     fixture.check_days(&[(TODAY, 137)]);
 }
 
+/// One unit written in one run per inner list, then the whole archive.
+fn history(runs: &[&[(WriteMode, &[Row])]]) -> Projection {
+    let mut fixture = Fixture::new();
+    for writes in runs {
+        let mut run = fixture.archive.begin(&zone("UTC")).unwrap();
+        for (mode, rows) in *writes {
+            let records: Vec<_> = rows.iter().map(Row::record).collect();
+            let unit = UnitWrite {
+                key: "unit",
+                source: None,
+                mode: *mode,
+                records: &records,
+            };
+            assert_ne!(run.write("claude", unit).unwrap(), Outcome::Rejected);
+        }
+        run.commit().unwrap();
+    }
+    assert_eq!(fixture.archive.verify().unwrap(), Vec::<String>::new());
+    fixture.all()
+}
+
+fn usage(input: i64, output: i64, cache_read: i64, messages: i64) -> Row {
+    let mut row = row("unit", input, 0.0);
+    row.tokens.output = output;
+    row.tokens.cache_read = cache_read;
+    row.messages = messages;
+    row
+}
+
+#[test]
+fn partial_evidence_grows_each_counter_without_touching_the_others() {
+    use WriteMode::{Grow, Replace};
+    let monday = || usage(100, 0, 0, 2).on("2026-03-30");
+    let all = history(&[
+        &[(Replace, &[monday(), usage(0, 10, 0, 0)])],
+        &[(Grow, &[usage(130, 4, 0, 1)])],
+    ]);
+    // Only the 30 tokens beyond the known 100 are new, on the day they show.
+    assert_eq!(days(&all), [("2026-03-30".into(), 100), (TODAY.into(), 40)]);
+    let total = all.total();
+    assert_eq!((total.input, total.output, total.messages), (130, 10, 2));
+    // More messages count even when the tokens are fewer.
+    let all = history(&[
+        &[(Replace, &[usage(100, 0, 0, 1)])],
+        &[(Grow, &[usage(40, 0, 0, 3)])],
+    ]);
+    assert_eq!((all.total().tokens, all.total().messages), (100, 3));
+}
+
+#[test]
+fn a_prompt_counted_with_and_without_its_cache_is_not_added_twice() {
+    let (bare, split) = (usage(5_010, 1, 0, 1), usage(10, 1, 5_000, 1));
+    for (first, second) in [(&bare, &split), (&split, &bare)] {
+        let all = history(&[
+            &[(WriteMode::Replace, std::slice::from_ref(first))],
+            &[(WriteMode::Grow, std::slice::from_ref(second))],
+        ]);
+        assert_eq!(all.total().tokens, 5_011);
+    }
+}
+
+#[test]
+fn a_source_settles_a_unit_whatever_was_seen_before_it_in_the_run() {
+    use WriteMode::{Grow, Replace};
+    for (partial, expected) in [(5, 10), (60, 60), (150, 150)] {
+        let partial = (Grow, &[usage(partial, 0, 0, 1)][..]);
+        let source = (Replace, &[usage(10, 0, 0, 1)][..]);
+        for writes in [[partial, source], [source, partial]] {
+            let all = history(&[&[(Replace, &[usage(100, 0, 0, 1)])], &writes]);
+            assert_eq!(all.total().tokens, expected);
+        }
+    }
+}
+
+#[test]
+fn growth_without_a_price_is_unpriced_beside_the_known_cost() {
+    let priced = || row("unit", 100, 1.0);
+    let grown = || row("unit", 160, 0.0).unpriced();
+    for mode in [WriteMode::Grow, WriteMode::Replace] {
+        let total = history(&[&[(WriteMode::Replace, &[priced()])], &[(mode, &[grown()])]]).total();
+        assert_eq!((total.tokens, total.unpriced_tokens), (160, 60));
+        usd(total.cost, 1.0);
+        // The price comes back for all of it.
+        let total = history(&[
+            &[(WriteMode::Replace, &[priced()])],
+            &[(mode, &[grown()])],
+            &[(mode, &[row("unit", 160, 1.6)])],
+        ])
+        .total();
+        assert_eq!(total.unpriced_tokens, 0);
+        usd(total.cost, 1.6);
+    }
+    // A corrected day keeps the price too, but a lower count has none.
+    let replaced = |row| {
+        history(&[
+            &[(WriteMode::Replace, &[priced()])],
+            &[(WriteMode::Replace, &[row])],
+        ])
+    };
+    let moved = replaced(row("unit", 100, 0.0).unpriced().on("2026-03-30"));
+    assert_eq!(days(&moved), [("2026-03-30".into(), 100)]);
+    usd(moved.total().cost, 1.0);
+    let lowered = replaced(row("unit", 40, 0.0).unpriced()).total();
+    assert_eq!((lowered.cost, lowered.unpriced_tokens), (0.0, 40));
+}
+
+#[test]
+fn one_hour_cache_writes_are_projected_as_part_of_cache_writes() {
+    let mut row = usage(1, 2, 0, 1);
+    (row.tokens.cache_write, row.tokens.cache_write_1h) = (30, 20);
+    let total = history(&[&[(WriteMode::Replace, &[row])]]).total();
+    assert_eq!(
+        (total.tokens, total.cache_write, total.cache_write_1h),
+        (33, 30, 20)
+    );
+}
+
 #[test]
 fn a_key_seen_twice_in_one_run_is_one_unit_and_keeps_the_fuller_copy() {
     for order in [[100, 5], [5, 100]] {
@@ -580,6 +697,68 @@ fn legacy_floors_fill_only_what_archived_units_do_not_cover() {
 }
 
 #[test]
+fn legacy_messages_are_kept_apart_from_tokens() {
+    let floor = |model: &str, input, messages| LegacyFloor {
+        day: TODAY.into(),
+        client: "claude".into(),
+        model: model.into(),
+        input,
+        output: 0,
+        cache_read: 0,
+        cache_write: 0,
+        reasoning: 0,
+        messages,
+        cost: 0.0,
+        unpriced_tokens: 0,
+    };
+    let mut fixture = Fixture::new();
+    let floors = [floor("sonnet", 100, 8), floor("quiet", 0, 3)];
+    fixture.archive.import_floors(&floors).unwrap();
+    assert_eq!(fixture.all().total().messages, 11);
+    // The tokens are covered, but seven messages of this model are not.
+    fixture.scan(&[row("live", 100, 1.0)]);
+    let total = fixture.all().total();
+    assert_eq!((total.tokens, total.messages), (100, 11));
+    usd(total.cost, 1.0);
+
+    let codex = LegacyFloor {
+        client: "codex".into(),
+        ..floor("gpt", 1, 0)
+    };
+    assert!(fixture.archive.import_floors(&[codex]).is_err());
+}
+
+#[test]
+fn floors_with_equal_tokens_settle_the_same_way_in_any_order() {
+    let floor = |input, output, cost, unpriced_tokens, messages| LegacyFloor {
+        day: TODAY.into(),
+        client: "claude".into(),
+        model: "sonnet".into(),
+        input,
+        output,
+        cache_read: 0,
+        cache_write: 0,
+        reasoning: 0,
+        messages,
+        cost,
+        unpriced_tokens,
+    };
+    let unpriced = floor(60, 40, 0.0, 100, 9);
+    let priced = floor(50, 50, 2.0, 0, 4);
+    for order in [[&unpriced, &priced], [&priced, &unpriced]] {
+        let mut fixture = Fixture::new();
+        for floor in order {
+            let floor = std::slice::from_ref(floor);
+            fixture.archive.import_floors(floor).unwrap();
+        }
+        let total = fixture.all().total();
+        assert_eq!((total.input, total.output), (50, 50));
+        assert_eq!((total.unpriced_tokens, total.messages), (0, 9));
+        usd(total.cost, 2.0);
+    }
+}
+
+#[test]
 fn backup_restores_a_damaged_or_missing_archive() {
     let mut fixture = Fixture::new();
     fixture.scan(&[row("a", 10, 0.1)]);
@@ -606,7 +785,8 @@ fn backup_restores_a_damaged_or_missing_archive() {
         Err(ArchiveError::NotAnArchive(_))
     ));
     let kept = recover(&live, &backup).unwrap().unwrap();
-    assert!(std::fs::read(&kept).unwrap().starts_with(b"not a database"));
+    let kept = std::fs::read(kept.join("usage.sqlite")).unwrap();
+    assert!(kept.starts_with(b"not a database"));
     assert_eq!(restored(&live), 10);
 
     // Only a write-ahead log is left. Replaying it would bring back 100.
@@ -624,17 +804,129 @@ fn backup_restores_a_damaged_or_missing_archive() {
 fn a_damaged_backup_never_replaces_the_archive() {
     let mut fixture = Fixture::new();
     fixture.scan(&[row("a", 10, 0.1)]);
-    let (live, backup) = (fixture.path("usage.sqlite"), fixture.path("backup.sqlite"));
-    fixture.archive.backup(&backup).unwrap();
-    let conn = rusqlite::Connection::open(&backup).unwrap();
-    conn.execute("UPDATE unit SET tokens = 11", []).unwrap();
-    drop(conn);
-    assert!(matches!(
-        recover(&live, &backup),
-        Err(ArchiveError::Damaged(_))
-    ));
+    let live = fixture.path("usage.sqlite");
+    for (index, damage) in [
+        "UPDATE unit SET tokens = 11",
+        "UPDATE unit SET usage_hash = usage_hash + 1",
+        "UPDATE unit SET price_hash = price_hash + 1",
+        "UPDATE fact SET cost = 0.2",
+        "UPDATE fact SET day = '2026-03-30'",
+        "UPDATE fact SET input = 9, output = 1",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let backup = fixture.path(&format!("backup-{index}.sqlite"));
+        fixture.archive.backup(&backup).unwrap();
+        let conn = rusqlite::Connection::open(&backup).unwrap();
+        conn.execute(damage, []).unwrap();
+        drop(conn);
+        let result = recover(&live, &backup);
+        assert!(matches!(result, Err(ArchiveError::Damaged(_))), "{damage}");
+        let damaged = Archive::open(&backup).unwrap();
+        let copy = damaged.backup(&fixture.path("copy.sqlite"));
+        assert!(matches!(copy, Err(ArchiveError::Damaged(_))), "{damage}");
+        assert!(!fixture.path("copy.sqlite").exists());
+    }
     fixture.restart();
     fixture.check_days(&[(TODAY, 10)]);
+}
+
+#[test]
+fn recovery_reads_a_backup_with_its_write_ahead_log_and_keeps_every_old_file() {
+    let mut fixture = Fixture::new();
+    fixture.scan(&[row("a", 10, 0.1)]);
+    let live = fixture.path("usage.sqlite");
+    // A copy of a live archive whose latest commit is only in the log. Its name
+    // is one that recovery might pick for a temporary file.
+    let copy = fixture.path("usage.sqlite.incoming");
+    fixture.archive.backup(&copy).unwrap();
+    let mut source = Archive::open(&copy).unwrap();
+    let mut run = source.begin(&zone("UTC")).unwrap();
+    let unit = UnitWrite {
+        key: "b",
+        source: None,
+        mode: WriteMode::Replace,
+        records: &[row("b", 90, 0.9).record()],
+    };
+    run.write("claude", unit).unwrap();
+    run.commit().unwrap();
+    assert!(
+        std::fs::metadata(fixture.path("usage.sqlite.incoming-wal"))
+            .unwrap()
+            .len()
+            > 0
+    );
+
+    let Fixture { dir, archive } = fixture;
+    drop(archive);
+    let kept: Vec<PathBuf> = (0..3)
+        .map(|_| recover(&live, &copy).unwrap().unwrap())
+        .collect();
+    drop(source);
+    assert!(copy.exists());
+    let tokens = |path: &Path| {
+        let archive = Archive::open(path).unwrap();
+        archive.project(None, None).unwrap().total().tokens
+    };
+    assert_eq!(tokens(&live), 100);
+    let kept: Vec<i64> = kept
+        .iter()
+        .map(|directory| tokens(&directory.join("usage.sqlite")))
+        .collect();
+    assert_eq!(kept, [10, 100, 100]);
+    drop(dir);
+}
+
+#[test]
+fn backup_leaves_files_with_temporary_looking_names_alone() {
+    let fixture = Fixture::new();
+    let (target, other) = (fixture.path("copy"), fixture.path("copy.partial"));
+    std::fs::write(&other, "someone else's").unwrap();
+    fixture.archive.backup(&target).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"someone else's");
+    // A log left behind by another database would be replayed into the copy.
+    std::fs::write(fixture.path("next-wal"), "stale").unwrap();
+    assert!(fixture.archive.backup(&fixture.path("next")).is_err());
+    let left = std::fs::read_dir(fixture.dir.path()).unwrap();
+    let names = left.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    assert!(!names.into_iter().any(|name| name.contains(".partial-")));
+}
+
+#[test]
+fn only_a_free_path_becomes_an_archive() {
+    let fixture = Fixture::new();
+    let pragma = |name: &str, pragma: &str| {
+        let path = fixture.path(name);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None, pragma, 7).unwrap();
+        path
+    };
+    let empty = fixture.path("empty.sqlite");
+    std::fs::write(&empty, "").unwrap();
+    for path in [
+        empty,
+        pragma("owned.sqlite", "application_id"),
+        pragma("versioned.sqlite", "user_version"),
+    ] {
+        let before = std::fs::read(&path).unwrap();
+        let result = Archive::open(&path);
+        assert!(matches!(result, Err(ArchiveError::NotAnArchive(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    // Processes that start together all get the same archive.
+    for round in 0..40 {
+        let path = fixture.path(&format!("new-{round}.sqlite"));
+        std::thread::scope(|scope| {
+            let openers: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| Archive::open(&path).map(drop)))
+                .collect();
+            for opener in openers {
+                opener.join().unwrap().unwrap();
+            }
+        });
+    }
 }
 
 #[test]

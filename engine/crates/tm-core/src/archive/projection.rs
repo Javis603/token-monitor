@@ -25,6 +25,9 @@ pub struct Usage {
     pub output: i64,
     pub cache_read: i64,
     pub cache_write: i64,
+    /// Part of `cache_write`, as in [`TokenBreakdown`].
+    #[serde(rename = "cacheWrite1h")]
+    pub cache_write_1h: i64,
     pub reasoning: i64,
     pub messages: i64,
     pub cost: f64,
@@ -44,6 +47,7 @@ impl Usage {
             output: tokens.output,
             cache_read: tokens.cache_read,
             cache_write: tokens.cache_write,
+            cache_write_1h: tokens.cache_write_1h,
             reasoning: tokens.reasoning,
             messages,
             cost,
@@ -51,12 +55,13 @@ impl Usage {
         }
     }
 
-    fn add(&mut self, other: &Self) {
+    pub(super) fn add(&mut self, other: &Self) {
         self.tokens = self.tokens.saturating_add(other.tokens);
         self.input = self.input.saturating_add(other.input);
         self.output = self.output.saturating_add(other.output);
         self.cache_read = self.cache_read.saturating_add(other.cache_read);
         self.cache_write = self.cache_write.saturating_add(other.cache_write);
+        self.cache_write_1h = self.cache_write_1h.saturating_add(other.cache_write_1h);
         self.reasoning = self.reasoning.saturating_add(other.reasoning);
         self.messages = self.messages.saturating_add(other.messages);
         self.cost += other.cost;
@@ -121,11 +126,12 @@ pub struct Projection {
 /// arrive grouped, so there is no table scan and no sort.
 const ROWS: &str = "
   SELECT f.day, s.client, s.model, s.provider, s.session, s.project, f.input, f.output,
-         f.cache_read, f.cache_write, f.reasoning, f.messages, f.cost, f.unpriced
+         f.cache_read, f.cache_write, f.cache_write_1h, f.reasoning, f.messages, f.cost,
+         f.unpriced
   FROM (SELECT day, scope, SUM(input) AS input, SUM(output) AS output,
                SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write,
-               SUM(reasoning) AS reasoning, SUM(messages) AS messages, SUM(cost) AS cost,
-               SUM(unpriced) AS unpriced
+               SUM(cache_write_1h) AS cache_write_1h, SUM(reasoning) AS reasoning,
+               SUM(messages) AS messages, SUM(cost) AS cost, SUM(unpriced) AS unpriced
         FROM fact WHERE day BETWEEN ?1 AND ?2 GROUP BY day, scope) f
   CROSS JOIN scope s ON s.id = f.scope";
 
@@ -143,22 +149,22 @@ impl Archive {
                     output: row.get(7)?,
                     cache_read: row.get(8)?,
                     cache_write: row.get(9)?,
-                    cache_write_1h: 0,
-                    reasoning: row.get(10)?,
+                    cache_write_1h: row.get(10)?,
+                    reasoning: row.get(11)?,
                 };
                 Ok(Row {
                     day: row.get(0)?,
                     client: row.get(1)?,
-                    model: row.get(2)?,
+                    model: display_model(row.get(2)?),
                     provider: row.get(3)?,
                     session: row.get(4)?,
                     project: row.get(5)?,
-                    usage: Usage::new(&tokens, row.get(11)?, row.get(12)?, row.get(13)?),
+                    usage: Usage::new(&tokens, row.get(12)?, row.get(13)?, row.get(14)?),
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let floors = legacy::read_floors(&tx, range)?;
-        let residue = legacy::residue(&rows, floors);
+        let residue = legacy::residue(&rows, &floors);
         rows.extend(residue);
         let labels = tx
             .prepare("SELECT key, label FROM project")?
@@ -166,6 +172,12 @@ impl Archive {
             .collect::<std::result::Result<_, _>>()?;
         Ok(Projection { rows, labels })
     }
+}
+
+/// The archive stores [`crate::canonical_model_id`]. The user's aliases only
+/// decide how models are shown, so they can change without rewriting history.
+pub(super) fn display_model(model: String) -> String {
+    crate::model_alias::global().apply(model)
 }
 
 impl Projection {

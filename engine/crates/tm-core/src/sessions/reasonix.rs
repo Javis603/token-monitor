@@ -13,7 +13,7 @@ use crate::provider_identity::{
 use crate::TokenBreakdown;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 #[derive(Debug, Deserialize)]
@@ -82,18 +82,40 @@ pub fn parse_reasonix_file(path: &Path) -> Vec<UnifiedMessage> {
     parse_reasonix_file_checked(path).0
 }
 
-/// Also returns whether the whole log was read. A read error keeps the records
-/// before it, which must not pass for the complete log.
-pub(crate) fn parse_reasonix_file_checked(path: &Path) -> (Vec<UnifiedMessage>, bool) {
-    let mut bytes = Vec::new();
-    let complete = std::fs::File::open(path)
-        .and_then(|mut file| file.read_to_end(&mut bytes))
-        .is_ok();
-    (parse_reasonix_records(path, &bytes), complete)
+/// Also returns the bytes read to reach the end of the log, or `None` when the
+/// read failed first. The records before a failure must not pass for the log.
+pub(crate) fn parse_reasonix_file_checked(path: &Path) -> (Vec<UnifiedMessage>, Option<u64>) {
+    match std::fs::File::open(path) {
+        Ok(file) => parse_reasonix_records(path, file),
+        Err(_) => (Vec::new(), None),
+    }
 }
 
-fn parse_reasonix_records(path: &Path, bytes: &[u8]) -> Vec<UnifiedMessage> {
-    lossy_lines(bytes)
+/// Remembers a read error that the line iterator reports as the end of input.
+struct CheckedReader<R> {
+    inner: R,
+    bytes: u64,
+    failed: bool,
+}
+
+impl<R: Read> Read for CheckedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let result = self.inner.read(buf);
+        match &result {
+            Ok(read) => self.bytes += *read as u64,
+            Err(error) => self.failed |= error.kind() != std::io::ErrorKind::Interrupted,
+        }
+        result
+    }
+}
+
+fn parse_reasonix_records(path: &Path, log: impl Read) -> (Vec<UnifiedMessage>, Option<u64>) {
+    let mut reader = BufReader::new(CheckedReader {
+        inner: log,
+        bytes: 0,
+        failed: false,
+    });
+    let messages = lossy_lines(&mut reader)
         .enumerate()
         .filter_map(|(line_index, line)| {
             let record: ReasonixStat = serde_json::from_str(line.trim()).ok()?;
@@ -143,7 +165,9 @@ fn parse_reasonix_records(path: &Path, bytes: &[u8]) -> Vec<UnifiedMessage> {
             message.message_count = record.requests.clamp(1, i64::from(i32::MAX)) as i32;
             Some(message)
         })
-        .collect()
+        .collect();
+    let log = reader.get_ref();
+    (messages, (!log.failed).then_some(log.bytes))
 }
 
 #[cfg(test)]
@@ -151,6 +175,23 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;
+
+    #[test]
+    fn a_read_error_keeps_the_records_before_it_and_is_reported() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk"))
+            }
+        }
+        let line: &[u8] = b"{\"ts\":\"2026-08-04T09:10:11Z\",\"model\":\"deepseek/chat\",\"prompt\":100,\"completion\":20,\"total\":120}\n";
+        let path = Path::new("2026-08-04.jsonl");
+
+        let (messages, bytes) = parse_reasonix_records(path, line);
+        assert_eq!((messages.len(), bytes), (1, Some(line.len() as u64)));
+        let (messages, bytes) = parse_reasonix_records(path, line.chain(Broken));
+        assert_eq!((messages.len(), bytes), (1, None));
+    }
 
     #[test]
     fn accepts_bom_crlf_and_later_records_after_invalid_utf8() {

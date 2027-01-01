@@ -8,7 +8,7 @@
 //!   all of its facts, so usage that moves to another day moves once.
 //! - A unit missing from a scan is kept. Deleted files, disabled clients and
 //!   failed reads are all just missing.
-//! - Only a complete read of the source that owns a unit may lower it
+//! - Only a complete read of the source that holds all of a unit may lower it
 //!   ([`WriteMode::Replace`]). Everything else may only add to it
 //!   ([`WriteMode::Grow`]).
 //! - A unit stays in the time zone it was first archived under, so a zone
@@ -17,6 +17,7 @@
 //! This is opt-in: only `tm-engine archive` opens a database, at a path the
 //! caller names. Reports and the JavaScript collector do not read it.
 
+mod facts;
 mod legacy;
 mod producer;
 mod projection;

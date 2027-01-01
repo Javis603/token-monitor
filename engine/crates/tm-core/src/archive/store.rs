@@ -1,7 +1,8 @@
 //! Opening, checking, copying and restoring the database file.
 
-use super::{ArchiveError, Result};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use super::{facts, ArchiveError, Result};
+use rusqlite::{Connection, OpenFlags};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,31 +17,30 @@ pub struct Archive {
 }
 
 impl Archive {
-    /// Open for writing, creating the database if the path is free.
+    /// Open for writing, creating the archive if nothing is at `path`.
+    ///
+    /// A new archive appears there complete, so any file that is not one, even
+    /// an empty one, belongs to something else and is refused untouched.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut conn = Connection::open(path)?;
+        if !path.try_exists()? {
+            match create(path) {
+                // Another process created it first.
+                Err(ArchiveError::Exists(_)) if path.exists() => {}
+                result => result?,
+            }
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
         conn.busy_timeout(Duration::from_secs(10))?;
         // Check ownership before the first write, including the WAL switch.
-        let is_new = is_empty(&conn).map_err(|error| refuse(path, error))?;
-        if !is_new {
-            check_identity(&conn, path)?;
-        }
+        check_identity(&conn, path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // Sources can be deleted right after a commit, so it must be durable.
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "cache_size", -64 * 1024)?;
-        if is_new {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // Another process may have created it while this one waited.
-            if is_empty(&tx)? {
-                tx.execute_batch(include_str!("schema.sql"))?;
-                tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            tx.commit()?;
-            check_identity(&conn, path)?;
-        }
         Ok(Self {
             conn,
             path: path.to_path_buf(),
@@ -73,23 +73,18 @@ impl Archive {
         if !problems.is_empty() {
             return Ok(problems);
         }
-        for (label, sql) in [
+        let broken: u64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                    row.get(0)
+                })?;
+        for (count, label) in [
+            (broken, "broken references"),
             (
-                "broken references",
-                "SELECT COUNT(*) FROM pragma_foreign_key_check",
-            ),
-            (
+                facts::count_mismatched(&self.conn)?,
                 "units that disagree with their facts",
-                "SELECT COUNT(*) FROM unit u LEFT JOIN (
-                   SELECT unit, SUM(input + output + cache_read + cache_write + reasoning) AS tokens,
-                          SUM(messages) AS messages, SUM(unpriced) AS unpriced
-                   FROM fact GROUP BY unit
-                 ) f ON f.unit = u.id
-                 WHERE (u.tokens, u.messages, u.unpriced)
-                    IS NOT (COALESCE(f.tokens, 0), COALESCE(f.messages, 0), COALESCE(f.unpriced, 0))",
             ),
         ] {
-            let count: i64 = self.conn.query_row(sql, [], |row| row.get(0))?;
             if count > 0 {
                 problems.push(format!("{count} {label}"));
             }
@@ -98,27 +93,26 @@ impl Archive {
     }
 
     /// Write a verified single-file copy. Readers and writers may stay active.
-    /// The destination appears only once it is complete.
+    /// The destination appears only once it is complete, and an existing file
+    /// there is never replaced.
     pub fn backup(&self, destination: &Path) -> Result<()> {
-        if destination.exists() {
+        // Before the work. publish() is what guarantees it.
+        if destination.try_exists()? {
             return Err(ArchiveError::Exists(destination.to_path_buf()));
         }
-        let partial = with_suffix(destination, ".partial");
-        remove_if_present(&partial)?;
-        let target = partial
+        let staging = Staging::beside(destination)?;
+        self.copy_to(&staging.file())?;
+        publish(&staging.file(), destination)
+    }
+
+    /// Copy everything committed, including what is still in the WAL.
+    fn copy_to(&self, target: &Path) -> Result<()> {
+        let name = target
             .to_str()
-            .ok_or_else(|| ArchiveError::Invalid("backup path is not valid UTF-8".into()))?;
-        let result = self
-            .conn
-            .execute("VACUUM INTO ?1", [target])
-            .map_err(ArchiveError::from)
-            .and_then(|_| require_sound(&partial))
-            .and_then(|()| sync(&partial))
-            .and_then(|()| Ok(std::fs::rename(&partial, destination)?));
-        if result.is_err() {
-            let _ = remove_if_present(&partial);
-        }
-        result
+            .ok_or_else(|| ArchiveError::Invalid("archive path is not valid UTF-8".into()))?;
+        self.conn.execute("VACUUM INTO ?1", [name])?;
+        require_sound(target)?;
+        sync(target)
     }
 
     pub fn path(&self) -> &Path {
@@ -129,48 +123,133 @@ impl Archive {
 /// Replace `path` with a verified `backup`. Stop every writer first.
 ///
 /// Works whether the live file is damaged, missing or left without its main
-/// file. Whatever was there is moved aside and returned, never deleted. A
-/// failure leaves the live file where it was.
+/// file. Whatever was there is moved into a new directory next to it, which is
+/// returned, and never deleted. A failure puts it back.
 pub fn recover(path: &Path, backup: &Path) -> Result<Option<PathBuf>> {
     require_sound(backup)?;
-    let incoming = with_suffix(path, ".incoming");
-    remove_if_present(&incoming)?;
-    std::fs::copy(backup, &incoming)?;
-    require_sound(&incoming)?;
-    sync(&incoming)?;
+    let staging = Staging::beside(path)?;
+    Archive::open_read_only(backup)?.copy_to(&staging.file())?;
+    use_wal(Connection::open(staging.file())?)?;
 
-    let aside = with_suffix(
-        path,
-        &format!(
-            ".replaced-{}",
-            chrono::Utc::now().format("%Y%m%dT%H%M%S%3f")
-        ),
-    );
-    // A stale -wal next to the restored file would be replayed into it.
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let swapped = ["-wal", "-shm", ""]
+    // The main file goes first. If this stops halfway, a write-ahead log
+    // without its archive is refused, but the reverse would open without its
+    // latest commits.
+    let live: Vec<PathBuf> = ["", "-wal", "-shm"]
         .iter()
-        .map(|suffix| (with_suffix(path, suffix), with_suffix(&aside, suffix)))
-        .filter(|(live, _)| live.exists())
-        .try_for_each(|(live, kept)| {
-            std::fs::rename(&live, &kept)?;
-            moved.push((live, kept));
+        .map(|suffix| with_suffix(path, suffix))
+        .filter(|file| file.symlink_metadata().is_ok())
+        .collect();
+    if live.is_empty() {
+        publish(&staging.file(), path)?;
+        return Ok(None);
+    }
+    let aside = create_directory(path, "replaced")?;
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let result = live
+        .into_iter()
+        .try_for_each(|file| {
+            let kept = aside.join(file.file_name().unwrap_or_default());
+            std::fs::rename(&file, &kept)?;
+            moved.push((file, kept));
             Ok(())
         })
-        .and_then(|()| std::fs::rename(&incoming, path));
-    if let Err(error) = swapped {
-        for (live, kept) in moved.iter().rev() {
-            let _ = std::fs::rename(kept, live);
-        }
-        let _ = remove_if_present(&incoming);
-        return Err(error.into());
+        .and_then(|()| publish(&staging.file(), path));
+    let Err(error) = result else {
+        return Ok(Some(aside));
+    };
+    let restored = moved
+        .iter()
+        .rev()
+        .all(|(file, kept)| !file.exists() && std::fs::rename(kept, file).is_ok());
+    if restored {
+        let _ = std::fs::remove_dir(&aside);
+        return Err(error);
     }
-    Ok((!moved.is_empty()).then_some(aside))
+    Err(ArchiveError::Invalid(format!(
+        "{error}. The previous files are in {}",
+        aside.display()
+    )))
 }
 
-fn is_empty(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row("SELECT COUNT(*) = 0 FROM sqlite_schema", [], |row| {
-        row.get(0)
+fn create(path: &Path) -> Result<()> {
+    let staging = Staging::beside(path)?;
+    let conn = Connection::open(staging.file())?;
+    conn.execute_batch(&format!(
+        "BEGIN; {} PRAGMA application_id = {APPLICATION_ID};
+         PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;",
+        include_str!("schema.sql")
+    ))?;
+    use_wal(conn)?;
+    publish(&staging.file(), path)
+}
+
+/// Switch an unpublished file to WAL, which it then keeps. The switch does not
+/// wait for locks, so two processes opening a new archive could fail on it.
+fn use_wal(conn: Connection) -> Result<()> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    Ok(conn.close().map_err(|(_, error)| error)?)
+}
+
+/// A new directory only this process uses, removed again when dropped. Working
+/// inside it cannot touch a file that someone else put next to the archive.
+struct Staging(PathBuf);
+
+impl Staging {
+    fn beside(path: &Path) -> Result<Self> {
+        create_directory(path, "partial").map(Self)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("archive.sqlite")
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Create `<path>.<label>-<time>`, counting up until the name is free.
+fn create_directory(path: &Path, label: &str) -> Result<PathBuf> {
+    let time = chrono::Utc::now().format("%Y%m%dT%H%M%S%3f");
+    let mut attempt = 0;
+    loop {
+        let count = if attempt == 0 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let directory = with_suffix(path, &format!(".{label}-{time}{count}"));
+        match std::fs::create_dir(&directory) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+            result => return Ok(result.map(|()| directory)?),
+        }
+    }
+}
+
+/// Give a finished file its final name without replacing anything there.
+fn publish(file: &Path, destination: &Path) -> Result<()> {
+    // A leftover write-ahead log would be replayed into the new file.
+    let wal = with_suffix(destination, "-wal");
+    if wal.try_exists()? {
+        return Err(ArchiveError::Exists(wal));
+    }
+    let taken = |error: std::io::Error| match error.kind() {
+        ErrorKind::AlreadyExists => ArchiveError::Exists(destination.to_path_buf()),
+        _ => error.into(),
+    };
+    match std::fs::hard_link(file, destination) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(taken(error)),
+        // Some file systems, such as exFAT, have no hard links.
+        Err(_) => {}
+    }
+    // Claim the name, then replace only that claim.
+    std::fs::File::create_new(destination).map_err(taken)?;
+    std::fs::rename(file, destination).map_err(|error| {
+        let _ = std::fs::remove_file(destination);
+        error.into()
     })
 }
 
@@ -208,13 +287,6 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     name.into()
-}
-
-fn remove_if_present(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
 }
 
 fn sync(path: &Path) -> Result<()> {

@@ -129,6 +129,14 @@ fn response(id: &str, at: &str, input: i64, output: i64) -> Value {
     })
 }
 
+/// A response the transcript gives no identity.
+fn unkeyed(at: &str, output: i64) -> Value {
+    let mut response = response("", at, 100, output);
+    response.as_object_mut().unwrap().remove("requestId");
+    response["message"].as_object_mut().unwrap().remove("id");
+    response
+}
+
 fn tool_result(id: &str, at: &str, input: i64) -> Value {
     json!({
         "type": "user", "timestamp": at,
@@ -255,6 +263,107 @@ fn a_transcript_read_in_full_corrects_its_own_response() {
 }
 
 #[test]
+fn a_response_merged_from_two_transcripts_needs_one_that_holds_all_of_it() {
+    let home = Home::new();
+    home.transcript("a", &[response("msg-1", MONDAY, 100, 5)]);
+    home.transcript("b", &[response("msg-1", MONDAY, 50, 40)]);
+    home.reconcile();
+    assert_eq!(home.total(), 140);
+    // "a" has the most tokens, but the output came from "b".
+    fs::remove_file(home.path(&transcript("b"))).unwrap();
+    home.clear_source_cache();
+    assert_eq!(home.reconcile()["claude"]["kept"], 1);
+    assert_eq!(home.total(), 140);
+    // Once "a" holds the whole response it can correct it.
+    home.transcript("a", &[response("msg-1", MONDAY, 100, 40)]);
+    assert_eq!(home.reconcile()["claude"]["unchanged"], 1);
+    home.transcript("a", &[response("msg-1", MONDAY, 100, 30)]);
+    home.clear_source_cache();
+    assert_eq!(home.reconcile()["claude"]["updated"], 1);
+    assert_eq!(home.total(), 130);
+}
+
+#[test]
+fn responses_without_an_identity_are_corrected_by_their_transcript() {
+    let home = Home::new();
+    home.transcript("session", &[unkeyed(MONDAY, 20), unkeyed(TUESDAY, 50)]);
+    home.reconcile();
+    assert_eq!(home.total(), 270);
+    home.transcript("session", &[unkeyed(MONDAY, 20), unkeyed(TUESDAY, 10)]);
+    home.clear_source_cache();
+    assert_eq!(home.reconcile()["claude"]["updated"], 1);
+    assert_eq!(home.total(), 230);
+}
+
+#[test]
+fn a_price_that_leaves_buckets_out_reports_their_tokens() {
+    let home = Home::new();
+    let mut cached = response("msg-1", MONDAY, 100, 20);
+    cached["message"]["usage"]["cache_read_input_tokens"] = json!(900);
+    home.transcript("session", &[cached]);
+    home.reconcile();
+    // The test price covers input and output only.
+    let total = &home.archive(&["project"])["total"];
+    assert_eq!(total["unpricedTokens"], 900);
+    assert!((total["cost"].as_f64().unwrap() - 0.0006).abs() < 1e-12);
+}
+
+#[test]
+fn growth_without_a_price_keeps_the_known_cost() {
+    let home = Home::new();
+    home.stats("2026-03-31", &[(TUESDAY, 90)]);
+    home.reconcile();
+    let cost = home.archive(&["project"])["total"]["cost"].clone();
+    assert!(cost.as_f64().unwrap() > 0.0);
+    home.write("config/custom-pricing.json", r#"{"models": {}}"#);
+    home.stats("2026-03-31", &[(TUESDAY, 90), (TUESDAY, 190)]);
+    assert_eq!(home.reconcile()["reasonix"]["updated"], 1);
+    let total = &home.archive(&["project"])["total"];
+    assert_eq!(
+        (&total["tokens"], &total["unpricedTokens"], &total["cost"]),
+        (&json!(300), &json!(200), &cost)
+    );
+}
+
+#[test]
+fn model_aliases_only_change_how_usage_is_shown() {
+    let home = Home::new();
+    let models = |home: &Home| {
+        rows(
+            &home.archive(&["project"])["models"],
+            &["client", "model", "tokens"],
+        )
+    };
+    // Where settings live under an explicit home.
+    let settings = if cfg!(windows) {
+        "AppData/Roaming/tokscale/settings.json"
+    } else {
+        ".config/tokscale/settings.json"
+    };
+    home.write(
+        settings,
+        r#"{"modelAliases": {"claude-sonnet-4": "house", "claude-old": "house"}}"#,
+    );
+    home.transcript("session", &[response("msg-1", MONDAY, 90, 10)]);
+    home.reconcile();
+    home.write(
+        "floors.json",
+        r#"[{"day": "2025-01-01", "client": "claude", "model": "claude-sonnet-4", "input": 500},
+            {"day": "2025-01-01", "client": "claude", "model": "claude-old", "input": 30}]"#,
+    );
+    home.archive(&["import-floors", "floors.json"]);
+    assert_eq!(models(&home), json!([["claude", "house", 630]]));
+    home.write(settings, "{}");
+    assert_eq!(
+        models(&home),
+        json!([
+            ["claude", "claude-old", 30],
+            ["claude", "claude-sonnet-4", 600]
+        ])
+    );
+}
+
+#[test]
 fn usage_moved_while_its_client_was_disabled_moves_once() {
     let home = Home::new();
     home.transcript("moved", &[response("msg-1", MONDAY, 100, 20)]);
@@ -325,6 +434,12 @@ fn unreadable_sources_are_held_while_readable_ones_reconcile() {
     if fs::read(&locked[0]).is_ok() {
         return; // Running as root, where no file is unreadable.
     }
+    // The transcript is still served from the source cache, which does not say
+    // that the file could not be read.
+    let counts = home.reconcile();
+    assert_eq!(counts["claude"]["heldSources"], 1);
+    assert_eq!(counts["reasonix"]["heldSources"], 1);
+    assert_eq!(home.total(), 200);
     home.clear_source_cache();
     home.transcript("open", &[response("msg-2", TUESDAY, 5, 5)]);
     let counts = home.reconcile();
@@ -381,6 +496,21 @@ fn floors_backup_and_recovery_work_from_the_command_line() {
     assert_eq!(home.archive(&["verify"])["ok"], true);
     assert_eq!(home.total(), 600);
     assert_eq!(home.reconcile()["claude"]["unchanged"], 1);
+
+    home.write(
+        "floors.json",
+        r#"[{"day": "2025-01-01", "client": "codex", "model": "gpt-5", "input": 1}]"#,
+    );
+    let refused = home.run(&[
+        "archive",
+        "--db",
+        "usage.sqlite",
+        "import-floors",
+        "floors.json",
+    ]);
+    assert!(!refused.status.success());
+    let help = home.run(&["archive", "--db", "usage.sqlite", "recover", "--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Stop every process that writes"));
 }
 
 #[test]

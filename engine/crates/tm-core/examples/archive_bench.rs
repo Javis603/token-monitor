@@ -2,6 +2,7 @@
 //!
 //! cargo run --release -p tm-core --example archive_bench -- 300000
 
+use std::hint::black_box;
 use std::time::Instant;
 use tm_core::archive::{Archive, Dimension, UnitWrite, UsageRecord, WriteMode};
 use tm_core::{BucketTimezone, TokenBreakdown};
@@ -64,9 +65,14 @@ fn time<T>(label: &str, mut run: impl FnMut() -> T) -> T {
 }
 
 fn main() {
-    let count = std::env::args()
-        .nth(1)
-        .map_or(300_000, |count| count.parse().expect("a number of units"));
+    let count = match std::env::args().nth(1).map(|count| count.parse()) {
+        None => 300_000,
+        Some(Ok(count)) if count > 0 => count,
+        Some(_) => {
+            eprintln!("usage: archive_bench [UNITS], where UNITS is at least 1");
+            std::process::exit(2);
+        }
+    };
     let mut units = units(count);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("usage.sqlite");
@@ -81,26 +87,33 @@ fn main() {
         let counts = time("unchanged reconcile", || reconcile(&mut archive, &units));
         println!("  {counts}");
     }
-    for (_, record) in units.iter_mut().take(100) {
+    let changed = count.min(100);
+    for (_, record) in &mut units[..changed] {
         record.tokens.output += 1;
     }
-    let counts = time("100 changed units", || reconcile(&mut archive, &units));
+    let counts = time(&format!("{changed} changed units"), || {
+        reconcile(&mut archive, &units)
+    });
     println!("  {counts}");
     for _ in 0..3 {
         time("one-day projection", || {
             let day = Some("2025-06-01");
-            archive.project(day, day).unwrap().total()
+            black_box(archive.project(day, day).unwrap().total())
         });
-        let all = time("full projection", || archive.project(None, None).unwrap());
+        let all = time("full projection", || {
+            let all = archive.project(None, None).unwrap();
+            black_box(all.total());
+            all
+        });
         time("  grouped five ways", || {
             use Dimension::{Client, Day, Model, Project, Session};
-            [
+            black_box([
                 all.group_by(&[Day]),
                 all.group_by(&[Client]),
                 all.group_by(&[Client, Model]),
                 all.group_by(&[Client, Session]),
                 all.group_by(&[Project]),
-            ]
+            ])
         });
     }
     time("verify", || assert!(archive.verify().unwrap().is_empty()));
