@@ -134,7 +134,7 @@ function canUseEdgeDock(settings = {}, platform = process.platform) {
 }
 
 function createEdgeDockController(deps) {
-  const { ipcMain, powerMonitor, screen, platform = process.platform, getSettings, onRefreshLimits } = deps;
+  const { ipcMain, powerMonitor, screen, platform = process.platform, getSettings, onRefreshLimits, onDisplaysChanged } = deps;
   const docks = new Map();
   const ipcChannels = new Set();
   const scalePreviews = new Map();
@@ -204,7 +204,10 @@ function createEdgeDockController(deps) {
     }
   }
 
-  function onDisplayChange() { syncDisplays(false); }
+  function onDisplayChange() {
+    syncDisplays(false);
+    onDisplaysChanged?.();
+  }
 
   function restoreWindowsTopmost() {
     for (const { dock } of docks.values()) dock.restoreWindowsTopmost();

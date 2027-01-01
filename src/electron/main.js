@@ -449,6 +449,7 @@ const { createNotchHistory } = require('./notch/history');
 const trayLayoutApi = require('../shared/trayLayout');
 const { isGeneratedTrayIconMode } = require('../shared/trayText');
 const { createFullScreenProbe } = require('./edgeDock/fullScreenProbe');
+const { edgeDockDisplayChoices } = require('./edgeDock/displays');
 const {
   normalizeEdgeDockDisplayId,
   normalizeEdgeDockFloatingX,
@@ -5467,6 +5468,10 @@ function ensureEdgeDockController() {
     ipcMain,
     powerMonitor,
     screen,
+    onDisplaysChanged: () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send('edgeDock:displaysChanged', edgeDockDisplayChoices(screen));
+    },
     platform: process.platform,
     rendererDir: path.join(__dirname, 'renderer'),
     preloadPath: path.join(__dirname, 'edgeDock', 'preload.js'),
@@ -8677,6 +8682,7 @@ app.whenReady().then(() => {
     repositoryStars ||= createRepositoryStars({ userAgent: `token-monitor/${app.getVersion()}` });
     return repositoryStars.get();
   });
+  ipcMain.handle('edgeDock:displays', () => edgeDockDisplayChoices(screen));
   ipcMain.handle('app:getInfo', () => ({
     resettableSettingsDefaults: resettableSettingsDefaults(defaultSettings()),
     notchCapabilities: notchController?.getCapabilities() || null,
