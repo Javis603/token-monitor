@@ -198,6 +198,40 @@ function dashboardFixture(t) {
   return { close, read: (/** @type {{deviceInfo?:boolean,rank?:boolean,storageOnly?:boolean}} */ request = { deviceInfo: true }) => handlers.get('system:read')(event, request) };
 }
 
+test('Fleet activity uses device-owned session rows and expires without another stats push', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 15, 12) });
+  const { app, handlers, electron } = electronFixture();
+  const frame = {};
+  const dockUrl = pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/edgeDock/index.html')).href;
+  const event = { senderFrame: frame, sender: { mainFrame: frame, getURL: () => dockUrl } };
+  const lastUsedAt = new Date().toISOString();
+  const stats = {
+    localDeviceId: 'local',
+    devices: ['local', 'peer'].map(deviceId => ({ deviceId, updatedAt: lastUsedAt })),
+    periods: { today: { sessions: {
+      'claude:peer': { client: 'claude', sessionId: 'peer', sourceDevice: { deviceId: 'peer' },
+        lastUsedAt: new Date(Date.now() - 599500).toISOString() },
+      'claude:ambiguous': { client: 'claude', sessionId: 'ambiguous', sourceDevice: { ambiguous: true }, lastUsedAt },
+      'claude:unowned': { client: 'claude', sessionId: 'unowned', lastUsedAt }
+    } } },
+    nativeSessions: { today: { 'codex:local': { client: 'codex', sessionId: 'local', lastUsedAt, waitingForInput: true } } }
+  };
+  let statsReads = 0;
+  registerSystemMonitor({
+    settings: () => ({ hubMode: 'client' }), hub: () => ({ url: 'https://hub.invalid', secret: 'fixture' }), device: () => 'local',
+    save: () => false,
+    transport: async () => Response.json({ devices: ['peer', 'system-only'].map(deviceId => ({ deviceId, ageMs: 0, ram: 1, total: 4 })) }),
+    fleetStats: () => { statsReads++; return stats; }
+  }, electron);
+  t.after(() => app.emit('will-quit'));
+  const read = (fleetActivity = false) => handlers.get('system:read')(event, { fleet: true, needIo: false, fleetActivity });
+  assert.equal((await read()).activeSessionsByDevice, undefined);
+  assert.equal(statsReads, 0);
+  assert.deepEqual((await read(true)).activeSessionsByDevice, { local: 1, peer: 1 });
+  t.mock.timers.tick(501);
+  assert.deepEqual((await read(true)).activeSessionsByDevice, { local: 1, peer: 0 });
+});
+
 test('storage-only reads use the volume cache without starting a worker', async t => {
   const storage = require('../../src/shared/system/storage');
   const capacity = { total: 1000e9, free: 320e9 };

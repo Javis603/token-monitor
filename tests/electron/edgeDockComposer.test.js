@@ -7,6 +7,7 @@ const test = require('node:test');
 
 const { addableLimitProviders, createEdgeDockComposer } = require('../../src/electron/renderer/edgeDock/composer');
 const itemsApi = require('../../src/electron/renderer/edgeDock/items');
+const presentationApi = require('../../src/electron/renderer/edgeDock/presentation');
 const { limitWindowLabel, mimoProductLabel, mimoAccountGroups } = require('../../src/shared/limits/windowLabels');
 const accountIdentity = require('../../src/electron/renderer/accountIdentity');
 const { translate } = require('../../src/electron/renderer/i18n');
@@ -416,6 +417,37 @@ test('the add menu groups unpinned system monitors separately from usage', () =>
       assert.deepEqual(buildEdgeDockCells({}, { items: edgeDockItems, systemMonitorEnabled: true }).map(cell => cell.metric), metrics.slice(0, pinned));
     }
   } finally { global.document = previous; }
+});
+
+test('the All devices item saves its card layout and projects it to the Dock', () => {
+  const previous = global.document;
+  global.document = { createElement: tag => new Element(tag), activeElement: null };
+  try {
+    const root = new Element('div');
+    const settings = { systemMonitorEnabled: true, edgeDockItems: [{ type: 'stat', metric: 'sysFleet' }, { type: 'stat', metric: 'sysCpu' }] };
+    const all = node => [node, ...node.children.flatMap(all)];
+    const composer = createEdgeDockComposer({
+      root, itemsApi, presentationApi, t: key => key,
+      getSettings: () => settings, getStats: () => ({}),
+      save(patch) { settings.edgeDockItems = itemsApi.normalizeEdgeDockItems(patch.edgeDockItems); },
+      createRowDrag: () => ({ deferRender: () => false })
+    });
+    const radio = value => all(root).find(node => node.type === 'radio' && node.value === value);
+    const fleetCell = () => presentationApi.buildEdgeDockCells({}, { items: settings.edgeDockItems, systemMonitorEnabled: true })[0];
+    composer.render();
+    all(root).find(node => node.dataset.itemId === 'stat:sysFleet').listeners.click();
+    assert.equal(radio('detailed').checked, true);
+    assert.equal(fleetCell().fleetLayout, 'detailed');
+    radio('compact').checked = true;
+    radio('compact').listeners.change();
+    composer.render();
+    assert.equal(radio('compact').checked, true);
+    assert.equal(fleetCell().fleetLayout, 'compact');
+    assert.deepEqual(settings.edgeDockItems[1], { type: 'stat', metric: 'sysCpu' });
+    assert.equal(itemsApi.normalizeEdgeDockItems([{ type: 'stat', metric: 'sysFleet', fleetLayout: 'unknown' }])[0].fleetLayout, 'detailed');
+  } finally {
+    global.document = previous;
+  }
 });
 
 test('Refresh can be added and removed without freezing automatic providers or changing readout order', () => {

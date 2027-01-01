@@ -4850,7 +4850,9 @@ function syncSystemBinding() {
   if (systemMonitor) return systemMonitor.syncBinding();
   systemMonitor = require('./systemMonitor/register.mts').registerSystemMonitor({
     settings: () => settings, save: () => saveSettings(), hub: () => effectiveHubConfig(),
-    device: () => settings.deviceId || defaultDeviceId(), transport: fetchFromHub
+    device: () => settings.deviceId || defaultDeviceId(), transport: fetchFromHub,
+    fleetStats: () => edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource()
+      ? electronPresentationStats(edgeDockStats()) : null
   }, require('electron'));
 }
 

@@ -80,7 +80,7 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
         };
       },
       TokenMonitorI18n: { translate: (/** @type {string} */ _lang, /** @type {string} */ key) => key },
-      TokenMonitorLiveRateCard: { describe: () => ({ live: false, reading: '', rows: [] }) },
+      TokenMonitorLiveRateCard: { describe: () => ({ live: false, value: '', entries: [] }) },
       tokenMonitor
     },
     matchMedia: () => motion,
@@ -95,10 +95,10 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
 
 /** @param {{mode: string, key?: string, visible?: boolean}[]} surfaces */
 function requestsFor(surfaces) {
-  /** @type {{needIo: boolean, needStorage: boolean, fleet: boolean}[]} */
+  /** @type {{needIo: boolean, needStorage: boolean, fleet: boolean, fleetActivity: boolean}[]} */
   const requests = [];
   const monitor = renderer({
-    /** @param {{prefs?: boolean, needIo: boolean, needStorage: boolean, fleet: boolean}} request */
+    /** @param {{prefs?: boolean, needIo: boolean, needStorage: boolean, fleet: boolean, fleetActivity: boolean}} request */
     async systemRead(request) {
       if (!request.prefs) requests.push(request);
       return null;
@@ -300,31 +300,56 @@ test('network meters use basic counters unless another visible meter needs GPU o
   }
 });
 
-test('the Fleet bubble requests I/O and storage while the count-only rail skips both', () => {
+test('only the Fleet bubble requests I/O, storage and active session counts', () => {
   const fleetDemand = (/** @type {string} */ mode) => requestsFor([{ mode, key: 'sysFleet' }])
-    .map(({ fleet, needIo, needStorage }) => ({ fleet, needIo, needStorage }));
-  assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true, needStorage: true }]);
-  assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false, needStorage: false }]);
+    .map(({ fleet, needIo, needStorage, fleetActivity }) => ({ fleet, needIo, needStorage, fleetActivity }));
+  assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true, needStorage: true, fleetActivity: true }]);
+  assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false, needStorage: false, fleetActivity: false }]);
 });
 
-test('Fleet strips keep storage between GPU and download even when a peer has no capacity', async () => {
+test('Fleet bubble layouts share device identity and counts while showing different readings', async () => {
   const monitor = renderer({
     onSystemPrefs() {},
     async systemRead() {
-      const row = { at: Date.now(), cpu: 25, ram: 2 ** 30, gpu: 24, rx: 4500, read: 69000 };
-      const local = { ...row, deviceId: 'local', storage: { total: 1000, free: 320 } };
-      const remote = [{ ...row, deviceId: 'peer', storage: { total: 500, free: 500 } }, { ...row, deviceId: 'unknown' }];
-      return { generation: 1, localDeviceId: 'local', local, history: [], remote };
+      const row = { at: Date.now() - 5000, cpu: 25, ram: 2 ** 30, total: 8 * 2 ** 30, gpu: 24, rx: 4500, tx: 0, read: 69000 };
+      const local = { ...row, deviceId: 'local', storage: { total: 1000e9, free: 320e9 } };
+      const remote = [{ ...row, deviceId: 'peer', storage: { total: 500e9, free: 500e9 } }, { ...row, deviceId: 'unknown' }];
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote, activeSessionsByDevice: { local: 0, peer: 2 } };
     }
   });
   const bubble = monitor.meter('bubble', 'sysFleet');
+  const compact = monitor.meter('bubble', 'sysFleet', undefined, 'compact');
   bubble.connectedCallback();
+  compact.connectedCallback();
   monitor.visibility(false);
   await settle();
-  const strips = bubble.querySelectorAll('.sm-strip');
-  assert.deepEqual(Array.from(strips[0].children, item => item.textContent), ['25%', '1G', '24%', '68%', '4.5K', '69K']);
-  assert.equal(strips[1].children[3].textContent, '0%');
-  assert.equal(strips[2].children[3].textContent, '—');
+  assert.notEqual(bubble.dataset.domIsland, compact.dataset.domIsland, 'switching layouts replaces the meter when the card reconciles');
+  const [local,peer,unknown] = bubble.querySelectorAll('.sm-dock-peer');
+  assert.equal(local.querySelector('.sm-local-tag').textContent, 'system.local');
+  assert.equal(peer.querySelector('.sm-local-tag'), null);
+  assert.equal(peer.getAttribute('aria-description'), 'system.updatedAgo');
+  assert.doesNotMatch(peer.textContent, /system.updatedAgo/);
+  assert.equal(local.querySelector('.sm-activity-count').textContent, '0');
+  assert.equal(peer.querySelector('.sm-activity-count').textContent, '2');
+  assert.equal(unknown.querySelector('.sm-activity-count'), null);
+  assert.deepEqual(Array.from(local.querySelectorAll('.sm-title strong'), value => value.textContent), ['25%', '13%', '24%', '68%']);
+  assert.deepEqual(Array.from(local.querySelectorAll('.sm-track'), track => track.firstChild.style.width), ['25%', '12.5%', '24%', '68%']);
+  assert.match(local.textContent, /1 GiB \/ 8 GiB/);
+  assert.match(local.textContent, /↓ 4\.5 KB\/s↑ 0 B\/s/);
+  assert.match(local.textContent, /→ 69 KB\/s← —/);
+  assert.equal(peer.querySelectorAll('.sm-title strong')[3].textContent, '0%');
+  assert.equal(unknown.querySelectorAll('.sm-title strong')[3].textContent, '—');
+
+  const [compactLocal,compactPeer,compactUnknown] = compact.querySelectorAll('.sm-dock-peer');
+  assert.equal(compactLocal.querySelector('.sm-local-tag').textContent, 'system.local');
+  assert.equal(compactPeer.querySelector('.sm-local-tag'), null);
+  assert.doesNotMatch(compactPeer.textContent, /system.updatedAgo/);
+  assert.equal(compactPeer.querySelector('.sm-activity-count').textContent, '2');
+  assert.equal(compactUnknown.querySelector('.sm-activity-count'), null);
+  assert.equal(compactLocal.querySelector('.sm-track'), null);
+  assert.deepEqual(Array.from(compactLocal.querySelectorAll('.sm-fleet-reading'), value => value.textContent), ['25%', '1G', '24%', '68%', '4.5K', '69K']);
+  assert.equal(compactLocal.querySelectorAll('.sm-fleet-reading')[4].getAttribute('aria-label'), 'system.network · system.down · 4.5 KB/s');
+  assert.equal(compactUnknown.querySelectorAll('.sm-fleet-reading')[3].textContent, '—');
 });
 
 test('Settings suppresses demand from the covered Home module until closed', () => {
@@ -770,7 +795,7 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
   const pane = new FixtureElement('section', null);
   const machines = [
     { deviceId: 'local', name: 'Workstation', deviceKind: 'desktop', isLocal: true },
-    { deviceId: 't3os', name: 't3os', deviceKind: 'server' }
+    { deviceId: 't3os', name: 't3os', deviceKind: 'server', activeSessionCount: 1, liveTokPerSec: 17 }
   ];
   const at = Date.now();
   const monitor = renderer({
@@ -790,6 +815,8 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
 
   // Drilling down from Fleet keeps the back button and shows the device's own kind icon.
   const remoteCard = pane.querySelectorAll('.sm-peer').find((/** @type {HTMLElement} */ card) => card.dataset.key === 't3os');
+  const activity = remoteCard.querySelectorAll('.sm-activity-reading');
+  assert.deepEqual(Array.from(activity, reading => reading.textContent), ['1', '17edgeDock.rate.speedUnit']);
   remoteCard.onclick();
   await settle();
   const drillHeading = pane.querySelector('.sm-heading');

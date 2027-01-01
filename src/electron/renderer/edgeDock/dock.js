@@ -2177,7 +2177,7 @@ function appendLiveRate(card, cell) {
 function statCard(cell) {
   const card = el('section', 'edge-dock-card');
   if (cell.metric.startsWith('sys')) {
-    card.append(window.SystemMonitor.meter('bubble',cell.metric));
+    card.append(window.SystemMonitor.meter('bubble',cell.metric,undefined,cell.fleetLayout));
     return card;
   }
   if (cell.metric === 'liveRate') {

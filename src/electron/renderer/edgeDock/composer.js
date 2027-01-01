@@ -436,6 +436,15 @@
           }));
           return pane;
         }
+        if (item.metric === 'sysFleet') {
+          pane.append(choiceRow('settings.edgeDock.fleetLayout', item.fleetLayout, [
+            { value: 'detailed', labelKey: 'settings.edgeDock.fleetLayout.detailed' },
+            { value: 'compact', labelKey: 'settings.edgeDock.fleetLayout.compact' }
+          ], (fleetLayout) => {
+            void updateItem(id, { fleetLayout });
+          }));
+          return pane;
+        }
         if (item.metric.startsWith('sys')) {
           pane.append(el('p', 'edge-dock-composer-hint', t('system.system')));
           return pane;
