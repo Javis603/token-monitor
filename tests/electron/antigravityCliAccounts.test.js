@@ -1053,13 +1053,68 @@ test('desktop CLI quota backs off after repeated failures and retries after ten 
   } };
   for (let i = 0; i < 2; i++) await assert.rejects(service.readQuota(broken, true), /signed out/);
   t.mock.timers.tick(599999);
-  assert.equal(await service.readQuota(broken, true), null);
+  await assert.rejects(service.readQuota(broken, true), { status: 'unavailable' });
   assert.equal(launches, 2);
   t.mock.timers.tick(1);
   writePrivateJsonAtomic(tokenFile, login('a@example.test'));
   assert.equal((await service.readQuota(deps, true)).accountEmail, 'a@example.test');
   await assert.rejects(service.readQuota(broken), /signed out/);
   assert.equal((await service.readQuota(deps)).accountEmail, 'a@example.test');
+});
+
+test('desktop CLI cooldown retains unavailable status and automatic retry without cached quota', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const { service, deps, tokenFile } = quotaFixture(t);
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  let usageCalls = 0;
+  let failing = true;
+  const execFile = deps.execFile;
+  deps.execFile = (command, args, options, callback) => {
+    if (args[0] === 'usage') {
+      usageCalls++;
+      if (failing) {
+        queueMicrotask(() => callback(null, JSON.stringify({ status: 'SUCCESS', command: { data: { groups: [] } } })));
+        return { kill() {} };
+      }
+    }
+    return execFile(command, args, options, callback);
+  };
+  const events = [];
+  let recovered;
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+    ...deps, autoStart: false, antigravityCliQuota: service.readQuota,
+    retryBaseMs: 600_000, retryMaxMs: 600_000, random: () => 0.999999999,
+    onEvent(event) {
+      events.push(event);
+      if (event.type === 'probe-finish' && !failing) recovered?.();
+    }
+  });
+  t.after(() => runtime.stop());
+  const refresh = () => runtime.refresh({ provider: 'antigravity' }, 'settings-change');
+  for (let i = 0; i < 3; i++) {
+    await refresh();
+    assert.equal(runtime.getSnapshot().providers[0].status, 'unavailable');
+  }
+  assert.equal(usageCalls, 2);
+  assert.equal(events.filter(event => event.type === 'retry-scheduled').length, 3);
+  failing = false;
+  const recovery = new Promise(resolve => { recovered = resolve; });
+  t.mock.timers.tick(600_000);
+  await recovery;
+  assert.equal(usageCalls, 3);
+  assert.equal(runtime.getSnapshot().providers[0].status, 'ok');
+});
+
+test('desktop CLI missing executable stays not configured during cooldown', async t => {
+  const { fetchAntigravityLimits } = require('../../src/shared/providers/antigravity/limits');
+  const { service, deps } = quotaFixture(t);
+  fs.unlinkSync(path.join(deps.env.HOME, process.platform === 'win32' ? 'agy.exe' : 'agy'));
+  const options = { antigravityQuotaSource: 'cli' };
+  for (let i = 0; i < 3; i++) {
+    const row = await fetchAntigravityLimits(options, { ...deps, antigravityCliQuota: service.readQuota });
+    assert.equal(row.status, 'notConfigured');
+  }
 });
 
 test('desktop CLI quota opt-out skips all launches including saved accounts', async t => {
