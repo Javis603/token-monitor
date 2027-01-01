@@ -58,7 +58,7 @@ function renderCursorStatus() {
   document.getElementById('cursorKeychainRow')?.classList.toggle('hidden', !showKeychain);
   if (input) {
     if (!keychainBusy) input.checked = enabled;
-    // Discovery may itself be waiting for Keychain. Keep revocation reachable.
+    // Discovery may itself be waiting for an import. Keep revocation reachable.
     input.disabled = keychainBusy || (state.cursorAccount.busy && !input.checked);
   }
   const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
@@ -106,7 +106,7 @@ async function refreshCursorStatus({ force = false, discover = false } = {}) {
   state.cursorAccount = { ...state.cursorAccount, error: '', busy: true };
   renderCursorStatus();
   try {
-    // The first discovery can wait on a Keychain prompt before any account
+    // The first discovery can wait on an import before any account
     // status exists. Show the local opt-out before starting that request.
     if (discover && !state.cursorAccount.status) {
       const enabled = await window.tokenMonitor.cursor.isKeychainEnabled();

@@ -114,3 +114,11 @@ test('the subscription editor mounts Settings first, and leaves it closed', () =
   assert.equal(seen, 'plan,true,open');
   assert.doesNotMatch(sourceOf(functionNode('mountSettings')), /settingsPanel|settings-open/);
 });
+
+test('lazy Settings translates Cursor desktop import for the host platform before binding the switch', () => {
+  assert.match(markup, /for="cursorKeychainInput"[^>]+data-i18n="settings\.cursor\.keychain"/);
+  assert.match(markup, /id="cursorKeychainNote"[^>]+data-i18n="settings\.cursor\.keychainNote"/);
+  assert.equal(html.slice(0, start).includes('id="cursorKeychainInput"'), false);
+  const mount = sourceOf(functionNode('mountSettings'));
+  assert.match(mount, /i18n\.applyTranslations\(markup\.content, currentLocale\(\), state\.appInfo\?\.platform\);\s*markup\.replaceWith\(markup\.content\);[\s\S]*setupCursorAccountUI\(\);/);
+});
