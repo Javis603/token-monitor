@@ -833,8 +833,10 @@ const cardInnerMotion = surface === 'bubble' ? (() => {
   return { clear, reset, settledDelta, capture, keepGhosts, play, placement };
 })() : null;
 
+const isPluginProvider = id => typeof window.TokenMonitorLimitProviders?.isPluginLimitModuleId === 'function'
+  && window.TokenMonitorLimitProviders.isPluginLimitModuleId(String(id || ''));
 const dockHistory = surface === 'bubble' && bridge.readLimitHistory ? {
-  key: provider => LIMIT_PROVIDER_IDS.includes(provider.provider)
+  key: provider => LIMIT_PROVIDER_IDS.includes(provider.provider) || isPluginProvider(provider.provider)
     ? window.TokenMonitorLimitsHistoryIdentity.historyRowKey(provider) : null,
   activeKey: () => inlineHistory?.data.key,
   switchImmediately: false,

@@ -144,7 +144,7 @@ For a module named `OpenAI`, this shows `API credits` / `83% left`, a native bar
 
 For percent mode, `limit` must be a finite, positive, real allowance and `remaining` must lie between zero and that allowance. The host derives both percentages and the used-money numerator from these amounts, ignoring supplied percentages. It never infers a denominator from observed spend or lifetime grants. Authors must supply only a reconciled applicable total. Unknown, zero, negative or inconsistent totals fall back to the true remaining balance without a percentage, meter or ratio; zero remaining with a positive total is a valid 0% left / 100% used reading. `showMeter: false` also selects this fallback. Use `limit: null` when unknown. The expiry boundary remains an expiry in either layout.
 
-`host.call('limits.read')` returns captured `{modules, providers}` from this desktop registry without starting collection. This formal read is available to active plugin UI/backends; it contains no credentials. Native consumers use the same runtime service, independent of the selected Hub data source. Plugin quota records do not enter DeviceRecord, Hub/Worker wire data, iCloud sync, quota history or alerts in this phase.
+`host.call('limits.read')` returns captured `{modules, providers}` from this desktop registry without starting collection. This formal read is available to active plugin UI/backends; it contains no credentials. Native consumers use the same runtime service, independent of the selected Hub data source. Plugin quota records do not enter DeviceRecord, Hub/Worker wire data, iCloud sync or alerts in this phase. They do join this desktop's local quota history (the native quota-history card), which is local tool state and is not uploaded.
 
 Sampling reuses `LimitsRuntime`: fixed/adaptive scheduling, bounded concurrency, finite deadlines, last-good/attempt retention, retry cooldowns and latest-wins cancellation. Only enabled selected modules with native visibility demand sample. The initial main Limits owner releases demand while Settings overlays it, while collapsed into Floating Bubble, or while the native window/document is hidden. Settings retains captured readings without quota polling; reopening visible main Limits resumes sampling. Local token usage does not request a refresh. Multiple native owners share the registry/runtime; the initial owner is the main Limits view. The last owner leaving stops scheduling and fences late data; a later reveal starts a fresh sample. Backend calls retain the existing manager's finite deadline and process lifetime rules.
 
@@ -234,7 +234,7 @@ This unpublished experimental API intentionally replaces `connection: 'openai'` 
 
 | Surface | Native quota support |
 | --- | --- |
-| Main Limits and AI tool quota settings | Native windows, details, selection and mixed ordering |
+| Main Limits and AI tool quota settings | Native windows, details, selection, mixed ordering and the native quota-history card |
 | Home overview | Native compact quota rows, provider visibility and ordering |
 | Edge Dock rail and retained card | Module items in the existing composer; native rings, balances and detailed cards |
 | Notch Limits page and summary | Module items and native quota layouts, including summary/custom bitmap sources |
@@ -244,4 +244,4 @@ Declare a module once; these surfaces use its namespaced identity, readings, ico
 
 Visible quota surfaces share the same sampler. Home/Notch quota pages, quota summaries and Tray/Bubble quota layouts add demand; hidden surfaces, Settings and token/cost-only layouts do not. Turning off the global quota switch or the plugin stops its sampling. Existing author DOM views remain available through their declared placements; they are independent of native module items.
 
-Main navigation/content and the responsive main-window layout remain distinct from the screen-edge rail/card. Plugin quota records stay desktop-local: they do not enter Hub subscriptions, synced device records, history, alerts or macOS Widget snapshots.
+Main navigation/content and the responsive main-window layout remain distinct from the screen-edge rail/card. Plugin quota records stay desktop-local: they do not enter Hub subscriptions, synced device records, alerts or macOS Widget snapshots. Their observations are recorded in the local quota-history database with the same retention as built-in providers, so plugin quota rows open the native quota-history card on the main Limits page and in Edge Dock.

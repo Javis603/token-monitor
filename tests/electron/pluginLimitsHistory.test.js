@@ -1,0 +1,218 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+const usageItems = require("../../src/shared/limits/usageItems");
+const { historyRowKey } = require("../../src/electron/limits/historyIdentity");
+const {
+  createLimitsHistoryStore,
+} = require("../../src/electron/limits/historyStore");
+
+const main = fs.readFileSync(
+  path.join(__dirname, "../../src/electron/main.js"),
+  "utf8",
+);
+const dock = fs.readFileSync(
+  path.join(__dirname, "../../src/electron/renderer/edgeDock/dock.js"),
+  "utf8",
+);
+const payloadSource = main.slice(
+  main.indexOf("async function limitsHistoryPayload("),
+  main.indexOf("\nfunction getLimitsHistoryController("),
+);
+
+const now = Date.now();
+const pluginId = "plugin:sample:credits";
+const pluginRow = (remaining, at = now) => ({
+  provider: pluginId,
+  status: "ok",
+  updatedAt: new Date(at).toISOString(),
+  planLabel: "Plus",
+  windows: [
+    {
+      kind: "billing",
+      metric: "credits",
+      label: "API credits",
+      creditsDisplay: "percent",
+      remaining,
+      limit: 100,
+      currency: "USD",
+      resetsAt: new Date(at + 86400_000).toISOString(),
+      windowMinutes: 1440,
+    },
+  ],
+});
+const moduleInfo = {
+  id: pluginId,
+  label: "Sample Credits",
+  presentation: { color: { hex: "#0b7a6e" } },
+};
+const builtIn = {
+  provider: "codex",
+  accountKey: "codex-a",
+  status: "ok",
+  updatedAt: new Date(now).toISOString(),
+  windows: [
+    {
+      kind: "weekly",
+      label: "Weekly",
+      usedPercent: 10,
+      remainingPercent: 90,
+      resetsAt: new Date(now + 86400_000).toISOString(),
+    },
+  ],
+};
+
+function context({
+  stats = [builtIn],
+  plugin = { modules: [moduleInfo], providers: [pluginRow(80)] },
+  store,
+  settings = {},
+} = {}) {
+  const ctx = {
+    latestStats: { limits: { providers: stats } },
+    statsPushSource: null,
+    hubModeGeneration: 0,
+    currentHubStatsIdentity: () => "local",
+    electronPresentationStats: (value) => value,
+    edgeDockHasCurrentManualStats: () => false,
+    pluginRuntime: { limitsSnapshot: () => plugin },
+    accountSlotService: undefined,
+    applyAccountOrder: (records) => records,
+    historyRowKey,
+    getLimitsHistoryStore: () => store,
+    limitsHistoryWindow: usageItems.limitsHistoryWindow,
+    settings: { limitProviderHiddenItems: {}, ...settings },
+    historyWindowHidden: usageItems.isLimitWindowHidden,
+    historyMaskEmail: (value) => value,
+    historyProviderCatalog: [{ id: "codex", label: "Codex" }],
+    historyVendorColors: () => ({ default: "#999999" }),
+    fontSettingsApi: require("../../src/shared/fontSettings"),
+    trayMenuLocale: () => "en",
+    windowsFontContext: (locale) => ({
+      platform: "win32",
+      locale,
+      preferredLanguages: ["en"],
+    }),
+    crypto: require("node:crypto"),
+    systemPreferences: {},
+  };
+  vm.runInNewContext(
+    `${payloadSource}; this.read = limitsHistoryPayload;`,
+    ctx,
+  );
+  return ctx;
+}
+
+function tempStore(t) {
+  const os = require("node:os");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-history-"));
+  const store = createLimitsHistoryStore(
+    path.join(directory, "history.sqlite"),
+  );
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  return store;
+}
+
+test("plugin quota rows read the native history payload with module label and color", async (t) => {
+  const store = tempStore(t);
+  await store.record("local", { providers: [builtIn, pluginRow(80)] });
+  const ctx = context({ store });
+  const key = historyRowKey(pluginRow(80));
+  const result = await ctx.read(key);
+  assert.ok(result, "plugin row resolves a history payload");
+  assert.equal(result.provider, pluginId);
+  assert.equal(result.label, "Sample Credits");
+  assert.equal(result.color, "#0b7a6e");
+  assert.equal(result.windows.length, 1);
+  assert.equal(result.windows[0].window.metric, "credits");
+  assert.equal(
+    Math.round(result.windows[0].points.at(-1).value),
+    20,
+    "used-percentage history stream recorded for the plugin row",
+  );
+  // Built-in rows keep their own lookup.
+  const builtInResult = await ctx.read(historyRowKey(builtIn));
+  assert.equal(builtInResult.label, "Codex");
+  // Unknown keys still return null.
+  assert.equal(await ctx.read('["missing"]'), null);
+});
+
+test("plugin quota history updates when a newer plugin snapshot supersedes the pending read", async () => {
+  let releaseQuery;
+  const pendingStore = {
+    query: (_scope, provider) =>
+      new Promise((resolve) => {
+        releaseQuery = () =>
+          resolve({
+            persistent: true,
+            windows: [{ key: "k", window: provider.windows[0], points: [] }],
+          });
+      }),
+  };
+  const key = historyRowKey(pluginRow(80));
+  // Superseded by a newer plugin quota snapshot: ask the card to refresh.
+  const ctx = context({ store: pendingStore });
+  const pending = ctx.read(key);
+  ctx.pluginRuntime = {
+    limitsSnapshot: () => ({
+      modules: [moduleInfo],
+      providers: [pluginRow(70)],
+    }),
+  };
+  releaseQuery();
+  assert.equal(
+    await pending,
+    undefined,
+    "superseded plugin read asks the card to refresh",
+  );
+  // The plugin row disappeared from the snapshot: close the card.
+  const ctx2 = context({ store: pendingStore });
+  const pending2 = ctx2.read(key);
+  ctx2.pluginRuntime = {
+    limitsSnapshot: () => ({ modules: [moduleInfo], providers: [] }),
+  };
+  releaseQuery();
+  assert.equal(await pending2, null, "removed plugin row closes the card");
+});
+
+test("Edge Dock history key accepts plugin module rows alongside built-ins", () => {
+  const start = dock.indexOf("const isPluginProvider");
+  const end = dock.indexOf(
+    "\n  activeKey: () => inlineHistory?.data.key,",
+    start,
+  );
+  assert.ok(start > 0 && end > start, "dockHistory key block exists");
+  const source = dock.slice(start, end) + "\n  activeKey: () => null\n} : null;";
+  const context = vm.createContext({
+    LIMIT_PROVIDER_IDS: ["codex"],
+    surface: "bubble",
+    bridge: { readLimitHistory() {} },
+    window: {
+      TokenMonitorLimitProviders: {
+        isPluginLimitModuleId: (value) =>
+          /^plugin:[a-z0-9][a-z0-9-]{1,39}:[a-z][a-z0-9-]{0,31}$/.test(value),
+      },
+      TokenMonitorLimitsHistoryIdentity: {
+        historyRowKey: (provider) => JSON.stringify([provider.provider]),
+      },
+    },
+  });
+  vm.runInContext(`${source}\nthis.keyOf = dockHistory.key;`, context);
+  assert.equal(context.keyOf({ provider: "codex" }), '["codex"]');
+  assert.equal(
+    context.keyOf({ provider: pluginId }),
+    JSON.stringify([pluginId]),
+  );
+  assert.equal(
+    context.keyOf({ provider: "plugin:other:credits" }),
+    '["plugin:other:credits"]',
+  );
+  assert.equal(context.keyOf({ provider: "unknown" }), null);
+});
