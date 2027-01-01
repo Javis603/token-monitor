@@ -1044,7 +1044,8 @@ test('explicit CLI removal clears only the removed quota when live identity is u
 
 test('desktop CLI quota backs off after repeated failures and retries after ten minutes', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
-  const { service, deps, tokenFile } = quotaFixture(t);
+  const { service, deps: fixtureDeps, tokenFile } = quotaFixture(t);
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
   let launches = 0;
   const broken = { ...deps, execFile(_command, _args, _options, callback) {
     launches++;
@@ -1053,7 +1054,7 @@ test('desktop CLI quota backs off after repeated failures and retries after ten 
   } };
   for (let i = 0; i < 2; i++) await assert.rejects(service.readQuota(broken, true), /signed out/);
   t.mock.timers.tick(599999);
-  await assert.rejects(service.readQuota(broken, true), { status: 'unavailable' });
+  await assert.rejects(service.readQuota(broken, true), /signed out/);
   assert.equal(launches, 2);
   t.mock.timers.tick(1);
   writePrivateJsonAtomic(tokenFile, login('a@example.test'));
@@ -1062,67 +1063,56 @@ test('desktop CLI quota backs off after repeated failures and retries after ten 
   assert.equal((await service.readQuota(deps)).accountEmail, 'a@example.test');
 });
 
-test('desktop CLI cooldown retains unavailable status and automatic retry without cached quota', async t => {
-  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
-  const { service, deps, tokenFile } = quotaFixture(t);
+test('a failing live login backs off without delaying saved accounts', async t => {
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  await add('b@example.test');
   writePrivateJsonAtomic(tokenFile, login('a@example.test'));
-  let usageCalls = 0;
-  let failing = true;
-  const execFile = deps.execFile;
+  let liveChecks = 0;
   deps.execFile = (command, args, options, callback) => {
-    if (args[0] === 'usage') {
-      usageCalls++;
-      if (failing) {
-        queueMicrotask(() => callback(null, JSON.stringify({ status: 'SUCCESS', command: { data: { groups: [] } } })));
-        return { kill() {} };
-      }
-    }
-    return execFile(command, args, options, callback);
+    if (options.env.HOME !== deps.env.HOME || !args.includes('usage')) return fixtureDeps.execFile(command, args, options, callback);
+    liveChecks++;
+    queueMicrotask(() => callback(new Error('live login failed')));
+    return { kill() {} };
   };
-  const events = [];
-  let recovered;
-  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
-    ...deps, autoStart: false, antigravityCliQuota: service.readQuota,
-    retryBaseMs: 600_000, retryMaxMs: 600_000, random: () => 0.999999999,
-    onEvent(event) {
-      events.push(event);
-      if (event.type === 'probe-finish' && !failing) recovered?.();
-    }
-  });
-  t.after(() => runtime.stop());
-  const refresh = () => runtime.refresh({ provider: 'antigravity' }, 'settings-change');
-  for (let i = 0; i < 3; i++) {
-    await refresh();
-    assert.equal(runtime.getSnapshot().providers[0].status, 'unavailable');
+  for (let i = 0; i < 5; i++) {
+    const [live, saved] = await service.readQuota(deps, true);
+    assert.deepEqual(live, { accountEmail: 'a@example.test', windows: [] });
+    assert.equal(saved.accountEmail, 'b@example.test');
+    assert.equal(saved.windows[0].remainingFraction, 0.8);
   }
-  assert.equal(usageCalls, 2);
-  assert.equal(events.filter(event => event.type === 'retry-scheduled').length, 3);
-  failing = false;
-  const recovery = new Promise(resolve => { recovered = resolve; });
-  t.mock.timers.tick(600_000);
-  await recovery;
-  assert.equal(usageCalls, 3);
-  assert.equal(runtime.getSnapshot().providers[0].status, 'ok');
+  assert.equal(liveChecks, 2);
 });
 
-test('desktop CLI missing executable stays not configured during cooldown', async t => {
-  const { fetchAntigravityLimits } = require('../../src/shared/providers/antigravity/limits');
-  const { service, deps } = quotaFixture(t);
-  fs.unlinkSync(path.join(deps.env.HOME, process.platform === 'win32' ? 'agy.exe' : 'agy'));
-  const options = { antigravityQuotaSource: 'cli' };
-  for (let i = 0; i < 3; i++) {
-    const row = await fetchAntigravityLimits(options, { ...deps, antigravityCliQuota: service.readQuota });
-    assert.equal(row.status, 'notConfigured');
-  }
+test('a confirmed logout refreshes saved accounts even while the live CLI backs off', async t => {
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, { auth_method: 'unsupported' });
+  for (let i = 0; i < 3; i++) await assert.rejects(service.readQuota(deps, true), /unsupported login/);
+  fs.unlinkSync(tokenFile);
+  const [row] = await service.readQuota(deps, true);
+  assert.equal(row.accountEmail, 'b@example.test');
+  assert.equal(row.windows[0].remainingFraction, 0.8);
 });
 
-test('desktop CLI quota opt-out skips all launches including saved accounts', async t => {
-  const { service, deps, add } = quotaFixture(t);
-  await add('a@example.test');
-  deps.env.TOKEN_MONITOR_DISABLE_AGY_QUOTA = '1';
-  let launches = 0;
-  deps.execFile = () => { launches++; throw new Error('unexpected launch'); };
-  for (const saved of [false, true]) assert.equal(await service.readQuota(deps, saved), null);
-  assert.equal(launches, 0);
+test('a live check stopped by an account change does not count toward the cooldown', async t => {
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  const b = await add('b@example.test');
+  const a = await add('a@example.test');
+  for (const target of [b, a, b]) {
+    const running = Promise.withResolvers();
+    const hanging = { ...deps, execFile(command, args, options, callback) {
+      if (!args.includes('usage')) return fixtureDeps.execFile(command, args, options, callback);
+      running.resolve();
+      return { kill: () => queueMicrotask(() => callback(new Error('killed'))) };
+    } };
+    const quota = assert.rejects(service.readQuota(hanging), { name: 'AbortError' });
+    await Promise.race([running.promise, quota]);
+    assert.ok((await service.switchTo(target)).ok);
+    await quota;
+  }
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).id_token_email, 'b@example.test');
+  assert.equal((await service.readQuota(deps)).accountEmail, 'b@example.test');
 });

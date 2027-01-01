@@ -3,16 +3,14 @@
 
 const path = require('node:path');
 const { accountId, isolatedEnvironment } = require('./cliHomes');
-const { findAgy, readAntigravityCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
+const { findAgy, readAntigravityCliQuota, readLiveCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
 const { accountKey } = require('../../../shared/providers/antigravity/oauth');
-const { errorWithStatus, providerStatusFromError } = require('../../../shared/limits/providerHelpers');
 const { credentialError, createCliCredentialStore, parseCliCredential } = require('./cliCredentials');
 
 /** @typedef {NonNullable<Parameters<typeof readAntigravityCliQuota>[0]>} QuotaDeps */
 /** @typedef {import('./cliHomes').CliCredential} CliCredential */
 /** @typedef {ReturnType<typeof createCliCredentialStore>} CliCredentialStore */
 
-const CLI_RETRY_MS = 10 * 60_000;
 const CLI_BATCH_SIZE = 3;
 const ERROR_CODES = ['cliNoLogin', 'cliSignedOut', 'cliStoreUnavailable', 'cliLoginChanged', 'cliAccountMissing', 'cliMissing',
   'credentialStorageUnavailable', 'loginFailed', 'TIMEOUT'];
@@ -34,9 +32,6 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
   const probes = new Map();
   /** @type {AbortController | undefined} */
   let signingIn;
-  let liveFailures = 0;
-  let retryAt = 0;
-  let liveFailureStatus = 'notConfigured';
 
   // Account changes run one at a time.
   /** @template T @param {() => Promise<T>} operation */
@@ -69,9 +64,6 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
     const pending = [...probes.values()];
     for (const controller of probes.keys()) controller.abort();
     await Promise.allSettled(pending);
-    liveFailures = 0;
-    retryAt = 0;
-    liveFailureStatus = 'notConfigured';
   }
 
   async function liveEmail() {
@@ -163,7 +155,7 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
     const shared = { ...deps, env, resolveLimitsCliEnv: undefined, capabilities: { signal: deps.signal } };
     const live = await loginStore.read().catch(() => null);
     const pending = live?.contents === null ? null
-      : probe(deps.signal, signal => readAntigravityCliQuota({ ...shared, signal }));
+      : probe(deps.signal, signal => readLiveCliQuota({ ...shared, signal }));
     pending?.catch(() => {});
     let email = parseCliCredential(live?.contents)?.email;
     if (pending && !email) {
@@ -204,40 +196,12 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
     },
     async readQuota(/** @type {QuotaDeps} */ deps, includeSaved = false) {
       await idle();
-      deps.signal?.throwIfAborted();
-      if ((deps.env?.TOKEN_MONITOR_DISABLE_AGY_QUOTA ?? process.env.TOKEN_MONITOR_DISABLE_AGY_QUOTA) === '1') return null;
       /** @type {string[]} */
       let accounts = [];
       // Without the saved list the live CLI can still be read.
       if (includeSaved) try { accounts = enabledEmails(); } catch { /* live only */ }
       if (accounts.length) return readProfiles(deps, accounts);
-      // A failed live login must never block independent saved profiles.
-      if (Date.now() < retryAt) {
-        // A deferred failed probe is not a missing or unsupported CLI.
-        // Preserve the failure status so the limits runtime keeps retrying.
-        if (liveFailureStatus !== 'notConfigured') {
-          throw errorWithStatus(liveFailureStatus, 'Antigravity CLI quota retry deferred');
-        }
-        return null;
-      }
-      return probe(deps.signal, async signal => {
-        let succeeded = false;
-        let failureStatus = 'notConfigured';
-        try {
-          const reading = await readAntigravityCliQuota({ ...deps, signal });
-          succeeded = !!reading;
-          return reading;
-        } catch (error) {
-          failureStatus = providerStatusFromError(error);
-          throw error;
-        } finally {
-          if (!signal.aborted) {
-            liveFailureStatus = failureStatus;
-            liveFailures = succeeded ? 0 : liveFailures + 1;
-            retryAt = liveFailures >= 2 ? Date.now() + CLI_RETRY_MS : 0;
-          }
-        }
-      });
+      return probe(deps.signal, signal => readLiveCliQuota({ ...deps, signal }));
     },
     async state(savedOnly = false) {
       try {

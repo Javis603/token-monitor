@@ -72,6 +72,10 @@ const COOLDOWN_BYPASS_REASONS = new Set([
   'system-account-switch'
 ]);
 
+// A refresh the user asked for. It waits out a provider's rate limit, but not a
+// backoff the provider module imposed on a local source by itself.
+const USER_REFRESH_REASONS = new Set(['manual', 'account-panel']);
+
 function cloneValue(value) {
   if (Array.isArray(value)) return value.map(cloneValue);
   if (!value || typeof value !== 'object') return value;
@@ -1020,7 +1024,12 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       return Promise.resolve({ superseded: true, reason: 'disabled' });
     }
     const lane = laneFor(provider);
-    if (bypassesProviderCooldown(reason)) {
+    const bypass = bypassesProviderCooldown(reason);
+    // Cleared on request rather than at dispatch, so a newer automatic refresh
+    // that supersedes this one still probes.
+    const endedLocalBackoff = (bypass || USER_REFRESH_REASONS.has(reason))
+      && limitProviderEntry(provider)?.limits.endLocalBackoff?.(providerRuntimeState);
+    if (bypass || endedLocalBackoff) {
       resetRetryPolicy(lane);
     } else if (lane.retryNotBefore > now()) {
       scheduleRetryTimer(lane);

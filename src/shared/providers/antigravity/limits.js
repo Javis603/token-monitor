@@ -5,7 +5,7 @@ const { mergedOwnerAccounts } = require('../../limits/ownerAccountSlots');
 // this folder. Reached through providerFetchers() in src/shared/limits/collector.js.
 
 const antigravityOAuth = require('./oauth');
-const { readAntigravityCliQuota } = require('./cliQuota');
+const { endLiveCliBackoff, readLiveCliQuota } = require('./cliQuota');
 const { cliDeviceKey } = require('./cliDeviceKey');
 const { antigravityReadsCli, normalizeAntigravityQuotaSource } = require('./quotaSource');
 const antigravityProbe = require('./probe');
@@ -194,7 +194,7 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
     try {
       const cli = deps.antigravityCliQuota
         ? await deps.antigravityCliQuota(deps, quotaSource === 'cli')
-        : await readAntigravityCliQuota(deps);
+        : await readLiveCliQuota(deps);
       if (Array.isArray(cli)) {
         const rows = cli.map(snapshot => mapAntigravitySnapshot(snapshot, { nowMs, source: 'cli', deviceId: options.deviceId }));
         const keys = new Set(rows.map(row => row.accountKey));
@@ -309,5 +309,6 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
 
 module.exports = {
   commitAcceptedReading,
+  endLocalBackoff: endLiveCliBackoff,
   fetchAntigravityLimits
 };
