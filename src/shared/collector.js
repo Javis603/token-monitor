@@ -2094,15 +2094,11 @@ function startCollector(options) {
   const withoutSync = (selection, kind) => selection === true
     ? SELF_SYNC_KINDS.filter(client => client !== kind)
     : Array.isArray(selection) ? selection.filter(client => client !== kind) : selection;
-  // A tick already forcing these clients has paid for that remote round. A
-  // later click folded into the follow-up scan must not start another one.
-  const forceSelfSyncCovered = (active, incoming) => {
-    if (incoming == null || incoming === false) return true;
-    if (active === true) return true;
-    if (incoming === true) return false;
-    if (!Array.isArray(incoming) || incoming.length === 0) return true;
-    return Array.isArray(active) && incoming.every((kind) => active.includes(kind));
-  };
+  // The in-flight tick already pays for these clients' remote round, so a
+  // refresh folded into its follow-up scan forces only the rest.
+  const withoutInFlightSync = selection => SELF_SYNC_KINDS
+    .filter(client => selfSyncSelected(inFlightForceSelfSync, client))
+    .reduce((rest, client) => withoutSync(rest, client), selection);
   let publishedCursorRevision = trackedClients.has('cursor') ? -1 : 0;
   const cursorSource = trackedClients.has('cursor') ? createCursorUsageSource({
     signal: runtimeSignal,
@@ -2642,7 +2638,11 @@ function startCollector(options) {
         // Both selections name clients whose pending source event this tick has
         // already consumed — the queue's drain for one, its acknowledgement for
         // the other — so either is a legitimate restore.
-        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(retryableSourceSync, kind),
+        onSelfSyncFailed: (kind) => {
+          // A later refresh may retry a client this tick failed to sync.
+          inFlightForceSelfSync = withoutSync(inFlightForceSelfSync, kind);
+          sourceSyncQueue.restore(retryableSourceSync, kind);
+        },
         targetClients,
         recovered,
         hasBlockedClients,
@@ -3121,10 +3121,7 @@ function startCollector(options) {
       // force the same import again or acknowledge newer source events.
       const forceSelfSync = selfSyncThrottle.syncStatus('antigravity').state === 'pending'
         ? withoutSync(tickOptions.forceSelfSync, 'antigravity') : tickOptions.forceSelfSync;
-      if (!forceSelfSyncCovered(inFlightForceSelfSync, forceSelfSync)
-        && !forceSelfSyncCovered(pendingForceSelfSync, forceSelfSync)) {
-        pendingForceSelfSync = mergeSelfSyncSelection(pendingForceSelfSync, forceSelfSync);
-      }
+      pendingForceSelfSync = mergeSelfSyncSelection(pendingForceSelfSync, withoutInFlightSync(forceSelfSync));
       pendingSourceSelfSync = mergeSelfSyncSelection(pendingSourceSelfSync, tickOptions.sourceSelfSync);
       pendingTodayOnly = pendingTodayOnly === null
         ? Boolean(tickOptions.todayOnly)

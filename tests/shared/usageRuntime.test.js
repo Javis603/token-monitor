@@ -422,6 +422,83 @@ test('a manual refresh queued behind an ordinary tick still forces a self-sync',
   }
 });
 
+async function startForcedSyncRuntime(runAntigravitySync) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-forced-sync-'));
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const updates = [];
+  let scans = 0;
+  let gate = null;
+  const runtime = startCollector({
+    clients: 'antigravity',
+    allTimeSince: '2024-01-01',
+    commandTimeoutMs: 1000,
+    deviceId: 'usage-runtime',
+    intervalMs: 60000,
+    watchEnabled: false,
+    historyEnabled: false,
+    homeDir: home,
+    runTokscale: async () => {
+      scans += 1;
+      if (gate) await gate;
+      return emptyTokscaleResult();
+    },
+    runAntigravitySync,
+    onUpdate: (summary, reason) => updates.push({ summary, reason })
+  });
+  await waitFor(() => updates.length >= 1);
+  return {
+    // Hold the first refresh in its scan, after its self-sync has settled.
+    async refreshTwice(first, second) {
+      const scansBefore = scans;
+      let release;
+      gate = new Promise((resolve) => { release = resolve; });
+      const ticks = [runtime.tick('manual', { forceSelfSync: first })];
+      await waitFor(() => scans > scansBefore);
+      ticks.push(runtime.tick('manual', { forceSelfSync: second }));
+      gate = null;
+      release();
+      await Promise.all(ticks);
+    },
+    stop() {
+      runtime.stop();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  };
+}
+
+test('a coalesced manual refresh retries a forced self-sync that failed', async () => {
+  let syncs = 0;
+  let failNext = false;
+  const harness = await startForcedSyncRuntime(async () => {
+    syncs += 1;
+    if (!failNext) return;
+    failNext = false;
+    throw new Error('antigravity unavailable');
+  });
+  try {
+    const syncsAfterStartup = syncs;
+    failNext = true;
+    await harness.refreshTwice(true, true);
+    assert.equal(syncs, syncsAfterStartup + 2);
+  } finally {
+    harness.stop();
+  }
+});
+
+test('a full refresh does not repeat a targeted self-sync already in flight', async () => {
+  let syncs = 0;
+  const harness = await startForcedSyncRuntime(async () => { syncs += 1; });
+  try {
+    const syncsAfterStartup = syncs;
+    await harness.refreshTwice(['antigravity'], true);
+    assert.equal(syncs, syncsAfterStartup + 1);
+    await harness.refreshTwice(['cursor'], true);
+    assert.equal(syncs, syncsAfterStartup + 2, 'a client the first refresh did not sync is still forced');
+  } finally {
+    harness.stop();
+  }
+});
+
 test('coalesced targeted refreshes preserve the union of their clients', async () => {
   const scans = [];
   const updates = [];
