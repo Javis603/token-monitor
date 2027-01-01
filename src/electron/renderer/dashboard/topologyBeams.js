@@ -402,9 +402,11 @@
 
     function destroy() {
       destroyed = true;
-      stop(true);
+      stop();
       observer?.disconnect();
       edges = [];
+      // Resetting the size frees the bitmap even while the canvas stays mounted.
+      canvas.width = canvas.height = 0;
     }
 
     return { canvas, update, stop, destroy, draw };

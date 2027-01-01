@@ -3178,7 +3178,9 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (canvas && canvas !== existingCanvas && typeof ResizeObserver === 'function') {
     topologyResizeObserver?.disconnect();
     topologyResizeObserver = new ResizeObserver(() => {
-      if (state.stageView === 'flow' && state.flowView) layoutTopologyLinks(state.flowView);
+      // Hidden by another view or tab. The next layout creates the beams again.
+      if (!canvas.clientWidth) destroyTopologyBeams();
+      else if (state.stageView === 'flow' && state.flowView) layoutTopologyLinks(state.flowView);
     });
     topologyResizeObserver.observe(canvas);
   }
@@ -3229,9 +3231,8 @@ function ensureSkylineController() {
     }
   });
   if (skylineController && typeof ResizeObserver === 'function' && !skylineResizeObserver) {
-    skylineResizeObserver = new ResizeObserver(() => {
-      if (state.stageView === '3d' && state.tab === 'activity') skylineController?.resize?.();
-    });
+    // Also runs when the stage is hidden or shown, to release or repaint the canvas.
+    skylineResizeObserver = new ResizeObserver(() => skylineController?.resize?.());
     skylineResizeObserver.observe(els.skylineCanvasHost);
   }
   return skylineController;
