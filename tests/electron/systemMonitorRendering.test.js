@@ -176,15 +176,21 @@ test('sensor and expanded chart updates preserve the process list until the next
     icon:()=>el('svg'),readDevice:async()=>({gpu:'GPU',uptime:1}),
     focus:()=>el('div','detail'),selectMetric(){}
   });
-  const local={at:1000,cpu:20,gpu:10},processes=[{pid:1,group:1,name:'App',app:'App',cpu:1}];
+  const local={at:1000,cpu:20,gpu:10,storage:{total:500e9,free:80e9}},processes=[{pid:1,group:1,name:'App',app:'App',cpu:1}];
   panel.update({local,processes,sensors:{gpuPower:1}});
   const root=panel.view(local,1);
   await new Promise(resolve=>setImmediate(resolve));
   const first=()=>root.querySelector('.sm-results').firstChild;
+  assert.equal(root.querySelector('.sm-storage .sm-spec-head').textContent,'storage84%');
   assert.equal(root.querySelector('.sm-table').style.getPropertyValue('--rank'),'green');
   const original=first();
+  panel.view({...local,storage:{total:500e9,free:50e9}},1);
+  assert.equal(root.querySelector('.sm-storage .sm-spec-head').textContent,'storage90%');
+  panel.view({...local,storage:null},1);
+  assert.equal(root.querySelector('.sm-storage'),null);
   panel.update({local,sensors:{gpuPower:2}});
   panel.view(local,1);
+  assert.equal(root.querySelector('.sm-storage .sm-spec-head').textContent,'storage84%');
   assert.match(root.textContent,/2\.0 W/);
   assert.ok(first()===original);
   panel.select('sysCpu');

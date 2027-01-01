@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createSampler,rate } = require('../../src/shared/system/sampler');
 const { createReadings,reading } = require('../../src/shared/system/readings');
+const storage = require('../../src/shared/system/storage');
 const { createMonitor } = require('../../src/shared/system/monitor');
 
 /** @typedef {ReturnType<typeof createSampler>} Sampler */
@@ -211,6 +212,26 @@ test('Linux distinguishes missing DRM counters from idle and shared clients', t 
   assert.deepEqual(reader.processes().map(row => row.rates.gpu), [undefined,50,0,0]);
 });
 
+test('storage shares one 30-second deadline across live and storage-only reads',async t=>{
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  const read=t.mock.method(fs.promises,'statfs',async()=>({blocks:100,bavail:32,bsize:1024}));
+  assert.equal(storage.current(),null);
+  assert.deepEqual(storage.poll(),{storage:null,refreshAfterMs:0});
+  await new Promise(resolve=>setImmediate(resolve));
+  const value=storage.current();
+  assert.deepEqual(value,{total:102400,free:32768});
+  now=29999;
+  assert.deepEqual(storage.poll(),{storage:value,refreshAfterMs:1});
+  assert.equal(read.mock.callCount(),1);
+  now=30000;
+  read.mock.mockImplementation(async()=>{throw Error('unavailable');});
+  assert.equal(storage.current(),value);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(storage.poll(),{storage:null,refreshAfterMs:30000});
+  assert.equal(read.mock.callCount(),2);
+});
+
 test('Hub bounds live data, clears stale samples and never retains process fields',()=>{
   const store = createReadings();
   assert.equal(store.put({...data,top:[{name:'private'}],at:-1},0),true);
@@ -224,11 +245,16 @@ test('Hub bounds live data, clears stale samples and never retains process field
   viewed.list(1000);
   assert.equal(viewed.watched(15999),true);
   assert.equal(viewed.watched(16000),false);
+  for (const storage of [{total:1,free:2},{total:1,free:-1},{total:0,free:0},{free:1},{total:1,free:'1'}]) {
+    assert.equal(reading({...data,storage}),null);
+  }
   for (const bad of [{cpu:101},{gpu:NaN},{ram:101},{total:0},{rx:-1},{deviceId:''},{deviceId:[]}]) {
     assert.equal(reading({...data,...bad}),null);
   }
 });
-test('several surfaces share a sample, rankings are on demand and publication requires consent',async()=>{
+test('several surfaces share a sample, rankings are on demand and publication requires consent',async t=>{
+  const capacity={total:500,free:0};
+  const current=t.mock.method(storage,'current',()=>capacity);
   let ranks=0, reads=0;
   /** @type {RequestInit[]} */
   const requests=[];
@@ -243,12 +269,13 @@ test('several surfaces share a sample, rankings are on demand and publication re
   await Promise.all([monitor.snapshot(true),monitor.snapshot(true)]);
   assert.equal(ranks,1);
   assert.equal(requests.length,0);
+  assert.equal(current.mock.callCount(),0);
   config.share=true;
   monitor.configure();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,1);
   assert.ok(typeof requests[0].body === 'string');
-  assert.deepEqual(JSON.parse(requests[0].body),data);
+  assert.deepEqual(JSON.parse(requests[0].body),{...data,storage:capacity});
   assert.equal(requests[0].redirect,'error');
   monitor.close();
 });
@@ -277,6 +304,7 @@ test('a full reader refreshes a cached compact sample and keeps I/O active acros
   assert.equal(demand.at(-1),false,'I/O stops once full readers stop polling');
 });
 test('concurrent full readers and publication upgrade an in-flight compact sample once',async t=>{
+  t.mock.method(storage,'current',()=>null);
   const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
   /** @type {boolean[]} */
   const demand=[];
@@ -467,11 +495,12 @@ test('Node Hub isolates authenticated live readings from stats',async(t)=>{
   const put=(/** @type {object} */ body)=>fetch(base+'system',{headers,method:'PUT',body:JSON.stringify(body)});
   assert.equal((await put({})).status,400);
   assert.equal((await put({...data,extra:'x'.repeat(5000)})).status,413);
-  const first=await put({...data,name:'private'});
+  const capacity={total:1000,free:320};
+  const first=await put({...data,name:'private',storage:{...capacity,path:'private'}});
   assert.equal(first.status,200);
   assert.deepEqual(await first.json(),{ok:true,watched:false});
   const result=await (await fetch(base+'system',{headers})).json();
-  assert.deepEqual(reading(result.devices[0]),data);
+  assert.deepEqual(reading(result.devices[0]),{...data,storage:capacity});
   assert.ok(!JSON.stringify(result).includes('private'));
   assert.deepEqual(await (await put(data)).json(),{ok:true,watched:true});
   assert.deepEqual(hub.getDevices(),[]);

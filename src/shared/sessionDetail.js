@@ -715,6 +715,7 @@ function readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, h
   events.push({
     kind: 'turn',
     timestamp,
+    model: session.model,
     tokens: tokens || emptyTokens(),
     tokensAvailable: Boolean(tokens),
     tools: []

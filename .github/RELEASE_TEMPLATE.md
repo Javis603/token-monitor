@@ -5,40 +5,43 @@
 <!-- app-update-notes:en:start -->
 ### Added
 
-- **Live Flow** shows subagents as branches of their parent session and lists their token usage and the device they run on. (#2384, #2385)
-- When **T3 Code** delegates work to another device, the subagent appears under its parent session. Update both the Hub and the device running the subagent to use this feature. (#2385)
-- You can now check this week’s **community leaderboard** in the app, too. (#2399)
+- **Edge Dock** can now sit on any of the four screen edges. Drag it past a corner to carry it onto the next edge, or choose **Top** or **Bottom** in Settings or the tray menu. (#2455, #2461)
+- **Vercel AI Gateway** limits show your Gateway Credits, Token Pass allowance and 5-hour limit. Add a standard AI Gateway API key in **AI Tool Limits**. (#2234)
+- You can now save several **Antigravity CLI** accounts, see the limits of each one and switch between them from Limits. Reopen running CLI sessions after switching. (#2041)
+- Saved **Antigravity CLI** accounts can also be switched from **Edge Dock** and the tray menu. (#2453)
+- **System monitor** now shows used and available storage in the Dashboard and on Home. You can also add a **Storage** ring to Edge Dock. (#2469)
 
 ### Changed
 
-- **Token Monitor** has a new app icon. (#2345)
-- Automatic **leaderboard** uploads now send changes about every 5 minutes while the board is visible and every 25 minutes in the background. (#2396)
+- Unless you have chosen otherwise, **Edge Dock** and the **Notch Panel** now show the **Antigravity** account your CLI is signed in to instead of the one with the lowest remaining quota. (#2453)
 
 ### Improved
 
-- In **Dashboard Overview**, scroll past the first 12 sessions to see the rest of the selected period. (#2350)
-- In **Live Flow**, running sessions keep their order as usage changes. Expand the chart to see more detail. (#2400, #2403, #2407)
-- The **leaderboard** keeps your scroll position when rankings refresh. (#2367)
-- The **community leaderboard** now transfers less data and makes fewer duplicate requests. (#2367, #2389, #2396)
+- On **Windows**, Token Monitor uses less memory after ten minutes in the background with **Tray-only mode** on and the tray set to **Icon only**. (#2330)
+- Syncing with the **Hub** uses less CPU on both the Hub and your devices when most of the history is unchanged. (#2375)
+- Account names in **AI Tool Limits** settings have more room and stay on one line. (#2459)
+- **Tools** and **Models** on Home keep the decimal in shortened token counts, so 60M now reads 60.0M. (#2406)
 
 ### Fixed
 
-- **T3 Code** sessions waiting for approval or a reply no longer appear to be running. (#2391)
-- Slow **WSL** scans no longer hold up local Windows usage updates. (#2324)
-- **DeepSeek** spending history is preserved when the balance reaches zero. (#2316)
-- Saving a **custom model price** no longer brings back deleted prices or closes a newer draft. (#2320)
-- Finished **Antigravity** subagents no longer appear to be running for up to 10 more minutes. (#2310)
-- The **leaderboard** now counts CC Mirror usage under Claude instead of Other tools. (#2366)
+- The check mark on a finished session no longer flickers on and off while its app or terminal stays open. (#2450)
+- **OpenCode** subagents now appear under their parent session instead of as separate sessions. (#2454)
+- Settings now count automatically detected **Codex** and **WorkBuddy** accounts as connected. (#2402)
+- Text and images in the collapsed **Floating Bubble** are no longer cut off on high-DPI or zoomed displays. (#2456)
+- On **Windows 11**, an open **Edge Dock** card no longer blocks clicks on the apps above and below it. (#2471)
+- On **Windows 11**, the glass background of **Edge Dock** comes back after a failure and flickers much less when you pull the dock off a screen edge. (#2461)
+- On **Windows**, saving settings, credentials or plugin changes now retries when a file is briefly locked instead of failing right away. (#2281)
+- On **Linux** with Wayland, the AppImage no longer leaves an extra process and mount running after launch. (#2414)
 <!-- app-update-notes:en:end -->
 ## Download
 
 > [!NOTE]
 > **Windows:** this release is temporarily not code-signed. Updating from within the app works as usual. For a new install, Microsoft Defender SmartScreen may show "Windows protected your PC". Select **More info**, then **Run anyway**.
 
-- **macOS Apple Silicon** — [Token-Monitor-0.116.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.116.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-x64.dmg)
-- **Windows Installer** — [Token-Monitor-Setup-0.116.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-Setup-0.116.0.exe)
-- **Linux x64** — [Token-Monitor-0.116.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.118.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.118.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-x64.dmg)
+- **Windows Installer** — [Token-Monitor-Setup-0.118.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-Setup-0.118.0.exe)
+- **Linux x64** — [Token-Monitor-0.118.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0.AppImage)
 
 <details>
 <summary><strong>First launch and other notes</strong></summary>
@@ -75,30 +78,33 @@ Tokscale is bundled with this app and updated through Token Monitor releases. Se
 <!-- app-update-notes:zh:start -->
 ### 新增
 
-- **实时流向**以分支形式显示主会话下的子代理，并标出各自的 Tokens 用量和运行设备。 （#2384、#2385）
-- **T3 Code** 分派到其他设备的子代理会归入主会话。请同时更新 Hub 和运行子代理的设备。 （#2385）
-- 现在也可以在 App 的**社区排行榜**查看本周排名。 （#2399）
+- **侧边栏**现在可以停靠在屏幕的任意一边。拖过角落即可移到相邻的一边，也可以在设置或托盘菜单中选择**顶部**或**底部**。 （#2455、#2461）
+- 新增 **Vercel AI Gateway** 额度，可查看 Gateway Credits、Token Pass 额度和 5 小时限额。在 **AI 工具额度**中添加标准 AI Gateway API 密钥即可使用。 （#2234）
+- 现在可以保存多个 **Antigravity CLI** 账号，在额度页查看各账号的额度并直接切换。切换后请重新打开正在运行的 CLI 会话。 （#2041）
+- 已保存的 **Antigravity CLI** 账号也可以从**侧边栏**和托盘菜单切换。 （#2453）
+- **系统监控**现在会在仪表板和主页显示已用和可用的存储空间，也可以在侧边栏添加**存储空间**圆环。 （#2469）
 
 ### 变更
 
-- **Token Monitor** 换上了全新图标。 （#2345）
-- **排行榜**打开时约每 5 分钟自动上传一次用量变化，转到后台后约每 25 分钟上传一次。 （#2396）
+- 如果你没有另行选择，**侧边栏**和**刘海面板**现在会显示 CLI 当前登录的 **Antigravity** 账号，而不是剩余额度最少的账号。 （#2453）
 
 ### 改进
 
-- 在仪表板的**总览**中，可滚动查看所选时段的会话，不再限于前 12 条。 （#2350）
-- 在**实时流向**中，运行中的会话不再随用量变化重新排序。展开图表即可查看更多详情。 （#2400、#2403、#2407）
-- **排行榜**刷新后会保留当前滚动位置。 （#2367）
-- **社区排行榜**减少了不必要的数据传输和重复请求。 （#2367、#2389、#2396）
+- 在 **Windows** 上开启**仅托盘显示**，并将托盘设为**只显示图标**时，Token Monitor 在后台停留十分钟后会占用更少内存。 （#2330）
+- 大部分历史记录没有变化时，与 **Hub** 同步会减少 Hub 和各台设备的 CPU 占用。 （#2375）
+- **AI 工具额度**设置中的账号名称有了更多显示空间，并保持在一行内。 （#2459）
+- 主页的**工具**和**模型**在缩写 Token 数量时会保留小数，例如 60M 现在显示为 60.0M。 （#2406）
 
 ### 修复
 
-- 等待批准或回复的 **T3 Code** 会话不再显示为运行中。 （#2391）
-- **WSL** 扫描较慢时，Windows 本机用量也能及时更新。 （#2324）
-- **DeepSeek** 余额归零后仍会保留消费记录。 （#2316）
-- 保存**自定义模型单价**时，不会再恢复已删除的价格或关闭正在编辑的新草稿。 （#2320）
-- **Antigravity** 子代理结束后，不会再继续显示为运行中长达 10 分钟。 （#2310）
-- **排行榜**现在将 CC Mirror 用量计入 Claude，不再归入其他工具。 （#2366）
+- 应用或终端保持打开时，已完成会话的对勾不再反复消失和出现。 （#2450）
+- **OpenCode** 的子代理现在会归入主会话，不再显示为单独的会话。 （#2454）
+- 设置现在会将自动检测到的 **Codex** 和 **WorkBuddy** 账号计为已连接。 （#2402）
+- 在高 DPI 或缩放显示的屏幕上，收起的**悬浮小窗**不再截断文字和图片。 （#2456）
+- 在 **Windows 11** 上，打开**侧边栏**卡片时，不再挡住对卡片上方和下方其他应用的点击。 （#2471）
+- 在 **Windows 11** 上，**侧边栏**的玻璃背景出错后可以恢复，从屏幕边缘拖离时的闪烁也大幅减少。 （#2461）
+- 在 **Windows** 上保存设置、凭据或插件更改时，如果文件被短暂占用，现在会重试，不再立即失败。 （#2281）
+- 在使用 Wayland 的 **Linux** 上，AppImage 启动后不再残留多余的进程和挂载。 （#2414）
 <!-- app-update-notes:zh:end -->
 
 ## 下载
@@ -106,10 +112,10 @@ Tokscale is bundled with this app and updated through Token Monitor releases. Se
 > [!NOTE]
 > **Windows：** 本版本暂未进行代码签名。应用内更新不受影响。新安装时，Microsoft Defender SmartScreen 可能显示“Windows 已保护你的电脑”，请点击**更多信息**，再点击**仍要运行**。
 
-- **macOS Apple Silicon** — [Token-Monitor-0.116.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.116.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-x64.dmg)
-- **Windows 安装版** — [Token-Monitor-Setup-0.116.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-Setup-0.116.0.exe)
-- **Linux x64** — [Token-Monitor-0.116.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.118.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.118.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-x64.dmg)
+- **Windows 安装版** — [Token-Monitor-Setup-0.118.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-Setup-0.118.0.exe)
+- **Linux x64** — [Token-Monitor-0.118.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0.AppImage)
 
 <details>
 <summary><strong>首次启动与其他说明</strong></summary>
@@ -152,40 +158,43 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:zh-TW:start -->
 ### 新增
 
-- **即時流向**以分支呈現主會話下的子代理，並標示各自的 Tokens 用量與執行裝置。 （#2384、#2385）
-- **T3 Code** 指派到其他裝置的子代理會歸入主會話。請一併更新 Hub 與執行子代理的裝置。 （#2385）
-- 現在也可以在 App 的**社群排行榜**查看本週排名。 （#2399）
+- **側邊欄**現在可以停靠在螢幕的任何一邊。拖過角落即可移到相鄰的一邊，也可以在設定或系統匣選單中選擇**頂部**或**底部**。 （#2455、#2461）
+- 新增 **Vercel AI Gateway** 額度，可查看 Gateway Credits、Token Pass 額度與 5 小時上限。在 **AI 工具額度**加入標準 AI Gateway API 金鑰即可使用。 （#2234）
+- 現在可以儲存多個 **Antigravity CLI** 帳號，在額度頁查看各帳號的額度並直接切換。切換後請重新開啟執行中的 CLI 會話。 （#2041）
+- 已儲存的 **Antigravity CLI** 帳號也可以從**側邊欄**與系統匣選單切換。 （#2453）
+- **系統監控**現在會在儀表板與主頁顯示已用和可用的儲存空間，也可以在側邊欄加入**儲存空間**圓環。 （#2469）
 
 ### 變更
 
-- **Token Monitor** 換上全新圖示。 （#2345）
-- **排行榜**顯示時約每 5 分鐘自動上傳一次用量變化，切到背景後約每 25 分鐘上傳一次。 （#2396）
+- 如果你沒有另外選擇，**側邊欄**與**瀏海面板**現在會顯示 CLI 目前登入的 **Antigravity** 帳號，而不是剩餘額度最少的帳號。 （#2453）
 
 ### 改進
 
-- 在儀表板的**總覽**中，可捲動查看所選時段的會話，不再限於前 12 筆。 （#2350）
-- **即時流向**中執行中的會話不再隨用量變化重新排序。展開圖表即可查看更多細節。 （#2400、#2403、#2407）
-- **排行榜**重新整理後會保留目前的捲動位置。 （#2367）
-- **社群排行榜**減少了不必要的資料傳輸與重複請求。 （#2367、#2389、#2396）
+- 在 **Windows** 開啟**僅托盤顯示**，並將系統匣設為**只顯示圖示**時，Token Monitor 在背景停留十分鐘後會占用更少記憶體。 （#2330）
+- 大部分歷史紀錄沒有變動時，與 **Hub** 同步會減少 Hub 與各台裝置的 CPU 用量。 （#2375）
+- **AI 工具額度**設定中的帳號名稱有了更多顯示空間，並維持在一行內。 （#2459）
+- 主頁的**工具**與**模型**在縮寫 Token 數量時會保留小數，例如 60M 現在顯示為 60.0M。 （#2406）
 
 ### 修復
 
-- 等待核准或回覆的 **T3 Code** 會話不再顯示為執行中。 （#2391）
-- **WSL** 掃描較慢時，Windows 本機用量仍可及時更新。 （#2324）
-- **DeepSeek** 餘額歸零後仍會保留消費紀錄。 （#2316）
-- 儲存**自訂模型單價**時，不會再還原已刪除的價格或關閉正在編輯的新草稿。 （#2320）
-- **Antigravity** 子代理結束後，不會再持續顯示為執行中長達 10 分鐘。 （#2310）
-- **排行榜**現在將 CC Mirror 用量計入 Claude，不再歸入其他工具。 （#2366）
+- 應用程式或終端機保持開啟時，已完成會話的勾號不再反覆消失又出現。 （#2450）
+- **OpenCode** 的子代理現在會歸入主會話，不再顯示為獨立的會話。 （#2454）
+- 設定現在會將自動偵測到的 **Codex** 與 **WorkBuddy** 帳號計為已連線。 （#2402）
+- 在高 DPI 或縮放顯示的螢幕上，收合的**懸浮小窗**不再截斷文字與圖片。 （#2456）
+- 在 **Windows 11** 上，開啟**側邊欄**卡片時，不再擋住對卡片上方與下方其他應用程式的點擊。 （#2471）
+- 在 **Windows 11** 上，**側邊欄**的玻璃背景出錯後可以恢復，從螢幕邊緣拖離時的閃爍也大幅減少。 （#2461）
+- 在 **Windows** 上儲存設定、憑證或外掛變更時，如果檔案被短暫占用，現在會重試，不再立即失敗。 （#2281）
+- 在使用 Wayland 的 **Linux** 上，AppImage 啟動後不再殘留多餘的程序與掛載。 （#2414）
 <!-- app-update-notes:zh-TW:end -->
 
 ## 下載
 
 > **Windows：** 本版本暫未進行程式碼簽章。應用程式內更新不受影響。新安裝時，Microsoft Defender SmartScreen 可能顯示「Windows 已保護您的電腦」，請點選**其他資訊**，再點選**仍要執行**。
 
-- **macOS Apple Silicon** — [Token-Monitor-0.116.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.116.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-x64.dmg)
-- **Windows 安裝版** — [Token-Monitor-Setup-0.116.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-Setup-0.116.0.exe)
-- **Linux x64** — [Token-Monitor-0.116.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.118.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.118.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-x64.dmg)
+- **Windows 安裝版** — [Token-Monitor-Setup-0.118.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-Setup-0.118.0.exe)
+- **Linux x64** — [Token-Monitor-0.118.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0.AppImage)
 
 </details>
 
@@ -199,40 +208,43 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:ko:start -->
 ### 추가
 
-- **실시간 흐름**에서 상위 세션에 연결된 하위 에이전트별로 토큰 사용량과 실행 기기를 볼 수 있습니다. (#2384, #2385)
-- **T3 Code**가 다른 기기에 맡긴 작업도 상위 세션 아래에 표시됩니다. Hub와 하위 에이전트를 실행하는 기기를 모두 업데이트하세요. (#2385)
-- 앱의 **커뮤니티 순위표**에서도 이번 주 순위를 확인할 수 있습니다. (#2399)
+- **가장자리 도크**를 화면의 네 가장자리 어디에나 둘 수 있습니다. 모서리를 지나 드래그하면 옆 가장자리로 옮겨지며, 설정이나 트레이 메뉴에서 **위쪽** 또는 **아래쪽**을 선택할 수도 있습니다. (#2455, #2461)
+- **Vercel AI Gateway** 한도에서 Gateway Credits, Token Pass 한도, 5시간 한도를 볼 수 있습니다. **AI 도구 한도**에서 표준 AI Gateway API 키를 추가하세요. (#2234)
+- 여러 **Antigravity CLI** 계정을 저장하고, 한도 화면에서 계정별 한도를 확인하며 바로 전환할 수 있습니다. 전환한 뒤에는 실행 중인 CLI 세션을 다시 여세요. (#2041)
+- 저장된 **Antigravity CLI** 계정을 **가장자리 도크**와 트레이 메뉴에서도 전환할 수 있습니다. (#2453)
+- **시스템 모니터**가 대시보드와 홈에 사용 중인 저장 공간과 남은 저장 공간을 표시합니다. 가장자리 도크에 **저장 공간** 링을 추가할 수도 있습니다. (#2469)
 
 ### 변경
 
-- **Token Monitor**의 앱 아이콘이 새로워졌습니다. (#2345)
-- **순위표**를 보는 동안에는 약 5분마다, 백그라운드에서는 약 25분마다 변경된 사용량을 자동으로 업로드합니다. (#2396)
+- 따로 선택하지 않았다면 **가장자리 도크**와 **노치 패널**에 남은 한도가 가장 적은 계정 대신 CLI에 로그인된 **Antigravity** 계정이 표시됩니다. (#2453)
 
 ### 개선
 
-- 대시보드 **개요**에서 세션 목록을 스크롤하면 처음 12개 이후의 세션도 볼 수 있습니다. (#2350)
-- **실시간 흐름**에서 사용량이 바뀌어도 실행 중인 세션의 순서가 유지됩니다. 차트를 펼치면 더 자세히 볼 수 있습니다. (#2400, #2403, #2407)
-- **순위표**가 갱신되어도 스크롤 위치가 유지됩니다. (#2367)
-- **커뮤니티 순위표**에서 불필요한 데이터 전송과 중복 요청을 줄였습니다. (#2367, #2389, #2396)
+- **Windows**에서 **트레이 전용 모드**를 켜고 트레이를 **아이콘만**으로 설정하면, 백그라운드에서 10분이 지난 뒤 Token Monitor의 메모리 사용량이 줄어듭니다. (#2330)
+- 기록 대부분이 그대로일 때 **Hub** 동기화에 드는 CPU 사용량이 Hub와 각 기기에서 모두 줄었습니다. (#2375)
+- **AI 도구 한도** 설정에서 계정 이름이 더 넓게, 한 줄로 표시됩니다. (#2459)
+- 홈의 **도구**와 **모델**에서 줄여 쓴 토큰 수에도 소수점이 유지됩니다. 예를 들어 60M은 이제 60.0M으로 표시됩니다. (#2406)
 
 ### 수정
 
-- 승인이나 답변을 기다리는 **T3 Code** 세션이 더 이상 실행 중으로 표시되지 않습니다. (#2391)
-- **WSL** 스캔이 느려도 Windows 자체 사용량은 계속 갱신됩니다. (#2324)
-- **DeepSeek** 잔액이 0이 되어도 지출 내역이 유지됩니다. (#2316)
-- **사용자 지정 모델 가격**을 저장해도 삭제한 가격이 되살아나거나 새로 작성 중인 초안이 닫히지 않습니다. (#2320)
-- 종료된 **Antigravity** 하위 에이전트가 최대 10분간 실행 중으로 표시되던 문제를 수정했습니다. (#2310)
-- **순위표**에서 CC Mirror 사용량이 기타 도구 대신 Claude로 집계됩니다. (#2366)
+- 앱이나 터미널을 열어 둔 동안 완료된 세션의 체크 표시가 사라졌다 나타나기를 반복하던 문제를 수정했습니다. (#2450)
+- **OpenCode** 하위 에이전트가 별도 세션이 아니라 상위 세션 아래에 표시됩니다. (#2454)
+- 자동으로 감지된 **Codex**와 **WorkBuddy** 계정도 설정에서 연결된 계정으로 집계됩니다. (#2402)
+- 고해상도 또는 배율을 조정한 화면에서 접힌 **플로팅 버블**의 텍스트와 이미지가 잘리던 문제를 수정했습니다. (#2456)
+- **Windows 11**에서 열린 **가장자리 도크** 카드가 위아래에 있는 다른 앱의 클릭을 막던 문제를 수정했습니다. (#2471)
+- **Windows 11**에서 **가장자리 도크**의 유리 배경이 오류 후에도 복구되며, 도크를 화면 가장자리에서 떼어 낼 때의 깜박임이 크게 줄었습니다. (#2461)
+- **Windows**에서 설정, 자격 증명, 플러그인 변경 사항을 저장할 때 파일이 잠시 잠겨 있으면 바로 실패하지 않고 다시 시도합니다. (#2281)
+- Wayland를 사용하는 **Linux**에서 AppImage를 실행한 뒤 불필요한 프로세스와 마운트가 남던 문제를 수정했습니다. (#2414)
 <!-- app-update-notes:ko:end -->
 
 ## 다운로드
 
 > **Windows:** 이번 버전은 일시적으로 코드 서명 없이 제공됩니다. 앱 내 업데이트는 평소처럼 작동합니다. 새로 설치할 때 Microsoft Defender SmartScreen의 "Windows의 PC 보호" 화면이 나타나면 **추가 정보**를 누른 뒤 **실행**을 누르세요.
 
-- **macOS Apple Silicon** — [Token-Monitor-0.116.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.116.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-x64.dmg)
-- **Windows 설치 버전** — [Token-Monitor-Setup-0.116.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-Setup-0.116.0.exe)
-- **Linux x64** — [Token-Monitor-0.116.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.118.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.118.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-x64.dmg)
+- **Windows 설치 버전** — [Token-Monitor-Setup-0.118.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-Setup-0.118.0.exe)
+- **Linux x64** — [Token-Monitor-0.118.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0.AppImage)
 
 </details>
 
@@ -246,47 +258,50 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:ja:start -->
 ### 追加
 
-- **ライブフロー**で親セッションから分岐したサブエージェントごとに、トークン使用量と実行中のデバイスを確認できます。 (#2384, #2385)
-- **T3 Code** が別のデバイスに作業を委ねた場合も、サブエージェントが親セッションの下に表示されます。Hub とサブエージェントの実行先を両方更新してください。 (#2385)
-- アプリの**コミュニティランキング**でも今週の順位を確認できます。 (#2399)
+- **エッジドック**を画面の四辺のどこにでも置けるようになりました。角を越えてドラッグすると隣の辺に移ります。設定やトレイメニューで**上**または**下**を選ぶこともできます。 (#2455, #2461)
+- **Vercel AI Gateway** の上限に対応し、Gateway Credits、Token Pass の利用枠、5時間の上限を確認できるようになりました。**AIツール制限**で標準の AI Gateway API キーを追加してください。 (#2234)
+- 複数の **Antigravity CLI** アカウントを保存し、上限の画面でそれぞれの上限を確認して切り替えられるようになりました。切り替えた後は、実行中の CLI セッションを開き直してください。 (#2041)
+- 保存した **Antigravity CLI** アカウントは、**エッジドック**とトレイメニューからも切り替えられます。 (#2453)
+- **システムモニター**で、ストレージの使用量と空き容量をダッシュボードとホームに表示するようになりました。エッジドックに**ストレージ**のリングを追加することもできます。 (#2469)
 
 ### 変更
 
-- **Token Monitor** のアプリアイコンが新しくなりました。 (#2345)
-- **ランキング**の表示中は約5分ごと、バックグラウンドでは約25分ごとに使用量の変化を自動でアップロードします。 (#2396)
+- 表示するアカウントを選んでいない場合、**エッジドック**と**ノッチパネル**には、残量が最も少ないアカウントではなく、CLI でログイン中の **Antigravity** アカウントが表示されます。 (#2453)
 
 ### 改善
 
-- ダッシュボードの**概要**でセッション一覧をスクロールすると、選択期間の13件目以降も確認できます。 (#2350)
-- **ライブフロー**で使用量が変わっても、実行中のセッションの並び順が変わらなくなりました。グラフを広げると詳細を確認できます。 (#2400, #2403, #2407)
-- **ランキング**が更新されてもスクロール位置が保たれます。 (#2367)
-- **コミュニティランキング**で不要なデータ転送と重複するリクエストを減らしました。 (#2367, #2389, #2396)
+- **Windows** で**トレイ専用モード**をオンにし、トレイを**アイコンのみ**に設定している場合、バックグラウンドで10分経過した後のメモリ使用量が減ります。 (#2330)
+- 履歴の大部分に変更がないとき、**Hub** との同期にかかる CPU 使用量を Hub と各デバイスの両方で減らしました。 (#2375)
+- **AIツール制限**の設定で、アカウント名の表示幅を広げ、1行に収まるようにしました。 (#2459)
+- ホームの**ツール**と**モデル**で、短縮表示のトークン数にも小数を残すようにしました。たとえば 60M は 60.0M と表示されます。 (#2406)
 
 ### 修正
 
-- 承認や回答を待っている **T3 Code** のセッションが実行中と表示される問題を修正しました。 (#2391)
-- **WSL** のスキャンに時間がかかっても、Windows 側の使用量は更新されます。 (#2324)
-- **DeepSeek** の残高がゼロになっても支出履歴が保持されます。 (#2316)
-- **カスタムモデル価格**を保存したときに、削除済みの価格が復活したり、編集中の新しい下書きが閉じたりする問題を修正しました。 (#2320)
-- 終了した **Antigravity** のサブエージェントが最長10分間実行中と表示される問題を修正しました。 (#2310)
-- **ランキング**で CC Mirror の使用量がその他のツールではなく Claude に集計されます。 (#2366)
+- アプリやターミナルを開いたままにしていると、完了したセッションのチェックマークが消えたり現れたりする問題を修正しました。 (#2450)
+- **OpenCode** のサブエージェントが、独立したセッションではなく親セッションの下に表示されるようになりました。 (#2454)
+- 自動検出された **Codex** と **WorkBuddy** のアカウントが、設定で接続済みとして数えられるようになりました。 (#2402)
+- 高 DPI または拡大表示の画面で、折りたたんだ**フローティングバブル**の文字や画像が途切れる問題を修正しました。 (#2456)
+- **Windows 11** で、開いている**エッジドック**のカードが、その上下にあるほかのアプリへのクリックを妨げる問題を修正しました。 (#2471)
+- **Windows 11** で、**エッジドック**のガラス背景がエラー後に復帰するようになり、画面の端から引き離すときのちらつきも大幅に減りました。 (#2461)
+- **Windows** で設定、認証情報、プラグインの変更を保存するとき、ファイルが一時的にロックされていても、すぐに失敗せず再試行するようになりました。 (#2281)
+- Wayland を使う **Linux** で、AppImage の起動後に余分なプロセスとマウントが残る問題を修正しました。 (#2414)
 <!-- app-update-notes:ja:end -->
 
 ## ダウンロード
 
 > **Windows:** このリリースは一時的にコード署名なしで提供しています。アプリ内アップデートは通常どおり利用できます。新規インストール時に Microsoft Defender SmartScreen の「Windows によって PC が保護されました」が表示された場合は、**詳細情報**を選び、**実行**を選んでください。
 
-- **macOS Apple Silicon** — [Token-Monitor-0.116.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.116.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0-x64.dmg)
-- **Windows インストーラー** — [Token-Monitor-Setup-0.116.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-Setup-0.116.0.exe)
-- **Linux x64** — [Token-Monitor-0.116.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.116.0/Token-Monitor-0.116.0.AppImage)
+- **macOS Apple Silicon** — [Token-Monitor-0.118.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.118.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0-x64.dmg)
+- **Windows インストーラー** — [Token-Monitor-Setup-0.118.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-Setup-0.118.0.exe)
+- **Linux x64** — [Token-Monitor-0.118.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.118.0/Token-Monitor-0.118.0.AppImage)
 
 </details>
 
 </details>
 
 <details>
-<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.115.0...v0.116.0">v0.115.0...v0.116.0</a></summary>
+<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.117.0...v0.118.0">v0.117.0...v0.118.0</a></summary>
 
 <!-- github-generated-release-notes -->
 

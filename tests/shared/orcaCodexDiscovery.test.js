@@ -333,4 +333,30 @@ test('readSessionActivity keeps the newer copy when primary and Orca share a ses
   });
   assert.ok(res2.sessions[`codex:${sessionId}`], 'newer Orca running rollout must replace older primary ended copy');
   assert.equal(res2.sessions[`codex:${sessionId}`].turnEnded, false);
+
+  // Case 3: Appending to a previously rejected older duplicate invalidates the
+  // discovery cache immediately instead of waiting for the 10s renewal window.
+  const home3 = makeTempHome(t, 'orca-codex-dup-cache-');
+  const primary3 = path.join(home3, '.codex');
+  const orca3 = path.join(home3, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
+  const t0 = new Date(now.getTime() - 20_000);
+  const t1 = new Date(now.getTime() - 10_000);
+  writeRollout(primary3, 'task_complete', t1, path.join(home3, 'primary-ws'));
+  writeRollout(orca3, 'task_complete', t0, path.join(home3, 'orca-ws'));
+  const cachedSummary = { today: { sessions: {} }, month: { sessions: {} }, allTime: { sessions: {} } };
+  const initial = await readSessionActivity(cachedSummary, {
+    homeDir: home3, env: {}, platform: process.platform, now, sqlite: null
+  });
+  assert.equal(initial.sessions[`codex:${sessionId}`], undefined, 'completed sessions should not surface as active');
+
+  // Resume the older Orca copy 2 seconds later (within RENEW_INTERVAL_MS).
+  const resumedAt = new Date(now.getTime() + 2_000);
+  const orcaFile = path.join(orca3, 'sessions', yyyy, mm, dd, `${sessionId}.jsonl`);
+  fs.appendFileSync(orcaFile, JSON.stringify({ timestamp: resumedAt.toISOString(), type: 'event_msg', payload: { type: 'task_started' } }) + '\n');
+  fs.utimesSync(orcaFile, resumedAt, resumedAt);
+  const refreshed = await readSessionActivity(cachedSummary, {
+    homeDir: home3, env: {}, platform: process.platform, now: resumedAt, sqlite: null
+  });
+  assert.ok(refreshed.sessions[`codex:${sessionId}`], 'resumed rejected duplicate must invalidate cache immediately');
+  assert.equal(refreshed.sessions[`codex:${sessionId}`].turnEnded, false);
 });

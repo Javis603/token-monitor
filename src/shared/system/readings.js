@@ -17,7 +17,13 @@ function reading(input) {
     values[key] = n ?? null;
   }
   if (!values.total || values.ram == null || values.ram > values.total) return null;
-  return { deviceId, ...values };
+  // Only aggregate capacity crosses the Hub boundary, never paths or volume names.
+  if (obj.storage == null) return { deviceId, ...values };
+  if (typeof obj.storage !== 'object') return null;
+  const {total,free} = /** @type {Record<string,unknown>} */ (obj.storage);
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total <= 0 ||
+      typeof free !== 'number' || !Number.isSafeInteger(free) || free < 0 || free > total) return null;
+  return { deviceId, ...values, storage:{total,free} };
 }
 
 // Per Hub instance, independent of accounting, durable storage and public stats.

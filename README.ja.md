@@ -34,7 +34,7 @@
 
 ## Token Monitor とは
 
-Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 59+ 種類の AI コーディングツールのリアルタイムトークン使用量と AI ツール制限を表示するデスクトップアプリです。複数デバイス間のリアルタイム同期、使用履歴トレンド、ツール・デバイス・モデル・セッション・プロジェクト別の内訳表示に対応しています。メインウィンドウ、MacBook のノッチ、メニューバーやシステムトレイ、画面の端、フローティングバブル、ネイティブ macOS ウィジェットなど、目に入るあらゆる場所で確認できます。
+Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 60+ 種類の AI コーディングツールのリアルタイムトークン使用量と AI ツール制限を表示するデスクトップアプリです。複数デバイス間のリアルタイム同期、使用履歴トレンド、ツール・デバイス・モデル・セッション・プロジェクト別の内訳表示に対応しています。メインウィンドウ、MacBook のノッチ、メニューバーやシステムトレイ、画面の端、フローティングバブル、ネイティブ macOS ウィジェットなど、目に入るあらゆる場所で確認できます。
 
 ## 対応ツール
 
@@ -99,6 +99,7 @@ Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 59+ 種類�
     <img src=".github/assets/tools-icon/manus.png" width="40" alt="Manus" title="Manus" />
     <img src=".github/assets/tools-icon/hark.png" width="40" alt="Hark" title="Hark" />
     <img src=".github/assets/tools-icon/opendesign.png" width="40" alt="OpenDesign" title="OpenDesign" />
+    <img src=".github/assets/tools-icon/vercel.png" width="40" alt="Vercel AI Gateway" title="Vercel AI Gateway" />
     <img src=".github/assets/tools-icon/thirdparty.gif" width="40" alt="サードパーティAPI" title="サードパーティAPI" />
 </p>
 
@@ -122,7 +123,7 @@ Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio など 59+ 種類�
 
 <table>
 <tr>
-<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="制限とクォータ履歴"><br><sub><b>制限 &amp; クォータ履歴</b> — 複数アカウントの並列表示、ホバーで現サイクル推移と過去 14 日間の履歴を確認、Codex のワンクリック切り替え</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="制限とクォータ履歴"><br><sub><b>制限 &amp; クォータ履歴</b> — 複数アカウントの並列表示、ホバーで現サイクル推移と過去 14 日間の履歴を確認、Codex と Antigravity CLI のワンクリック切り替え</sub></td>
 <td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="セッションビュー"><br><sub><b>セッション</b> — 検索、トークン順ソート、ツール絞り込み、プロンプトごとの詳細分解</sub></td>
 </tr>
 </table>
@@ -200,8 +201,8 @@ brew install --cask token-monitor
 
 ### 制限・トレンド・エクスポート
 
-- **AI ツール制限検出** — Claude Code、Codex、Cursor、OpenRouter、サードパーティAPI、GLM、Kimi など 36+ プロバイダーの session/daily/weekly/billing/credits、複数の OpenRouter／サードパーティプロファイル、残高型アカウント（Claude クレジット、DeepSeek のプリペイド残高と使用履歴、サードパーティ残高）
-- **複数アカウントと Codex 切り替え** — 1 つのプロバイダーで複数アカウントを追跡し、それぞれの制限を表示。追跡済みの Codex アカウントは、再認証なしでローカルアカウントとしてワンクリック切り替え可能
+- **AI ツール制限検出** — Claude Code、Codex、Cursor、OpenRouter、サードパーティAPI、GLM、Kimi など 37+ プロバイダーの session/daily/weekly/billing/credits、複数の OpenRouter／サードパーティプロファイル、残高型アカウント（Claude クレジット、DeepSeek のプリペイド残高と使用履歴、サードパーティ残高）
+- **複数アカウントとローカル切り替え** — 1 つのプロバイダーで複数アカウントを追跡し、それぞれの制限を表示。追跡済みの Codex または Antigravity CLI アカウントは、再認証なしでローカルアカウントとしてワンクリック切り替え可能
 - **クォータ履歴** — 制限ビューやエッジドックでアカウントにホバーまたはクリックすると、現在のサイクルの推移と過去 14 日間の実測使用量を表示。履歴はローカルにのみ保存され、アップロードされない
 - **ネットワークプロキシ** — 「設定 → 一般」で指定したプロキシ経由で AI ツール制限、アカウント、デスクトップ Hub 同期のリクエストを送信
 - **Codex リセット予測** — 任意で有効にできるサードパーティのリセット予測。予測されるリセット時刻、リセットタイプ（Regular / Banked）、前回のリセット時刻を表示
@@ -308,6 +309,7 @@ Token Monitor は **トークン使用量**、**アカウント制限**、**セ�
 | <img src=".github/assets/tools-icon/manus.png" width="28" alt="Manus" /> | Manus | Manus クレジット（月間＋毎日／定期リフレッシュ＋残高）；デスクトップセッション（macOS／Windows）または手動 Web セッション（全 OS） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/hark.png" width="28" alt="Hark" /> | Hark | Hark Pro の日次と月次トークンプール。macOS のデスクトップセッション、または貼り付けたセッションクッキー | — | ✅ | — |
 | <img src=".github/assets/tools-icon/opendesign.png" width="28" alt="OpenDesign" /> | OpenDesign | 現在のワークスペースの5時間／週間サブスクリプション枠；手動 Cookie | — | ✅ | — |
+| <img src=".github/assets/tools-icon/vercel.png" width="28" alt="Vercel AI Gateway" /> | Vercel AI Gateway | Vercel AI Gateway API キー（/v1/credits で Gateway 残高、Token Pass の月間枠と 5 時間制限を取得） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/thirdparty.gif" width="28" alt="サードパーティAPI" /> | サードパーティAPI | New API / Sub2API互換アカウントプリセット（互換性のあるOne APIフォークを含む）、New APIキープリセット、カスタム残高エンドポイント | — | ✅ | — |
 
 <details>
@@ -353,7 +355,7 @@ Token Monitor は **トークン使用量**、**アカウント制限**、**セ�
 | ネイティブの実行中／入力待ち状態 | Claude Code, Codex, Antigravity | T3 Code 内の Antigravity ACP は実行中とアイドル状態のみを表示します。 |
 | 親セッション／サブエージェントのグループ化 | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent；親セッションへのリンクを検証できる T3 Code セッション | Claude Code のグループ化は T3 Code 経由で提供します。 |
 | 同じ会話の継続レコードのグループ化 | Codex；検証済みのスレッドリンクを持つ T3 Code セッション | — |
-| ローカルアカウントの切り替え | Codex | Token Monitor に追加済みのアカウントへ切り替えます。 |
+| ローカルアカウントの切り替え | Codex、Antigravity CLI | Token Monitor に追加済みのアカウントへ切り替えます。 |
 | クォータのリセット時刻／カウントダウン | リセット時刻を提供するデータソース。例： Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | 利用可能なクォータリセット権 | Claude Code, Codex | 残り回数と有効期限を表示します。表示専用です。 |
 | クォータリセット予測 | Codex | 任意で有効にできる codex-resets.com のサードパーティ予測です。 |

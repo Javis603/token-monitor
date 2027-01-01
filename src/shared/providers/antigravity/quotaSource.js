@@ -23,4 +23,15 @@ function antigravityQuotaSourceAllows(mode, source) {
   return mode === 'auto' || mode === source;
 }
 
-module.exports = { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows };
+/**
+ * Whether a provider-wide refresh reads the CLI. Auto prefers enabled linked
+ * accounts, so the CLI login has no quota reading while any exist.
+ * @param {AntigravityQuotaSource} mode
+ * @param {{enabled?: boolean}[]} accounts
+ * @returns {boolean}
+ */
+function antigravityReadsCli(mode, accounts) {
+  return mode === 'cli' || (mode === 'auto' && !accounts.some(account => account.enabled !== false));
+}
+
+module.exports = { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows, antigravityReadsCli };

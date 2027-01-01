@@ -58,7 +58,7 @@ function cli(t, ...args) {
   });
   assert.ifError(result.error);
   assert.deepEqual(fs.readdirSync(dir), []);
-  assert.doesNotMatch(result.stdout + result.stderr, /Ensuring vendored|Token Monitor agent device=/);
+  assert.doesNotMatch(result.stdout + result.stderr, /tm-engine|Token Monitor agent device=/);
   return result;
 }
 

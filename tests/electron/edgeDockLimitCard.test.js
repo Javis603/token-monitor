@@ -2093,6 +2093,35 @@ test('the Codex switch names the account the row beside it is titled with', () =
   assert.equal(page.soloTitle, 'Codex');
 });
 
+test('a lone row in use draws neither a badge nor a switch, and any other saved login keeps its switch', () => {
+  for (const id of ['codex', 'antigravity']) {
+    const row = { provider: id, status: 'ok', accountKey: 'a', accountEmail: 'a@example.com', updatedAt: new Date().toISOString(),
+      windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 70 }] };
+    for (const inUse of [true, false]) {
+      const rendered = [];
+      const control = { render: ({ titleNode, active, switchAccount }) => { rendered.push([active, switchAccount]); return titleNode; } };
+      const accounts = { control, matchesActive: () => inUse, switchTarget: () => ({ id: 'saved-a' }), canSwitchSystemAccount: () => true };
+      dockView({}, { accountControl: control, codexAccounts: accounts, antigravityAccounts: accounts })
+        .renderLimitProviderSolo(id, id, row, '#3186ff');
+      assert.deepEqual(rendered, [[false, inUse ? null : { id: 'saved-a' }]], `${id}, in use: ${inUse}`);
+    }
+  }
+});
+
+test('the dock card hands Antigravity rows to their own switch control', () => {
+  const accounts = ['a', 'b'].map((accountKey) => ({
+    provider: 'antigravity', status: 'ok', accountKey, accountEmail: `${accountKey}@example.com`,
+    updatedAt: new Date().toISOString(), windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 70 }]
+  }));
+  const rendered = [];
+  const control = { render: ({ titleNode, active, switchAccount }) => { rendered.push([active, switchAccount]); return titleNode; } };
+  const view = dockView({}, { antigravityAccounts: { control,
+    matchesActive: (provider) => provider === accounts[0],
+    switchTarget: (provider) => (provider === accounts[1] ? { id: 'cli-b' } : null) } });
+  view.renderLimitProviderGroup('antigravity', 'Antigravity', accounts, '#3186ff');
+  assert.deepEqual(rendered, [[true, null], [false, { id: 'cli-b' }]]);
+});
+
 // The mark rule reads like a rule about the provider and is a rule about the
 // row's company: a group already names the provider in its header, so its
 // account rows drop the mark, while a solo row IS the provider and has nothing
@@ -3189,7 +3218,7 @@ test('EdgeDock defers account gestures without holding tooltip updates', () => {
   const end = source.indexOf('bridge.onRender(render);', start);
   let accountHeld = false, tooltipHeld = false;
   const context = {
-    contentLayer: {}, codexAccountControl: { deferRender: () => accountHeld },
+    contentLayer: {}, codexAccountControl: { deferRender: () => false }, antigravityAccountControl: { deferRender: () => accountHeld },
     limitTooltipShouldHoldRender: () => tooltipHeld, limitTooltip: { pending: false }
   };
   vm.runInNewContext(source.slice(start, end), context);
@@ -4084,4 +4113,28 @@ test('Limits and the dock card title a sole third-party account by name, includi
   };
   assert.deepEqual(card([]), ['Third-party APIs', 'Kimi', 'DeepSeek']);
   assert.deepEqual(card(['key-Kimi']), ['DeepSeek']);
+});
+
+test('Vercel offers independent Token Pass and Gateway Credits toggles on the card and raw windows', async () => {
+  const { fetchVercelLimits } = require('../../src/shared/providers/vercel/limits');
+  const usage = require('../../src/shared/limits/usageItems');
+  for (const granted of [5, undefined]) {
+    const provider = await fetchVercelLimits({ vercelApiKey: 'fixture' }, {
+      fetch: async () => Response.json({ balance: 7, token_pass: { remaining: 3, granted } })
+    });
+    const items = dockView().limitProviderUsageItems([provider]);
+    assert.deepEqual(items.map(item => item.label), ['Token Pass', 'Gateway Credits']);
+    const legacy = { vercel: ['credits'], codex: ['credits'] };
+    assert.equal(dockView({ limitProviderHiddenItems: legacy }).renderProviderWindows(provider, '#FFFFFF').children.length, 0);
+    for (const item of items) {
+      const hidden = usage.setUsageItemHidden(legacy, 'vercel', item.id, false);
+      const other = items.find(entry => entry.id !== item.id);
+      assert.deepEqual(hidden, usage.setUsageItemHidden({ codex: ['credits'] }, 'vercel', other.id, true));
+      assert.equal(usage.usageItemFallbackLabel('vercel', item.id), item.label);
+      const card = dockView({ limitProviderHiddenItems: hidden }).renderProviderWindows(provider, '#FFFFFF');
+      assert.deepEqual(card.children.map(row => row.dataset.usageItem), [item.id]);
+      const shown = provider.windows.filter(w => !usage.isLimitWindowHidden(hidden, 'vercel', w));
+      assert.deepEqual(shown.map(w => w.label), [item.label]);
+    }
+  }
 });

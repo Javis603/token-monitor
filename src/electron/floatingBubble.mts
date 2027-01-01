@@ -98,6 +98,16 @@ export function floatingBubbleInitialRendererQuery(
   return Object.keys(query).length ? query : null;
 }
 
+// Chromium measures CSS pixels. Electron bounds already account for display
+// scale, so only page zoom belongs in this conversion.
+export function floatingBubbleContentSize(size: Size, zoom: number, area: Size) {
+  if (!Number.isFinite(size?.width) || !Number.isFinite(size?.height) || size.width <= 0 || size.height <= 0) return null;
+  return {
+    width: Math.min(area.width, Math.ceil(size.width * zoom)),
+    height: Math.min(area.height, Math.max(32, Math.ceil(size.height * zoom)))
+  };
+}
+
 function normalizeHandleSize(width = FLOATING_BUBBLE_HANDLE_WIDTH, height = FLOATING_BUBBLE_HANDLE_HEIGHT) {
   return {
     width: Math.max(12, Math.round(Number(width) || FLOATING_BUBBLE_HANDLE_WIDTH)),
@@ -145,7 +155,10 @@ export function collapsedFloatingBubbleBounds(bounds: Rectangle, workArea: Recta
   const { width, height } = normalizeHandleSize(options.handleWidth, options.handleHeight);
   const margin = options.margin || FLOATING_BUBBLE_COLLAPSED_MARGIN;
   if (options.collapsedBounds) {
-    const previous = clampBounds({ ...options.collapsedBounds, width, height }, workArea, margin);
+    const prior = options.collapsedBounds;
+    const right = workArea.x + workArea.width;
+    const docked = Math.abs(prior.x + prior.width - right) <= FLOATING_BUBBLE_MARGIN && prior.x > workArea.x;
+    const previous = clampBounds({ ...prior, x: docked ? right - width : prior.x, width, height }, workArea, margin);
     if (previous) return previous;
   }
   const side = options.side || floatingBubbleSide(bounds, workArea);

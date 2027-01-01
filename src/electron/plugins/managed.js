@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const semver = require('semver');
+const { replaceFileSync } = require('../../shared/replaceFile');
 const { ID_RE, MAX_PACKAGE_BYTES, contentDigest, readBounded, parsePackage, packageDirectory, unpackPackage, describePackage } = require('./package');
 const { removePluginPlacements } = require('./placementSettings');
 const { initialSetupReview, initialSetupPlan, contentSelectionGuard } = require('./initialSetup');
@@ -21,12 +22,12 @@ function hasCredentialDirectory(target) {
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error('invalid credential recovery directory');
   return true;
 }
-function atomicJson(file, value, limit = Infinity) {
+function atomicJson(file, value, limit = Infinity, rename = fs.renameSync) {
   const json = boundedJson(value, limit);
   const tmp = `${file}.tmp`;
   const fd = fs.openSync(tmp, 'w', 0o600);
   try { fs.writeFileSync(fd, json); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  fs.renameSync(tmp, file);
+  rename(tmp, file);
 }
 // One transaction at a time. A prepared journal always rolls back;
 // only a persisted committed journal permits removal of the recovery copies.
@@ -35,6 +36,9 @@ function createManagedPlugins({ root, userDir, dataDir, settingsDir = null, cred
   const journalFile = path.join(root, 'transaction.json');
   const txDir = path.join(root, 'transaction');
   const historyDir = path.join(root, 'previous');
+  function writeJournal(value) {
+    atomicJson(journalFile, value, MAX_JOURNAL_BYTES, replaceFileSync);
+  }
   let registry = Object.create(null), busy = false, available = false;
   const unavailableMessage = 'Plugin management unavailable: installed metadata or transaction recovery could not be read safely. Package changes are blocked; existing files are preserved.';
   function assertAvailable() {
@@ -113,7 +117,7 @@ function createManagedPlugins({ root, userDir, dataDir, settingsDir = null, cred
       else fs.rmSync(previous, { force: true });
       atomicJson(registryFile, j.registry, MAX_REGISTRY_BYTES);
       saveSettings(j.settings);
-      atomicJson(journalFile, { ...j, phase: 'committed' }, MAX_JOURNAL_BYTES);
+      writeJournal({ ...j, phase: 'committed' });
     }
     cleanup(); registry = readRegistry();
   }
@@ -232,7 +236,7 @@ function createManagedPlugins({ root, userDir, dataDir, settingsDir = null, cred
           const before = settingsSnapshot();
           const j = { id, operation, phase: 'prepared', hadTarget, hadPrevious, registry, settings: before };
           boundedJson({ ...j, phase: 'committed' }, MAX_JOURNAL_BYTES);
-          atomicJson(journalFile, j, MAX_JOURNAL_BYTES); prepared = true; fault('prepared');
+          writeJournal(j); prepared = true; fault('prepared');
           if (j.hadTarget) fs.renameSync(target, path.join(txDir, 'old'));
           fault('old-moved');
           if (pkg) fs.renameSync(stage, target);
@@ -287,7 +291,7 @@ function createManagedPlugins({ root, userDir, dataDir, settingsDir = null, cred
           atomicJson(registryFile, next, MAX_REGISTRY_BYTES); fault('registry-written');
           saveSettings(patch); fault('settings-written');
           await manager.reload(id); fault('reloaded');
-          atomicJson(journalFile, { ...j, phase: 'committed' }, MAX_JOURNAL_BYTES); committed = true; registry = next;
+          writeJournal({ ...j, phase: 'committed' }); committed = true; registry = next;
           cleanup();
           return failedPlacements?.length ? { ...describe(id), failedPlacements } : describe(id);
         } catch (error) {

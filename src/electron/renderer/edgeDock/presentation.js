@@ -573,19 +573,23 @@
       ? accountIdentity?.localLiveCodexProvider?.(options.stats, options.localDeviceId) || null
       : null;
     // The managed account a card row could switch this device to, as the Limits
-    // view's Switch button resolves it: only for Codex, only off the account
-    // already in use here, and only when it maps to an enabled managed login.
+    // view's Switch button resolves it: never the account already in use here,
+    // and only when it maps to an enabled managed login.
     // The id is resolved here because the dock renderer has no settings access;
     // it reports the id back and the main process owns the swap.
     const managedAccounts = id === 'codex' && Array.isArray(options.codexManagedAccounts)
       ? options.codexManagedAccounts
       : [];
-    // The Limits view only hides the Switch button on the account already in
-    // use when the provider is grouped as several accounts; a lone Codex row
-    // still offers it, which is how the local login gets re-activated. Mirror
-    // that gate rather than inventing a stricter one.
-    const grouped = accounts.length > 1;
+    // Antigravity CLI accounts carry the quota rows' own keys, and main names
+    // the login in use, so neither needs the Codex identity matching.
+    const cli = id === 'antigravity' ? options.antigravityCli : null;
     const projected = accounts.map((account) => {
+      if (cli) {
+        const key = account.record.accountKey;
+        const active = Boolean(key) && key === cli.activeAccountKey;
+        const saved = active ? null : cli.accounts.find((entry) => entry.enabled && entry.accountKey === key);
+        return { ...account, summary: { ...account.summary, active, switchAccountId: saved?.id || '' } };
+      }
       const managed = managedAccounts.find((entry) => (
         entry?.enabled !== false && accountIdentity?.codexAccountMatchesProvider?.(entry, account.record)
       )) || null;
@@ -595,9 +599,7 @@
           (live.accountKey && live.accountKey === account.record.accountKey)
           || (!live.accountKey && live.accountEmail && live.accountEmail === account.record.accountEmail)
         ));
-      const switchable = (grouped ? !active : true)
-        ? managed
-        : null;
+      const switchable = active ? null : managed;
       return {
         ...account,
         summary: {
@@ -628,7 +630,7 @@
       }
       if (!tightest || account.summary.headlineRemaining < tightest.summary.headlineRemaining) tightest = account;
     }
-    const activeHeadline = id === 'codex' && options.accountMode !== 'lowest'
+    const activeHeadline = dockItems.hasLocalLogin(id) && options.accountMode !== 'lowest'
       ? projected.find((account) => account.summary.active
         && (account.summary.headlineRemaining !== null || account.summary.headlineIsMoney)) || null
       : null;
@@ -665,7 +667,7 @@
         ? (specificAccount?.summary.status === 'stale' ? 'stale' : 'error')
         : (accounts.some((account) => account.summary.status === 'stale') ? 'stale' : 'error')),
       remainingPercent: headline ? headline.summary.headlineRemaining : null,
-      severityPercent: groupKey ? groupSeverity : headline?.summary.severityPercent ?? null,
+      severityPercent: groupKey && !activeHeadline ? groupSeverity : headline?.summary.severityPercent ?? null,
       windowKind: headlineWindow ? String(headlineWindow.kind || '') : '',
       // The headline window's cycle boundary plus the identities the Limits
       // view keys its rows on. The rail's refill motion needs them to tell a
@@ -966,6 +968,7 @@
           syncActive: options.syncActive,
           codexManagedAccounts: options.codexManagedAccounts,
           activeCodexAccountId: options.activeCodexAccountId,
+          antigravityCli: options.antigravityCli,
           codexResetForecast: options.codexResetForecast
         }));
       }

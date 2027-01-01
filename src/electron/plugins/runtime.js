@@ -920,6 +920,7 @@ function createPluginRuntime({
       return patch.pluginsEnabled === false ? prepareDisable(event, ids) : resumeHosts(event, ids);
     },
     refreshBusinessData,
+    hasPendingRendererLifecycle: contents => [...lifecycleRequests.values()].some(request => request.host === contents),
     refreshWindowVisibility(win) {
       if (disposed) return;
       if (win?.webContents && isMainSender({ sender: win.webContents }) && !win.isVisible()) limits.demand(false);

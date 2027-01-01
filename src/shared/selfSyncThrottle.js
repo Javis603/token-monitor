@@ -252,7 +252,8 @@ function createSelfSyncThrottle(options = {}) {
 // one decides which sync may skip ahead of the idle cadence. An antigravity-cli
 // write lands in the first and not the second.
 //
-//   throttle — the shared rate limiter above; every deadline is read from it
+//   throttle — the shared rate limiter above
+//   msUntilEligible — additional delay for a source in Today recovery
 //   retryMs  — how long to wait when the deadline lands mid-tick
 //   isBusy   — whether a tick is in flight right now
 //   onDue    — run a targeted catch-up tick for these clients
@@ -279,6 +280,12 @@ function createSourceSyncQueue(options = {}) {
     pending.add(kind);
   }
 
+  // Queued or active recovery has no known deadline. Keep the request
+  // pending without a timer until the collector signals a new deadline.
+  function waitMs(kind) {
+    return Math.max(throttle.msUntilDue(kind, throttle.sourceFloorMs(kind)), options.msUntilEligible?.(kind) ?? 0);
+  }
+
   // Drains only the clients whose floor has elapsed. One left behind arms a
   // catch-up for the moment it clears: a source event is a statement that the
   // cache is stale, and that stays true whether or not another event follows, so
@@ -294,7 +301,7 @@ function createSourceSyncQueue(options = {}) {
       // backed-off client here while minIntervalForTick still refuses to sync
       // it — consuming the pending event for a sync that never runs, and losing
       // the change until the fallback interval.
-      if (throttle.msUntilDue(kind, throttle.sourceFloorMs(kind)) === 0) due.push(kind);
+      if (waitMs(kind) === 0) due.push(kind);
     }
     for (const kind of due) pending.delete(kind);
     rearm();
@@ -311,11 +318,8 @@ function createSourceSyncQueue(options = {}) {
       catchUpTimer = null;
     }
     if (stopped || pending.size === 0) return;
-    let soonestWaitMs = null;
-    for (const kind of pending) {
-      const waitMs = throttle.msUntilDue(kind, throttle.sourceFloorMs(kind));
-      soonestWaitMs = soonestWaitMs === null ? waitMs : Math.min(soonestWaitMs, waitMs);
-    }
+    const soonestWaitMs = Math.min(...Array.from(pending, waitMs));
+    if (soonestWaitMs === Infinity) return;
     catchUpTimer = setTimer(() => {
       catchUpTimer = null;
       if (stopped) return;
@@ -388,6 +392,9 @@ function createSourceSyncQueue(options = {}) {
       if (stopped) return;
       record(kind);
       rearm();
+    },
+    recheck(kind) {
+      if (pending.has(kind)) rearm();
     },
     takeDue,
     acknowledge,

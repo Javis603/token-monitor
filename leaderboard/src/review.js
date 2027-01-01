@@ -65,10 +65,17 @@ export async function reviewReasons({ merged, changed, rewritten, today, total, 
   return reasons;
 }
 
+// What a reason watches, without its size. A rewrite's date is only the day it was
+// seen, so a later upload is the same reason and waits for the approved size to double.
+function subject(reason) {
+  const [kind, ...parts] = reason.split(':');
+  return kind === 'rewrite' ? kind : [kind, ...parts.slice(0, -1)].join(':');
+}
+
 // Whether `one` is about the same thing as `other` and at least as large.
 function covers(one, other) {
-  const [[about, large], [same, small]] = [one, other].map(reason => [reason.slice(0, reason.lastIndexOf(':')), Number(reason.split(':').at(-1))]);
-  return about === same && large >= small;
+  return subject(one) === subject(other)
+    && Number(one.split(':').at(-1)) >= Number(other.split(':').at(-1));
 }
 
 // The reasons an account is held for once `found` is added, each at its largest, without what was approved.

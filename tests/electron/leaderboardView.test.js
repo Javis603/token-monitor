@@ -6,12 +6,21 @@ const { EventEmitter } = require('node:events');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
+const { connectLeaderboard, leaderboardSessionsEnabled, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
 const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, readBoardPage, sharingTotals, withNearby } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
+
+test('desktop sessions default on only for the public service and respect explicit overrides', () => {
+  const url = leaderboardUrl();
+  assert.equal(leaderboardSessionsEnabled(url), true);
+  assert.equal(leaderboardSessionsEnabled(url, '0'), false);
+  assert.equal(leaderboardSessionsEnabled(url, '1'), true);
+  assert.equal(leaderboardSessionsEnabled('https://board.example'), false);
+  assert.equal(leaderboardSessionsEnabled('https://board.example', '1'), true);
+});
 
 test('the App uses the public service unless it is given another address or none', () => {
   assert.equal(leaderboardUrl(undefined), 'https://leaderboard.javis-ai.com');
@@ -2437,6 +2446,7 @@ test('today and this week leave out the rank line, which only a longer period ha
     await page.settle();
     const [first] = page.rows();
     assert.equal(first.querySelectorAll('.leaderboard-trend').length, lines, scope);
+    assert.equal(page.panel.querySelectorAll('.leaderboard-replay').length, lines, scope);
     assert.deepEqual([first, list()].map(node => node.classList.contains('is-plain')), [!lines, !lines], scope);
   }
 });
@@ -2522,4 +2532,188 @@ test('another language or currency repaints an open page', async (t) => {
   page.view.show();
   assert.match(page.panel.textContent, /ja:leaderboard\.scope\.all/);
   assert.doesNotMatch(page.panel.textContent, /en:/);
+});
+
+test('rank replay aligns dates, preserves gaps and displays global ranks after a crossover', () => {
+  const { timeline, amountAt } = require('../../src/electron/renderer/leaderboardReplay');
+  const frames = timeline([
+    { history: [['2026-12-01', 8, null, null], ['2026-12-03', 2, 210, 3]] },
+    { history: [['2026-12-01', 3, 100, 0], ['2026-12-02', 5, 120, 1], ['2026-12-03', 9, 125, 2]] }
+  ]);
+  assert.deepEqual(frames, [
+    { day: '2026-12-01', points: [{ rank: 8, slot: 1, tokens: null, cost: null }, { rank: 3, slot: 0, tokens: 100, cost: 0 }] },
+    { day: '2026-12-02', points: [null, { rank: 5, slot: 0, tokens: 120, cost: 1 }] },
+    { day: '2026-12-03', points: [{ rank: 2, slot: 0, tokens: 210, cost: 3 }, { rank: 9, slot: 1, tokens: 125, cost: 2 }] }
+  ]);
+  assert.equal(amountAt(null, 210, 0.5), null);
+  assert.equal(amountAt(100, undefined, 0.5), 100);
+  assert.equal(amountAt(0, 1, 0.5), 0.5);
+  assert.equal(amountAt(120, 100, 0.5), 110);
+  assert.deepEqual(timeline([]), []);
+});
+
+test('rank replay smooths narrow plots without skipping a selected day, a gap or the first known total', () => {
+  const { timeline, replayStops } = require('../../src/electron/renderer/leaderboardReplay');
+  const history = Array.from({ length: 14 }, (_, i) => [`2026-12-${i + 10}`, 1, i * 100, 0]);
+  const frames = timeline([{ history }]);
+  assert.deepEqual(replayStops(frames, 408, 0), [0, 1, 3, 5, 7, 9, 11, 13]);
+  assert.deepEqual(replayStops(frames, 100, 6), [0, 1, 5, 6, 9, 13]);
+  const dated = timeline([
+    { history: history.filter((_, i) => i !== 3) },
+    { history: history.map(([date, rank, tokens, cost], i) => i < 8 ? [date, rank, null, null] : [date, rank, tokens, cost]) }
+  ]);
+  assert.deepEqual(replayStops(dated, 100, 0), [0, 1, 2, 3, 4, 5, 7, 8, 9, 13]);
+  const missing = timeline([{ history: history.filter((_, i) => i !== 4) }]);
+  assert.deepEqual(replayStops(missing, 100, 0), [0, 3, 4, 8, 12]);
+});
+
+async function pausedReplay(t, compact = false, rows = [{ id: 1, history: [['2026-12-01', 2, 100, 1], ['2026-12-02', 1, 200, 2]] }]) {
+  const pending = Promise.withResolvers();
+  const frame = t.mock.fn(() => 1);
+  const document = new EventTarget();
+  const strokes = [];
+  const pen = {
+    setTransform() {}, clearRect() { strokes.length = 0; }, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    stroke() { strokes.push(this.globalAlpha); }, arc() {}, fill() {}
+  };
+  document.createElement = tag => Object.assign(new Element(tag), {
+    isConnected: true, clientWidth: 300, clientHeight: 108, getContext: () => pen, click() { this.onclick(); }
+  });
+  const window = { matchMedia: () => new EventTarget() };
+  require('node:vm').runInNewContext(fs.readFileSync(require.resolve('../../src/electron/renderer/leaderboardReplay'), 'utf8'), {
+    window, document, performance: { now: () => 0 }, requestAnimationFrame: frame, cancelAnimationFrame() {},
+    ResizeObserver: class { observe() {} disconnect() {} }
+  });
+  const host = new Element();
+  const player = window.TokenMonitorLeaderboardReplay.openReplay(host, rows.map(row => row.id), 'tokens', () => pending.promise,
+    key => key, person => {
+      const row = new Element();
+      if (person.me) row.classList.add('is-me');
+      const name = new Element();
+      name.className = 'leaderboard-who';
+      row.append(new Element(), name);
+      row.firstElementChild = row.children[0];
+      const figures = [new Element(), new Element()];
+      row.querySelectorAll = selector => selector === '.lb-figure, .leaderboard-figure' ? figures : [];
+      return row;
+    }, String, String, { compact });
+  player.pause();
+  assert.ok(host.querySelector('.is-opening'));
+  pending.resolve({ rows });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.querySelector('.is-opening'), null);
+  t.after(() => player.close());
+  return { host, frame, strokes, play: host.querySelector('.rank-ticks button') };
+}
+
+test('departing curves retain their resting stroke and personal glow after the label fades', async t => {
+  const history = [['2026-12-01', 1], ['2026-12-02', 1]];
+  const { play, frame, strokes } = await pausedReplay(t, false, [
+    { id: 1, history }, { id: 2, me: true, history: [['2026-12-01', 2], ['2026-12-02', 2]] },
+    { id: 3, history: [['2026-12-03', 1]] }
+  ]);
+  play.click();
+  const tick = frame.mock.calls[0].arguments[0];
+  tick(4550);
+  const dimmed = strokes[0];
+  const personal = strokes.slice(-2);
+  tick(5200);
+  assert.ok(dimmed > 0);
+  assert.equal(dimmed, strokes[0]);
+  assert.deepEqual(personal, strokes.slice(-2));
+  assert.ok(personal.every(alpha => alpha > 0));
+});
+
+test('a replay fades people out and in at the same rank, while seeking shows only recorded rows', async t => {
+  const { host, frame, play } = await pausedReplay(t, false, [
+    { id: 1, history: [['2026-12-01', 2, 100, 1]] },
+    { id: 2, history: [['2026-12-02', 2, 200, 2]] }
+  ]);
+  const [leaving, entering] = host.querySelectorAll('.rank-label');
+  play.click();
+  const tick = frame.mock.calls[0].arguments[0];
+  tick(1300);
+  assert.ok(Math.abs(Number(leaving.style.opacity) - .5) < .01);
+  assert.equal(entering.hidden, true);
+  tick(3900);
+  assert.equal(leaving.hidden, true);
+  assert.ok(Math.abs(Number(entering.style.opacity) - .5) < .01);
+  play.click();
+  assert.equal(leaving.style.opacity, '1');
+  assert.equal(entering.hidden, true);
+  const slider = host.querySelector('.rank-lines input');
+  slider.value = '1';
+  slider.oninput();
+  assert.equal(leaving.hidden, true);
+  assert.equal(entering.style.opacity, '1');
+});
+
+test('pausing a pending replay prevents autoplay but leaves Play available', async t => {
+  const { host, frame, play } = await pausedReplay(t);
+  assert.equal(frame.mock.callCount(), 0);
+  const label = host.querySelector('.rank-label');
+  assert.equal(label.children[1].className, 'leaderboard-who', 'no movement indicator after the rank');
+  assert.equal(play.textContent, 'leaderboard.replayPlay');
+  play.click();
+  assert.equal(frame.mock.callCount(), 1);
+  assert.equal(play.textContent, 'leaderboard.replayPause');
+  assert.ok(play.classList.contains('is-playing'));
+  play.click();
+  assert.equal(play.textContent, 'leaderboard.replayPlay');
+  assert.ok(!play.classList.contains('is-playing'));
+  assert.equal(label.children[1].className, 'leaderboard-who');
+});
+
+test('the widget exposes one accessible timeline and either seek control pauses playback', async t => {
+  const { host, play } = await pausedReplay(t, true);
+  const bar = host.querySelector('.rank-ticks input');
+  const plot = host.querySelector('.rank-lines input');
+  assert.equal(plot.tabIndex, -1);
+  assert.equal(plot.getAttribute('aria-hidden'), 'true');
+  assert.equal(bar.getAttribute('aria-label'), 'leaderboard.replay');
+  assert.equal(play.textContent, '');
+  for (const input of [bar, plot]) {
+    play.click();
+    assert.equal(play.getAttribute('aria-label'), 'leaderboard.replayPause');
+    assert.equal(bar.step, 'any');
+    input.value = '1';
+    input.oninput();
+    assert.equal(bar.step, '1');
+    assert.equal(play.getAttribute('aria-label'), 'leaderboard.replayPlay');
+  }
+});
+
+test('rank trends replace the list in place and release playback on collapse or period change', async t => {
+  const page = await openBoard(t, { trend: [3, 1] });
+  const player = require('../../src/electron/renderer/leaderboardReplay');
+  const close = t.mock.fn();
+  const mount = t.mock.method(player, 'openReplay', (host, ids, sort, read, translate, makeRow, _tokens, _cost, { compact }) => {
+    assert.equal(compact, true);
+    const row = makeRow({ id: ids[0] });
+    assert.ok(row.children[1].classList.contains('leaderboard-avatar'));
+    assert.equal(host, page.panel.querySelector('.rank-host'));
+    assert.deepEqual(ids, Array.from({ length: 50 }, (_, i) => i + 1));
+    return { close, metric: sort, toggleMetric() { this.metric = 'cost'; } };
+  });
+  const toggle = () => page.panel.querySelector('.leaderboard-replay').fire('click');
+  assert.equal(mount.mock.callCount(), 0);
+  toggle();
+  assert.equal(page.panel.querySelector('.leaderboard-list'), null);
+  assert.equal(page.panel.querySelector('.leaderboard-replay').getAttribute('aria-expanded'), 'true');
+  const order = page.panel.querySelector('.leaderboard-sort');
+  order.fire('click');
+  page.view.render();
+  assert.equal(page.panel.querySelector('.leaderboard-sort'), order);
+  assert.match(order.textContent, /sort.cost/);
+  assert.equal(mount.mock.callCount(), 1);
+  toggle();
+  assert.equal(close.mock.callCount(), 1);
+  assert.match(order.textContent, /sort.tokens/);
+  assert.ok(page.rows().length);
+  toggle();
+  page.tabs.fire('click', { target: { closest: () => ({ dataset: { scope: 'week' } }) } });
+  await page.settle();
+  assert.equal(close.mock.callCount(), 2);
+  assert.equal(page.panel.querySelector('.leaderboard-replay'), null);
+  assert.ok(page.rows().length);
 });

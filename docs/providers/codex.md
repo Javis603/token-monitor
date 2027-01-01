@@ -137,7 +137,7 @@ Only allowlisted `auth.openai.com` authorization/device URLs may be opened from 
 
 On Windows, login and quota RPC try the standalone `codex.exe` on `PATH` before npm shims. Discovery checks that a `codex.cmd` shim exists before invoking the Windows command interpreter, whose missing-command errors depend on the system language and code page.
 
-Switching the system account rewrites the live auth material for the selected workspace. The write is atomic and identity-checked; UI controls serialize the operation and refresh only after it settles. Managed credentials remain in the main-process store.
+The Limits view and the Edge Dock never offer a switch to the account in use, including when it is the only row. Switching the system account rewrites the live auth material for the selected workspace. The write is atomic and identity-checked; UI controls serialize the operation and refresh only after it settles. Managed credentials remain in the main-process store.
 
 ## Reset forecast
 

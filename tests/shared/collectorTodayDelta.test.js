@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { recordingScanSpawn } = require('../helpers/engineReports');
 const { EventEmitter } = require('node:events');
 const { installInProcessWatchHost } = require('../helpers/watchHost');
 
@@ -22,35 +23,17 @@ function freshCollector() {
 }
 
 function recordingSpawn(calls, tokens = 50, sessionMeta = {}) {
-  return (_bin, args) => {
-    calls.push(args);
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = { end: () => {} };
-    child.kill = () => {};
-    const report = {
-      entries: [{
-        client: 'claude',
-        sessionId: 's1',
-        model: 'claude-opus-4-8',
-        input: tokens,
-        output: 0,
-        cost: tokens / 100,
-        ...sessionMeta
-      }]
-    };
-    // A full tick asks for every period in one `--window NAME:SINCE:UNTIL` scan.
-    const windows = args.flatMap((arg, index) => (args[index - 1] === '--window' ? [arg.split(':')[0]] : []));
-    const payload = windows.length
-      ? { schemaVersion: 1, windows: Object.fromEntries(windows.map((name) => [name, report])) }
-      : report;
-    setImmediate(() => {
-      child.stdout.emit('data', Buffer.from(JSON.stringify(payload)));
-      child.emit('close', 0);
-    });
-    return child;
-  };
+  return recordingScanSpawn(calls, {
+    entries: [{
+      client: 'claude',
+      sessionId: 's1',
+      model: 'claude-opus-4-8',
+      input: tokens,
+      output: 0,
+      cost: tokens / 100,
+      ...sessionMeta
+    }]
+  });
 }
 
 function waitForUpdates(updates, count) {

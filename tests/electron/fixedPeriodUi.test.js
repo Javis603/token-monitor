@@ -197,6 +197,7 @@ function renderHeldRange({ breakdown, messageKey, listLoading, openSession = nul
     renderPeriodLoadingRows: record('loadingRows'),
     renderRows: record('rows'),
     renderHome: record('home'),
+    enabledLimitProviderSet: () => new Set(),
     renderLimits: record('limits'),
     renderTrends: record('trends'),
     renderServiceStatus: record('status')
@@ -276,6 +277,8 @@ test('Limits starts with skeletons in both modes and replaces them as quota data
   const context = {
     state,
     els: { limitsPanel: panel },
+    antigravityAccountControl: { deferRender: () => false, stateSignature: () => [] },
+    legacyAccountOwners: { antigravity: { cli: { accounts: [] } } },
     codexAccountControl: { deferRender: () => false, stateSignature: () => [] },
     enabledLimitProviderSet: () => new Set(['codex']),
     syncPluginLimitsDemand() {},

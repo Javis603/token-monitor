@@ -292,6 +292,7 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 .seg,
 .dash-tabs,
 .dash-range-group,
+.leaderboard-panel button.leaderboard-replay,
 .dash-trend-filter-trigger {
   position: relative;
   display: inline-flex;
@@ -395,11 +396,11 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
   box-shadow: none;
 }
 
-html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .seg-indicator, .seg-btn, .dash-tab, .range-btn) {
+html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .leaderboard-replay, .seg-indicator, .seg-btn, .dash-tab, .range-btn) {
   border-radius: 999px;
 }
 
-html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .seg-indicator) {
+html.native-liquid-glass :is(.seg, .dash-tabs, .dash-range-group, .dash-trend-filter-trigger, .leaderboard-replay, .seg-indicator) {
   box-shadow: var(--liquid-glass-specular);
 }
 
@@ -4034,8 +4035,14 @@ body.flat .dash-drawer {
 /* Community leaderboard: the shared page (styles.css) as a table */
 .dash-leaderboard .leaderboard-panel { flex: none; gap: var(--dash-card-gap); margin: 0; padding: 0; overflow: visible; }
 .dash-leaderboard.leaderboard-subpage > .dash-leaderboard-hero { display: none; }
-.dash-leaderboard .leaderboard-tools { padding: 0; border: 0; }
-.dash-leaderboard .leaderboard-scopes { margin-left: 0; }
+.dash-leaderboard .leaderboard-tools { padding: 0; border: 0; gap: 8px; }
+.dash-leaderboard .leaderboard-scopes { margin: 0 auto 0 0; gap: 2px; }
+.leaderboard-panel button.leaderboard-replay {
+  align-self: stretch;
+  gap: 5px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
 .dash-leaderboard .leaderboard-rise { max-width: none; height: 62px; margin: 6px 0 0 28px; }
 .dash-leaderboard .leaderboard-label .leaderboard-link { margin-left: auto; border: 0; background: transparent; font: inherit; cursor: pointer; }
 .dash-leaderboard .leaderboard-list { display: block; flex: none; padding: 0; overflow: visible; }
@@ -4184,7 +4191,7 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"], [data-page="sent"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }
 @media (max-width: 960px) {
   .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 1.875rem 1.5rem 32px minmax(130px, 1.3fr) 90px repeat(2, minmax(126px, 0.5fr)); }
-  .dash-leaderboard .leaderboard-row.is-wide:not(.is-plain) > :nth-child(6) { display: none; }
+  .dash-leaderboard .leaderboard-row.is-wide:not(.is-plain, .rank-label) > :nth-child(6) { display: none; }
   .dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 4; }
   .dash-leaderboard .is-plain .leaderboard-mix-bar { display: none; }
 }
