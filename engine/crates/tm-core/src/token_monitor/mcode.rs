@@ -421,6 +421,10 @@ fn parse_with(scope: &Scope, cache_path: &Path) -> Vec<UnifiedMessage> {
         .iter()
         .filter_map(|key| headless_turn(key))
         .collect();
+    let captured_sessions: HashSet<_> = captured
+        .iter()
+        .map(|(session, _)| session.as_str())
+        .collect();
     // An explicit v2/sessions root selects the upstream manifest reader.
     // Never fall through to the legacy store for a rejected snapshot chain.
     let mut seen_roots: HashSet<_> = crate::scanner::extra_scan_paths_for(
@@ -465,6 +469,11 @@ fn parse_with(scope: &Scope, cache_path: &Path) -> Vec<UnifiedMessage> {
                         let rows = file.rows.clone();
                         next.files.insert(key, file);
                         rows
+                    });
+                    // A legacy assistant row without a turn ID cannot be matched to a capture.
+                    let has_capture = captured_sessions.contains(session_id.as_str());
+                    let rows = rows.filter(|row| {
+                        !has_capture || row.advisor_result || !row.turn_id.is_empty()
                     });
                     append_history(&session_id, &session, rows, &captured, &mut messages);
                 }

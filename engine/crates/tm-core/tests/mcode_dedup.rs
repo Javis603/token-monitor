@@ -280,19 +280,46 @@ fn mcode_legacy_history_ignores_ledger_placeholders_and_ambiguous_overlaps() {
     let real = call("msg-old", "turn", "MiniMax-M3", 123)["message"].clone();
     let mut placeholder = real.clone();
     placeholder["usage"] = json!({"totalTokens":900});
-    let legacy = json!({"schemaVersion":1,"sessionId":"session","deleted":false,
+    let mut legacy = json!({"schemaVersion":1,"sessionId":"session","deleted":false,
         "watermark":{"sessionId":"session","lastSeq":1},"piHistory":[real,placeholder]});
     fs::write(dir.join("snapshot.json"), legacy.to_string()).unwrap();
     fs::write(dir.join("ledger.jsonl"), capture(true, "turn-1")).unwrap();
-    let local = parse_local_clients(opts.clone()).unwrap();
-    assert_eq!(local.messages.len(), 1);
-    assert_eq!(local.messages[0].input, 123);
+    let auto = options(home.path());
+    for settings in [&auto, &opts] {
+        let local = parse_local_clients(settings.clone()).unwrap();
+        assert_eq!(local.messages.len(), 1);
+        assert_eq!(local.messages[0].input, 123);
+    }
     let headless = home.path().join(".config/tokscale/headless/mcode");
     fs::create_dir_all(&headless).unwrap();
     fs::write(headless.join("session.jsonl"), capture(true, "turn-1")).unwrap();
     let local = parse_local_clients(opts.clone()).unwrap();
     assert_eq!(local.messages.len(), 1);
     assert_eq!(local.messages[0].input, 1000);
+    let local = parse_local_clients(auto.clone()).unwrap();
+    assert_eq!(local.messages.iter().map(|m| m.input).sum::<i64>(), 1000);
+    assert_eq!(local.messages.len(), 1);
+
+    legacy["piHistory"].as_array_mut().unwrap().push(json!({
+        "role": "toolResult",
+        "toolName": "advisor",
+        "timestamp": 1789890578370i64,
+        "details": {
+            "providerId": "openai",
+            "modelId": "advisor-model",
+            "inputTokens": 250,
+            "outputTokens": 20,
+        },
+    }));
+    fs::write(dir.join("snapshot.json"), legacy.to_string()).unwrap();
+    let local = parse_local_clients(auto).unwrap();
+    assert_eq!(local.messages.len(), 2);
+    assert_eq!(local.messages.iter().map(|m| m.input).sum::<i64>(), 1250);
+    assert!(local
+        .messages
+        .iter()
+        .any(|m| m.model_id.as_str() == "advisor-model" && m.input == 250));
+
     write_rows(
         &dir.join("messages.jsonl"),
         &[call("msg-new", "turn-2", "MiniMax-M3", 10)],
