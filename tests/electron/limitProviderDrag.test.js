@@ -294,7 +294,7 @@ test('the drop mirrors the new order locally before anything can repaint', () =>
   // onPreferenceOrderCommit compares against the value just mirrored, so it
   // would treat the write as a no-op.
   const app = readRendererFile('app.js');
-  const wiring = app.slice(app.indexOf('const limitProviderRowDrag = '), app.indexOf('const MAIN_VIEW_SETTINGS = '));
+  const wiring = app.slice(app.indexOf('limitProviderRowDrag = '), app.indexOf('clientPreferenceRowDrag = '));
   // The controller hands over ids; the comma-joined setting is this list's own
   // storage format and stays in the wiring.
   let config;
@@ -418,7 +418,7 @@ test('the drop preserves settings scroll across the DOM reorder and deferred rep
 
   // The limits list supplies the settings panel guard.
   const app = readRendererFile('app.js');
-  const wiring = app.slice(app.indexOf('const limitProviderRowDrag = '), app.indexOf('const MAIN_VIEW_SETTINGS = '));
+  const wiring = app.slice(app.indexOf('limitProviderRowDrag = '), app.indexOf('clientPreferenceRowDrag = '));
   assert.match(wiring, /preserveScroll: preserveSettingsPanelScroll,/);
   assert.match(wiring, /applyOrder: \(order\) => applyPreferenceOrder\('provider', order\),/);
   assert.match(wiring, /requestRender: \(\) => renderLimitProviderCheckboxes\(\)/);

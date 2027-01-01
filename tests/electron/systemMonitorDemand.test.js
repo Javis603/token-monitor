@@ -29,7 +29,7 @@ class SystemElement extends FixtureElement {
   }
 }
 
-/** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] @param {InstanceType<typeof FixtureElement>|null} [share] */
+/** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] @param {InstanceType<typeof FixtureElement>|(() => InstanceType<typeof FixtureElement>|null)|null} [share] */
 function renderer(tokenMonitor, pane = null, share = null, motion = new EventTarget()) {
   class Meter extends FixtureElement {
     constructor() { super('system-meter', null); }
@@ -55,7 +55,7 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
       hidden: false,
       get activeElement() { return pane?.ownerDocument?.activeElement; },
       documentElement: { lang: 'en' },
-      getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : id === 'monitor-share' ? share : null,
+      getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : id === 'monitor-share' ? (typeof share === 'function' ? share() : share) : null,
       querySelectorAll: () => [],
       createElement: (/** @type {string} */ tag) => tag === 'system-meter' ? new SystemMeter() : new SystemElement(tag, pane?.ownerDocument),
       createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => new FixtureElement(tag, null),
@@ -157,6 +157,28 @@ test('Settings retries a failed consent read without restarting the monitor', as
   await settle();
   assert.equal(share.checked, true);
   assert.equal(share.disabled, false);
+});
+
+test('share controls bind when Settings mounts after the monitor starts', async () => {
+  const share = Object.assign(new FixtureElement('input', null), { checked:false, disabled:true });
+  /** @type {boolean[]} */
+  const saved = [];
+  let mounted = false;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() { return { generation: 1, shareTarget: 'current', share: true }; },
+    async systemSetShare(/** @type {boolean} */ value) { saved.push(value); }
+  }, null, () => mounted ? share : null);
+  await settle();
+  assert.equal(share.disabled, true);
+  mounted = true;
+  monitor.bindShareControls();
+  monitor.bindShareControls();
+  await settle();
+  assert.equal(share.checked, true);
+  assert.equal(share.disabled, false);
+  share.fire('change');
+  assert.deepEqual(saved, [true]);
 });
 
 test('only visible Home adds storage and I/O demand to a CPU meter', () => {

@@ -119,7 +119,7 @@ test('compact total is an opt-in appearance preference', () => {
   );
   const compactUnitsHandler = app.slice(
     app.indexOf("els.compactTokenUnitsInput?.addEventListener('change'"),
-    app.indexOf("window.addEventListener('resize'")
+    app.indexOf("els.swapSettingsRefreshInput.addEventListener('change'")
   );
   const compactVisibilityHandler = app.slice(
     app.indexOf("els.showCompactTotalTokensInput.addEventListener('change'"),

@@ -916,8 +916,10 @@
       }
     }
   }
-  const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
-  const revokeShare = /** @type {HTMLButtonElement|null} */ (document.getElementById('monitor-share-revoke'));
+  /** @type {HTMLInputElement|null} */
+  let shareControl = null;
+  /** @type {HTMLButtonElement|null} */
+  let revokeShare = null;
   // Only the widget displays consent. Read once, then follow main's preference pushes.
   /** @type {Prefs} */
   let prefs = {generation};
@@ -946,8 +948,18 @@
       if (started === session) { savingShare=false; syncControls(); }
     }
   }
-  if (shareControl) shareControl.addEventListener('change',()=>void saveShare(shareControl.checked));
-  revokeShare?.addEventListener('click',()=>void saveShare(false));
+  // The widget mounts Settings on first open, before or after this module loads.
+  function bindShareControls() {
+    const control = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
+    if (!control || shareControl) return;
+    shareControl = control;
+    revokeShare = /** @type {HTMLButtonElement|null} */ (document.getElementById('monitor-share-revoke'));
+    control.addEventListener('change',()=>void saveShare(control.checked));
+    revokeShare?.addEventListener('click',()=>void saveShare(false));
+    syncControls();
+    if (active) readInitialPrefs();
+  }
+  bindShareControls();
   /** @param {Prefs|null} p */
   function preferences(p) {
     if (!p) return stop();
@@ -967,10 +979,7 @@
       meters.delete(this);
     }
   }
-  function start() {
-    if (active) return;
-    active = true;
-    if (!shareControl) return;
+  function readInitialPrefs() {
     // Retry a transient IPC failure once. A push or a restart supersedes both reads.
     const initial = prefs;
     async function readPrefs(retry=true) {
@@ -983,6 +992,11 @@
       }
     }
     void readPrefs();
+  }
+  function start() {
+    if (active) return;
+    active = true;
+    if (shareControl) readInitialPrefs();
   }
   function stop() {
     if (!active) return;
@@ -1004,7 +1018,7 @@
     prefs = {generation};
     syncControls();
   }
-  host.SystemMonitor = {label,icon,start,stop,
+  host.SystemMonitor = {label,icon,start,stop,bindShareControls,
     get active() { return active; },
     /** @param {string} key @param {string} [id] */
     focus(key,id) {

@@ -595,7 +595,7 @@ test('app-wired composer preserves account edits while asynchronous settings wri
   global.document = { createElement: (tag) => new Element(tag), activeElement: null };
   try {
     const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-    const factory = app.slice(app.indexOf('function createDockItemsComposer('), app.indexOf('\nconst edgeDockComposer ='));
+    const factory = app.slice(app.indexOf('function createDockItemsComposer('), app.indexOf('\nlet edgeDockComposer,'));
     const saveSource = app.slice(app.indexOf('async function saveSettings('), app.indexOf('\n// The resolved settings of a write'));
     const state = { settings: { edgeDockItems: [{ type: 'limit', provider: 'thirdparty', accountMode: 'specific', accountKey: 'a' }] },
       stats: { limits: { providers: ['a', 'b'].map((accountKey) => ({ provider: 'thirdparty', accountKey, accountName: accountKey })) } } };

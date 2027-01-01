@@ -434,7 +434,7 @@ test('a pending third-party save preserves changes in the relocated editor', asy
 test('Cursor discovery response cannot replace a newer successful manual login', async () => {
   let finish;
   const h = harness('cursor', { status: () => new Promise(resolve => { finish = resolve; }), loginManual: async () => ({ ok: true, status: { accounts: [{ id: 'fresh', accountKey: 'fresh' }] } }) });
-  h.owner.setup();
+  h.owner.start(); h.owner.setup();
   h.nodes.cursorManualInput.value = 'new-login';
   await h.nodes.cursorManualSubmit.click();
   finish({ accounts: [{ id: 'stale', accountKey: 'stale' }] }); await flush();
@@ -502,6 +502,7 @@ test('Antigravity uses the shared Add button for isolated CLI login and keeps li
         accountEmail: 'bob@example.test', enabled: true }], activeId: null };
     }
   });
+  h.owner.start();
   h.owner.setup();
   await flush();
   for (const mode of [undefined, 'cli', 'auto', 'oauth']) {
@@ -547,6 +548,7 @@ test('Antigravity offers the CLI sign-in address only while that sign-in runs', 
   const copied = [];
   h.bridge.openExternal = async url => { opened.push(url); return { ok: false }; };
   h.host.copyToClipboard = url => copied.push(url);
+  h.owner.start();
   h.owner.setup();
   await flush();
   const actions = h.nodes.antigravityLoginUrlActions;
@@ -579,6 +581,7 @@ test('Antigravity ignores a browser failure from an earlier CLI sign-in', async 
     addCliAccount: () => new Promise(resolve => { finish = resolve; })
   });
   h.bridge.openExternal = () => new Promise(resolve => { failOpen = () => resolve({ ok: false }); });
+  h.owner.start();
   h.owner.setup();
   await flush();
   const first = h.add().click();
@@ -650,6 +653,7 @@ test('Antigravity follows a CLI switch made from the tray, Edge Dock or Notch', 
     cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice' }),
     onCliAccounts(handler) { notify = handler; }
   });
+  h.owner.start();
   h.owner.setup();
   h.owner.setAntigravityAccountExpanded(true);
   await flush();
@@ -806,7 +810,7 @@ test('Codex cancelled add result clears progress before a delayed cancel reply',
 
 test('Cursor initial discovery failure keeps the shared manual-login footer reachable', async () => {
   const h = harness('cursor', { status: async () => { throw new Error('discovery unavailable'); } });
-  h.owner.setup(); await flush();
+  h.owner.start(); h.owner.setup(); await flush();
   assert.ok(h.add());
   assert.equal(h.add().disabled, false);
   await h.add().click();
@@ -931,7 +935,7 @@ test('Codex settings switch the chosen workspace and preserve the active account
 test('Cursor shows the encrypted-storage hint instead of the desktop fallback only while storage is encrypted', async () => {
   let discoveryNotice = 'encrypted-storage';
   const h = harness('cursor', { status: async () => ({ accounts: [], discoveryNotice }) });
-  h.owner.setup();
+  h.owner.start(); h.owner.setup();
   await flush();
   const { cursorDiscoveryNotice: hint, cursorCookieMissing: fallback } = h.nodes;
   assert.equal(hint.classList.contains('hidden'), false);
@@ -951,7 +955,7 @@ test('Cursor shows Keychain opt-in only for macOS and a cookie hint elsewhere', 
       discoveryNotice: enabled ? '' : 'encrypted-storage' }),
     setKeychainEnabled: async value => { changes.push(value); enabled = value; return { ok: true }; }
   });
-  h.owner.setup();
+  h.owner.start(); h.owner.setup();
   await flush();
   const { cursorKeychainInput: input, cursorKeychainRow: row, cursorDiscoveryNotice: notice } = h.nodes;
   assert.equal(row.classList.contains('hidden'), false);
@@ -1015,7 +1019,7 @@ test(`Cursor allows revoking Keychain during ${startup ? 'startup' : 'expansion'
     setKeychainEnabled: async value => { changes.push(value); return { ok: true }; }
   });
   if (startup) h.owner.state.cursorAccount.status = null;
-  h.owner.setup();
+  h.owner.start(); h.owner.setup();
   await flush();
   initial = false;
   const { cursorKeychainInput: input, cursorSettingsToggle: toggle } = h.nodes;
@@ -1040,6 +1044,19 @@ test(`Cursor allows revoking Keychain during ${startup ? 'startup' : 'expansion'
 });
 }
 
+test('Cursor discovers the desktop login at startup, before Settings binds its controls', async () => {
+  const requests = [];
+  const h = harness('cursor', { status: async options => { requests.push(options); return { accounts: [{ id: 'desktop', accountKey: 'desktop' }] }; } });
+  const { getElementById } = h.document;
+  h.document.getElementById = () => null;
+  h.owner.start(); await flush();
+  assert.deepEqual(requests, [{ force: false, discover: true }]);
+  h.document.getElementById = getElementById;
+  h.owner.setup(); await flush();
+  assert.equal(requests.length, 1);
+  assert.equal(h.owner.state.cursorAccount.status.accounts[0].id, 'desktop');
+});
+
 test('Cursor refreshes the switch after a worker-triggered denial without rediscovery', async () => {
   let notify;
   const requests = [];
@@ -1051,7 +1068,7 @@ test('Cursor refreshes the switch after a worker-triggered denial without redisc
         discoveryNotice: 'encrypted-storage' };
     }
   });
-  h.owner.setup();
+  h.owner.start(); h.owner.setup();
   await flush();
   const input = h.nodes.cursorKeychainInput;
   assert.equal(input.checked, true);

@@ -34,7 +34,7 @@ test('the production App adapter preserves all four reviewed first-use choices t
   const source = fs.readFileSync(path.resolve('src/electron/renderer/app.js'), 'utf8');
   const start = source.indexOf('pluginApi = pluginBridge ? {');
   assert.ok(start >= 0);
-  const adapter = source.slice(start, source.indexOf('\npluginSettingsPanel =', start));
+  const adapter = source.slice(start, source.indexOf('\nasync function refreshPluginCatalog(', start));
   const api = vm.runInNewContext(adapter + ';pluginApi', {
     loadPluginCatalog: () => f.invoke('plugins:list'), applyPluginCatalog: value => value,
     pluginBridge: { setEnabled: (id, enabled, initialSetup) => f.invoke('plugins:setEnabled', { id, enabled, initialSetup }) }

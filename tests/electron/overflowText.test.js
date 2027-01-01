@@ -172,7 +172,8 @@ test('sync endpoint reuses hover reading and preserves its wrapper across settin
     clientConnectionHasDraft: () => false, syncDevicePanelApi: require('../../src/electron/renderer/syncDevicePanel'),
     t: () => 'Saved Hub URL'
   });
-  vm.runInContext(`${setup}\n${ui}`, context);
+  const binding = app.match(/bindHoverMarquee\(els\.syncConnectionEndpoint\);/)[0];
+  vm.runInContext(`${setup}\n${binding}\n${ui}`, context);
   context.syncHubConnectionUi();
   h.frame(0);
   const content = endpoint.children[0];
