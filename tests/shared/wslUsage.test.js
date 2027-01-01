@@ -37,6 +37,7 @@ test('each shared host directory discovers and attributes a WSL-only home', asyn
     ['.factory/sessions', 'droid'],
     ['.qwen/projects', 'qwen'],
     ['.pi/agent/sessions', 'pi'],
+    ['.local/share/pi/pis', 'pi'],
     ['.omp/agent/sessions', 'omp'],
     ['.omo/agent/sessions', 'senpi'],
     ['.senpi/agent/sessions', 'senpi'],

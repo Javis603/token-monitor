@@ -57,6 +57,20 @@ function nonBlankEnvPath(name, fallback, env = process.env) {
   return typeof value === 'string' && value.trim() ? value : fallback;
 }
 
+// Match the engine's GeminiHome resolution. Older installations point the
+// override directly at .gemini. Antigravity always uses the raw override.
+function geminiSessionsDir(home, env) {
+  const root = nonBlankEnvPath('GEMINI_CLI_HOME', null, env);
+  const current = path.join(root || home, '.gemini', 'tmp');
+  if (!root) return current;
+  const isDirectory = (dir) => {
+    try { return fs.statSync(dir).isDirectory(); }
+    catch { return false; }
+  };
+  const legacy = path.join(root, 'tmp');
+  return !isDirectory(current) && isDirectory(legacy) ? legacy : current;
+}
+
 function absoluteEnvPath(name, fallback, env = process.env) {
   const value = env[name];
   return typeof value === 'string' && path.isAbsolute(value) ? value : fallback;
@@ -335,8 +349,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     byClient.antigravity.push(...dirs.map(dir => ({ id: ANTIGRAVITY_ACP_SOURCE_ID, dir, optional: true })));
   }
   // Antigravity keeps its own roots under this home; do not watch `.gemini` itself.
-  const geminiHome = nonBlankEnvPath('GEMINI_CLI_HOME', path.join(home, '.gemini'), env);
-  add('gemini', ['gemini-sessions', path.join(geminiHome, 'tmp')]);
+  if (enabled.has('gemini')) add('gemini', ['gemini-sessions', geminiSessionsDir(home, env)]);
   // A whitespace-only KIMI_CODE_HOME counts as unset, matching tokscale: it
   // joins `sessions` onto the raw value, so a blank export would resolve to the
   // root-level /sessions and hide the real one.
@@ -387,11 +400,18 @@ function clientSourceRoots(clientsCsv, options = {}) {
   const exporter = copilotExporterWatch(home, env, platform);
   if (exporter) copilotRoots.push(['copilot-otel-exporter', exporter.dir, exporter.file]);
   add('copilot', ...copilotRoots);
-  // Pi and Oh My Pi are two products with two fixed roots. Oh My Pi reads
-  // PI_CODING_AGENT_DIR too, but so does Pi — which is exactly why Tokscale
-  // keeps its root fixed and ignores that variable for `omp`; mirror that here
-  // rather than inventing an env override the scan does not honor.
-  add('pi', ...simpleHostSourceRoots('pi', home));
+  // Pi and Oh My Pi have separate, fixed transcript roots. Pi Roam
+  // additionally scans all three profile layouts, including copied homes.
+  if (enabled.has('pi')) {
+    const roam = new Set([
+      path.join(home, 'Library', 'Application Support', 'Pi', 'pis'),
+      path.join(home, 'AppData', 'Local', 'Pi', 'pis'),
+      path.join(xdgHome, 'pi', 'pis')
+    ]);
+    if (platform === 'win32' && env.LOCALAPPDATA) roam.add(path.join(env.LOCALAPPDATA, 'Pi', 'pis'));
+    add('pi', ...simpleHostSourceRoots('pi', home),
+      ...[...roam].map(dir => ['pi-sessions', dir, null, true]));
+  }
   add('omp', ...simpleHostSourceRoots('omp', home));
   if (enabled.has('senpi')) add('senpi', ...(options.senpiSources || senpiWatchSources({ ...options, homeDir: home, env, platform })).roots);
   // Zed: tokscale reads the XdgData root on every platform AND the native macOS

@@ -15,6 +15,7 @@ use super::utils::{
     read_bounded_jsonl_line, session_id_from_path, BoundedJsonlRead,
 };
 use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
+use crate::message_cache::{CodexArchiveReader, SourceFingerprint};
 use crate::provider_identity::inferred_provider_from_model;
 use crate::TokenBreakdown;
 use serde::Deserialize;
@@ -679,28 +680,48 @@ pub(crate) const OPENCLAW_CLIENT_ID: &str = "openclaw";
 pub(crate) const MAX_CODEX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_CODEX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
-/// Codex thread id from a rollout filename, `rollout-<timestamp>-<uuid>.jsonl`.
+/// Codex thread id from an ordinary rollout filename, `rollout-<timestamp>-<uuid>.jsonl`.
 ///
-/// Used where a rollout's ownership comes from its location rather than its
-/// `session_meta.originator`, so the parser did not already put the thread id
-/// on its messages. Returns `None` for any other spelling rather than guessing.
+/// Used for usage attribution when ownership comes from the rollout location.
 pub(crate) fn thread_id_from_rollout_path(path: &Path) -> Option<String> {
+    let candidate = rollout_filename_ids(path)?;
+    is_rollout_uuid(candidate).then(|| candidate.to_string())
+}
+
+/// Codex thread id for index coverage, including reverted threads whose
+/// filenames append `_<rollout-uuid>` after the stable thread UUID.
+pub(crate) fn index_thread_id_from_rollout_path(path: &Path) -> Option<String> {
+    let ids = rollout_filename_ids(path)?;
+    let thread_id = if let Some((thread_id, rollout_id)) = ids.split_once('_') {
+        if !is_rollout_uuid(rollout_id) {
+            return None;
+        }
+        thread_id
+    } else {
+        ids
+    };
+    is_rollout_uuid(thread_id).then(|| thread_id.to_string())
+}
+
+fn rollout_filename_ids(path: &Path) -> Option<&str> {
     let mut stem = path.file_stem()?.to_str()?;
     if is_zst_path(path) {
         stem = Path::new(stem).file_stem()?.to_str()?;
     }
     let stem = stem.strip_prefix("rollout-")?;
-    // `2026-08-30T10-00-00-` is 20 chars; everything after is the thread id.
-    let candidate = stem.get(20..)?;
-    let is_uuid = candidate.len() == 36
+    // `2026-08-30T10-00-00-` is 20 bytes; the IDs follow.
+    stem.get(20..)
+}
+
+fn is_rollout_uuid(candidate: &str) -> bool {
+    candidate.len() == 36
         && candidate
             .bytes()
             .enumerate()
             .all(|(index, byte)| match index {
                 8 | 13 | 18 | 23 => byte == b'-',
                 _ => byte.is_ascii_hexdigit(),
-            });
-    is_uuid.then(|| candidate.to_string())
+            })
 }
 
 /// True when a `session_meta.originator` identifies OpenClaw as the client
@@ -811,6 +832,8 @@ pub(crate) struct ParsedCodexFile {
     pub skipped_oversized_records: u64,
     /// True when model-less token_count rows were emitted without a later model.
     pub unresolved_model_events: bool,
+    /// Fingerprint of the exact `.zst` bytes that were decoded.
+    pub archive_fingerprint: Option<SourceFingerprint>,
     pub state: CodexParseState,
 }
 
@@ -2071,6 +2094,7 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
         reader_error,
         skipped_oversized_records,
         unresolved_model_events,
+        archive_fingerprint: None,
         state,
     }
 }
@@ -2559,6 +2583,7 @@ fn failed_codex_parse(
         reader_error: None,
         skipped_oversized_records: 0,
         unresolved_model_events: false,
+        archive_fingerprint: None,
         state,
     }
 }
@@ -2590,6 +2615,23 @@ pub(crate) fn parse_codex_file_snapshot(
     state: CodexParseState,
     snapshot: Option<(u64, i64)>,
 ) -> ParsedCodexFile {
+    parse_codex_file_incremental_inner(path, start_offset, state, snapshot, false)
+}
+
+pub(crate) fn parse_codex_file_for_cache(
+    path: &Path,
+    snapshot: Option<(u64, i64)>,
+) -> ParsedCodexFile {
+    parse_codex_file_incremental_inner(path, 0, CodexParseState::default(), snapshot, true)
+}
+
+fn parse_codex_file_incremental_inner(
+    path: &Path,
+    start_offset: u64,
+    state: CodexParseState,
+    snapshot: Option<(u64, i64)>,
+    capture_archive_fingerprint: bool,
+) -> ParsedCodexFile {
     let session_id = session_id_from_path(path);
     let (end, fallback_timestamp) =
         snapshot.unwrap_or_else(|| (u64::MAX, file_modified_timestamp_ms(path)));
@@ -2599,8 +2641,8 @@ pub(crate) fn parse_codex_file_snapshot(
             return failed_codex_parse(state, start_offset, None);
         }
 
-        let file = match std::fs::File::open(path) {
-            Ok(file) => file,
+        let archive = match CodexArchiveReader::open(path) {
+            Ok(archive) => archive,
             Err(error) => {
                 return failed_codex_parse(state, 0, Some(CodexArchiveFailure::open(path, error)));
             }
@@ -2610,10 +2652,12 @@ pub(crate) fn parse_codex_file_snapshot(
         // Large archives with no declared size can spend the entire decoded
         // budget allocating JSON and usage rows that must then be discarded.
         // Probe only when the compressed file itself reaches that budget.
-        let probe_size = file
-            .metadata()
-            .is_ok_and(|metadata| metadata.len() >= archive_limit);
-        let mut reader = BufReader::with_capacity(zstd::zstd_safe::DCtx::in_size(), file);
+        let probe_size = archive
+            .opened_size()
+            .is_some_and(|size| size >= archive_limit);
+        let buffered =
+            |archive| BufReader::with_capacity(zstd::zstd_safe::DCtx::in_size(), archive);
+        let mut reader = buffered(archive);
         let declared_size = match reader.fill_buf() {
             Ok(header) => zstd::zstd_safe::get_frame_content_size(header)
                 .ok()
@@ -2684,15 +2728,15 @@ pub(crate) fn parse_codex_file_snapshot(
                 return failed;
             }
             // An in-budget or inconclusive probe uses the canonical parser.
-            let mut reader = decoder.finish();
-            if let Err(error) = reader.rewind() {
+            let mut archive = decoder.finish().into_inner();
+            if let Err(error) = archive.rewind() {
                 return failed_codex_parse(
                     state,
                     0,
                     Some(CodexArchiveFailure::decode(path, error)),
                 );
             }
-            decoder = match make_decoder(reader) {
+            decoder = match make_decoder(buffered(archive)) {
                 Ok(decoder) => decoder,
                 Err(error) => {
                     return failed_codex_parse(
@@ -2704,16 +2748,19 @@ pub(crate) fn parse_codex_file_snapshot(
             };
         }
 
-        let reader = BufReader::new(decoder.take(max_decoded_bytes));
+        let mut limited = decoder.by_ref().take(max_decoded_bytes);
         let mut parsed = parse_codex_reader_with_record_limit(
-            reader,
+            BufReader::new(&mut limited),
             &session_id,
             fallback_timestamp,
             0,
             state,
             max_record_bytes,
         );
-        parsed.archive_failure = if parsed.consumed_offset > archive_limit {
+        // Ask the bounded reader rather than `consumed_offset`: a cut inside a
+        // multi-byte character fails the last line's UTF-8 check, so that line
+        // is never counted and an oversized archive would look corrupt.
+        parsed.archive_failure = if limited.limit() == 0 {
             Some(CodexArchiveFailure::decoded_size_limit(path, archive_limit))
         } else if let Some((kind, message)) = parsed.reader_error.take() {
             // Corrupt and truncated frames surface while the decoder is read.
@@ -2726,6 +2773,9 @@ pub(crate) fn parse_codex_file_snapshot(
             parsed.messages.clear();
             parsed.fallback_timestamp_indices.clear();
             parsed.parse_succeeded = false;
+        } else if capture_archive_fingerprint {
+            parsed.archive_fingerprint =
+                SourceFingerprint::from_codex_archive(path, decoder.finish().into_inner());
         }
         return parsed;
     }
@@ -5896,6 +5946,24 @@ mod tests {
     }
 
     #[test]
+    fn index_thread_id_accepts_reverted_rollouts_only_with_two_uuids() {
+        let thread = "550e8400-e29b-41d4-a716-446655440000";
+        let rollout = "550e8400-e29b-41d4-a716-446655440001";
+        for ext in ["jsonl", "jsonl.zst"] {
+            let name = format!("rollout-2026-08-30T10-00-00-{thread}_{rollout}.{ext}");
+            assert_eq!(
+                index_thread_id_from_rollout_path(Path::new(&name)).as_deref(),
+                Some(thread)
+            );
+            assert_eq!(thread_id_from_rollout_path(Path::new(&name)), None);
+        }
+        for ids in [format!("{thread}_not-a-uuid"), format!("bad_{rollout}")] {
+            let name = format!("rollout-2026-08-30T10-00-00-{ids}.jsonl");
+            assert_eq!(index_thread_id_from_rollout_path(Path::new(&name)), None);
+        }
+    }
+
+    #[test]
     fn fallback_usage_dedup_keys_are_copy_stable_and_event_specific() {
         let dir = TempDir::new().unwrap();
         let content = concat!(
@@ -6333,6 +6401,43 @@ mod tests {
         assert!(parsed.parse_succeeded);
         assert!(parsed.archive_failure.is_none());
         assert!(parsed.consumed_offset > SIMULATED_LEGACY_LIMIT);
+        assert_eq!(parsed.messages.len(), 1);
+        assert_eq!(parsed.messages[0].tokens.total(), 160);
+    }
+
+    #[test]
+    fn compressed_archive_over_limit_reports_size_when_the_cut_splits_a_character() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("multibyte-at-limit.jsonl.zst");
+        let record_prefix = concat!(
+            r#"{"timestamp":"2026-10-01T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","#,
+            r#""content":[{"type":"input_text","text":""#,
+        );
+        let content = format!(
+            "{COMPRESSED_TURN_CONTEXT}\n{record_prefix}{}\"}}]}}}}\n{COMPRESSED_USAGE}\n",
+            "\u{d55c}".repeat(16)
+        );
+        std::fs::write(&path, zstd::encode_all(content.as_bytes(), 0).unwrap()).unwrap();
+
+        // Every cut inside the text, on and between character boundaries,
+        // describes the same problem: the archive is larger than the limit.
+        let text_start = COMPRESSED_TURN_CONTEXT.len() + 1 + record_prefix.len();
+        for limit_bytes in (text_start..text_start + 6).map(|offset| offset as u64) {
+            let _limit = register_archive_limit_override(&path, limit_bytes);
+            let parsed = parse_codex_file_incremental(&path, 0, CodexParseState::default());
+
+            assert!(!parsed.parse_succeeded);
+            assert!(parsed.messages.is_empty());
+            assert_eq!(
+                parsed.archive_failure.expect("decoded-size failure").cause,
+                CodexArchiveFailureCause::DecodedSizeLimit { limit_bytes }
+            );
+        }
+
+        // At its exact size the archive is within the limit and keeps its usage.
+        let _limit = register_archive_limit_override(&path, content.len() as u64);
+        let parsed = parse_codex_file_incremental(&path, 0, CodexParseState::default());
+        assert!(parsed.archive_failure.is_none());
         assert_eq!(parsed.messages.len(), 1);
         assert_eq!(parsed.messages[0].tokens.total(), 160);
     }

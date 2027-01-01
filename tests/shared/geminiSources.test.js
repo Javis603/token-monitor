@@ -1,10 +1,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { clientSourceRoots } = require('../../src/shared/clientSources');
+const { antigravityCliDataDir, clientSourceRoots } = require('../../src/shared/clientSources');
 const { SOURCE_MARKERS } = require('../../src/shared/clientSourceRegistration');
 const { clientsCsvForSetting } = require('../../src/shared/clientTracking');
 const { clientsForWatchPath, clientWatchCandidates } = require('../../src/shared/collector');
@@ -22,7 +24,7 @@ test('Gemini CLI source follows GEMINI_CLI_HOME and stays off the Antigravity ro
   );
   assert.equal(
     clientSourceRoots('gemini', { homeDir, env: { GEMINI_CLI_HOME: '/custom/gemini' } }).gemini[0].dir,
-    path.join('/custom/gemini', 'tmp')
+    path.join('/custom/gemini', '.gemini', 'tmp')
   );
   assert.equal(
     clientSourceRoots('gemini', {
@@ -46,6 +48,22 @@ test('Gemini CLI source follows GEMINI_CLI_HOME and stays off the Antigravity ro
   const antigravityDb = path.join(homeDir, '.gemini', 'antigravity', 'conversations', 'chat.db');
   assert.deepEqual(clientsForWatchPath(session, watched), ['gemini']);
   assert.deepEqual(clientsForWatchPath(antigravityDb, watched), ['antigravity']);
+});
+
+test('Gemini watches the legacy tmp only until the profile has .gemini/tmp', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-profile-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const options = { homeDir: root, env: { GEMINI_CLI_HOME: root } };
+  const legacy = path.join(root, 'tmp');
+  const current = path.join(root, '.gemini', 'tmp');
+  for (const dir of [legacy, current]) {
+    fs.mkdirSync(dir, { recursive: true });
+    const watches = clientWatchCandidates('gemini,antigravity', options);
+    const session = path.join(dir, 'project', 'chats', 'session-test.json');
+    assert.deepEqual(clientsForWatchPath(session, watches), ['gemini']);
+    assert.deepEqual(clientsForWatchPath(path.join(dir === legacy ? current : legacy, 'other.json'), watches), []);
+    assert.equal(antigravityCliDataDir(options), path.join(root, 'antigravity-cli', 'conversations'));
+  }
 });
 
 test('a saved tool selection does not gain Gemini, and names stay distinct from Antigravity', () => {

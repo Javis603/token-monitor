@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/tm-core", "crates/tm-sources", "crates/tm-cli"]
 
 [workspace.package]
-version = "4.27.1"
+version = "4.29.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Javis603/token-monitor"
@@ -13,6 +13,8 @@ tm-core = { path = "crates/tm-core" }
 tm-sources = { path = "crates/tm-sources" }
 rayon = "1.10"
 simd-json = "0.14"
+# Default std feature enables runtime AVX2 detection on x86_64.
+memchr = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 bincode = "1.3"

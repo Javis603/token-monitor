@@ -31,6 +31,8 @@ const ENGINE_ONLY_CLIENTS = [
   'aside', 'bb', 'codebuff', 'crush', 'empryo', 'freebuff', 'gjc', 'hindsight', 'kimchi', 'mux', 'roocode',
   // Cloud/import caches without a Token Monitor sync or native watch source.
   'capy', 'devin-cloud', 'factory-cloud', 'trae', 'warp',
+  // The upstream Sable parser has no tracked Token Monitor source.
+  'sable',
   'deeptutor', 'deeptutor-estimated'
 ];
 
@@ -118,6 +120,7 @@ function expectedRoot(def, { homeDir: home, env }) {
   let base;
   switch (def.root) {
     case 'Home': base = home; break;
+    case 'GeminiHome': base = path.join(env.GEMINI_CLI_HOME || home, '.gemini'); break;
     case 'EnvVar': base = env[def.variable] || path.join(home, def.fallback); break;
     case 'XdgData': base = env.XDG_DATA_HOME || path.join(home, '.local/share'); break;
     case 'AppData':
@@ -146,7 +149,7 @@ for (const relocated of [false, true]) {
     // Avoid resolving the host's native Windows Roaming known folder.
     if (process.platform === 'win32') env.TOKSCALE_CONFIG_DIR = path.join(homeDir, 'config');
     if (relocated) {
-      for (const key of [...tracked.map(d => d.variable).filter(Boolean), 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'REASONIX_STATE_HOME']) {
+      for (const key of [...tracked.map(d => d.variable).filter(Boolean), 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'REASONIX_STATE_HOME', 'GEMINI_CLI_HOME']) {
         env[key] = path.join(homeDir, 'override', key);
       }
     }
@@ -208,6 +211,8 @@ const overrides = [
   ['COPILOT_HOME', 'copilot', 'session-state'],
   ['GROK_HOME', 'grok', 'agent-host/sessions'],
   ['GEMINI_CLI_HOME', 'antigravity', 'antigravity-acp/conversations'],
+  ['GEMINI_CLI_HOME', 'gemini', '.gemini/tmp'],
+  ['GEMINI_CLI_HOME', 'gemini', 'tmp'],
   ['GEMINI_CLI_HOME', 'antigravity', 'antigravity-ide/conversations'],
   ['T3CODE_HOME', 'antigravity', 'userdata/providers/antigravity/profile/antigravity-acp/conversations'],
   ['ORCA_USER_DATA_PATH', 'antigravity', 'agy-sessions/profile/conversations'],
