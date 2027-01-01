@@ -1728,6 +1728,37 @@ test('Fx promotions consume only the matching provisional session, including aft
   }
 });
 
+test('Fx promotion adds only the increase from a session with earlier named calls', () => {
+  const date = '2026-07-18';
+  const named = (sessionId, tokens) => ({ ...client('fx', 'named', tokens, tokens / 100, 1), sessionId });
+  const provisional = { ...client('fx', 'fx-unknown', 120, 0, 0), sessionId: 'A' };
+  let saved = {};
+  for (const [rows, total] of [
+    [[named('A', 50), named('B', 300)], 350],
+    [[named('A', 50), named('B', 300), provisional], 470],
+    [[named('A', 170)], 470],
+    [[named('A', 200)], 500],
+    [[named('B', 300)], 500],
+    [[named('A', 200), named('B', 300)], 500]
+  ]) {
+    saved = captureDailyHistoryArchive(JSON.parse(JSON.stringify(saved)), graph(date, rows));
+    const [day] = historyFrom(graphFromDailyHistoryArchive([], saved)).daily;
+    assert.equal(day.tokens, total);
+    assert.equal(day.cost, rows.includes(provisional) ? 3.5 : total / 100);
+  }
+});
+
+test('older Fx pending rows already include their earlier calls in the sole named model', () => {
+  const date = '2026-07-18';
+  const old = { days: { [date]: { observations: [
+    { client: 'fx', modelId: 'fx-unknown', tokens: 120, fxPending: [{ sessionId: 'A', named: 50, tokens: 120 }] },
+    { client: 'fx', modelId: 'named', tokens: 350 }
+  ] } } };
+  const scan = graph(date, [{ ...client('fx', 'named', 170, 0, 1), sessionId: 'A' }]);
+  const saved = captureDailyHistoryArchive(old, scan);
+  assert.equal(historyFrom(graphFromDailyHistoryArchive([], saved)).daily[0].tokens, 470);
+});
+
 test('a stale Fx period cannot attribute another session’s graph usage', () => {
   const date = '2026-07-18';
   const original = captureDailyHistoryArchive({}, graph(date, [

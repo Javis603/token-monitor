@@ -118,6 +118,44 @@ test('Fx uses native day sessions to distinguish promotion from identical graph 
   }
 });
 
+test('Fx promotion retains a missing named session across repeated disk captures', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-promoted-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const now = new Date(2026, 5, 7, 12);
+  const date = localTodayKey(now);
+  const file = path.join(homeDir, 'history.json');
+  const b = { client: 'fx', sessionId: 'B', model: 'named', input: 260, output: 40 };
+  const a = { client: 'fx', sessionId: 'A', model: 'fx-unknown', input: 100, output: 20 };
+  const collect = entries => collectUsageOnce({
+    clients: 'fx', deviceId: 'fx-history', allTimeSince: '2026-01-01', now, homeDir,
+    projectsEnabled: false, wslScanEnabled: false, includeHistory: true,
+    dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: file },
+    runTokscale: async () => ({ entries }),
+    runGraph: async () => ({ contributions: [{ date, clients: entries.map(({ model, input, output }) =>
+      ({ client: 'fx', modelId: model, tokens: { input, output }, messages: Number(model === 'named') })) }] })
+  });
+  assert.equal((await collect([a, b])).history.summary.totalTokens, 420);
+  const baseline = fs.readFileSync(file);
+  const checkPromotion = async output => {
+    const summary = await collect([{ ...a, model: 'named', output }]);
+    const scope = JSON.parse(fs.readFileSync(file, 'utf8')).calendars[summary.periodWindows.timeZone];
+    for (const day of [scope.days[date], scope.liveDays[date]]) {
+      const rows = Object.values(day.observations);
+      assert.equal(rows.reduce((sum, row) => sum + row.tokens, 0), 400 + output);
+      assert.deepEqual(rows.map(row => row.modelId), ['named']);
+    }
+    assert.equal(summary.history.summary.totalTokens, 400 + output);
+    assert.equal(scope.liveDays[date].componentSummary.outputTokens, 40 + output);
+  };
+  await checkPromotion(20);
+  await checkPromotion(20);
+  await checkPromotion(50);
+  fs.writeFileSync(file, baseline);
+  await checkPromotion(50);
+  await checkPromotion(50);
+  assert.equal((await collect([{ ...a, model: 'named', output: 50 }, b])).history.summary.totalTokens, 450);
+});
+
 test('collectHistoryOnce returns null when the graph run throws', async () => {
   const statuses = [];
   const history = await collectHistoryOnce({
