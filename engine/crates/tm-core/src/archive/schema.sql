@@ -22,6 +22,8 @@ CREATE TABLE unit (
   unpriced   INTEGER NOT NULL,
   usage_hash INTEGER NOT NULL,
   price_hash INTEGER NOT NULL,
+  -- 1 when input may also count tokens that are in a cache column. See facts.rs.
+  whole_prompt INTEGER NOT NULL DEFAULT 0 CHECK (whole_prompt IN (0, 1)),
   UNIQUE (client, key)
 ) STRICT;
 

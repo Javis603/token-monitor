@@ -4,7 +4,7 @@
 
 use std::hint::black_box;
 use std::time::Instant;
-use tm_core::archive::{Archive, Dimension, UnitWrite, UsageRecord, WriteMode};
+use tm_core::archive::{Archive, Buckets, Dimension, UnitWrite, UsageRecord, WriteMode};
 use tm_core::{BucketTimezone, TokenBreakdown};
 
 const DAY_MS: i64 = 86_400_000;
@@ -29,8 +29,11 @@ fn units(count: usize) -> Vec<(String, UsageRecord)> {
                     ..TokenBreakdown::default()
                 },
                 messages: 1,
-                cost: 0.01,
-                unpriced: 0,
+                cost: Buckets {
+                    cache_read: 0.01,
+                    ..Buckets::default()
+                },
+                unpriced: Buckets::default(),
             };
             (format!("msg_{index:024}:req_{index:024}"), record)
         })

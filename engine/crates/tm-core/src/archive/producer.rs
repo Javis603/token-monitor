@@ -6,7 +6,7 @@
 //! says which file each value came from and how much of that file was read.
 
 use super::{Archive, ArchiveError, Result, SourceRead, Summary, UnitWrite, UsageRecord};
-use super::{Reconcile, WriteMode};
+use super::{Buckets, Reconcile, WriteMode};
 use crate::{
     canonical_model_id, pricing, scanner, sessions, BucketTimezone, ClientId, MessageSink,
     SharedStr, SourceExtent, SourceObservation, TokenBreakdown, UnifiedMessage, WorkspaceLabeler,
@@ -136,7 +136,7 @@ impl MessageSink for Scan<'_> {
             return;
         }
         let tokens = message.tokens.clamped_non_negative();
-        let unpriced = self.unpriced(&message, &tokens);
+        let (cost, unpriced) = self.price(&message, &tokens);
         let mut record = UsageRecord {
             at_ms: message.timestamp,
             model: canonical_model_id(&message.model_id).into(),
@@ -146,7 +146,7 @@ impl MessageSink for Scan<'_> {
             unpriced,
             tokens,
             messages: i64::from(message.message_count.max(0)),
-            cost: message.cost,
+            cost,
         };
         let key = if message.client == ClientId::Reasonix.as_str() {
             // Reasonix logs requests without a session, project or message id.
@@ -178,43 +178,87 @@ fn claude_unit_key(message: &UnifiedMessage) -> String {
 
 /// Tokens in the buckets that a partial price leaves out. Names come from
 /// `uncovered_buckets`, where a `_tier` is the bucket's rate for long requests.
-fn uncovered_tokens(buckets: &[&str], tokens: &TokenBreakdown) -> i64 {
+fn uncovered_tokens(names: &[&str], tokens: &TokenBreakdown) -> Buckets<i64> {
     let missing = |name: &str| {
-        buckets.iter().any(|bucket| {
+        names.iter().any(|bucket| {
             bucket
                 .strip_prefix(name)
                 .is_some_and(|rest| matches!(rest, "" | "_tier" | "_long_context_tier"))
         })
     };
     if missing("request") {
-        return tokens.total();
+        return Buckets::of(tokens);
     }
-    [
-        ("input", tokens.input),
-        ("output", tokens.output + tokens.reasoning),
-        ("cache_read", tokens.cache_read),
-        ("cache_write", tokens.cache_write - tokens.cache_write_1h),
-        ("cache_write_1h", tokens.cache_write_1h),
-    ]
-    .into_iter()
-    .filter(|(name, _)| missing(name))
-    .map(|(_, count)| count)
-    .sum()
+    let uncovered = |name, count| if missing(name) { count } else { 0 };
+    Buckets {
+        input: uncovered("input", tokens.input),
+        output: uncovered("output", tokens.output),
+        cache_read: uncovered("cache_read", tokens.cache_read),
+        cache_write: uncovered("cache_write", tokens.cache_write - tokens.cache_write_1h)
+            + uncovered("cache_write_1h", tokens.cache_write_1h),
+        reasoning: uncovered("output", tokens.reasoning),
+    }
 }
 
 impl Scan<'_> {
-    /// Tokens the message's cost does not cover.
-    fn unpriced(&self, message: &UnifiedMessage, tokens: &TokenBreakdown) -> i64 {
+    /// The message's cost by bucket, and the tokens it does not cover.
+    fn price(
+        &self,
+        message: &UnifiedMessage,
+        tokens: &TokenBreakdown,
+    ) -> (Buckets<f64>, Buckets<i64>) {
         use sessions::EstimateStatus::{
             Authoritative, CurrentEstimate, PartialEstimate, StaleEstimate, Unpriced,
         };
-        match message.estimate_status {
-            Authoritative | CurrentEstimate => 0,
-            Unpriced | StaleEstimate => tokens.total(),
-            PartialEstimate => self.pricing.map_or(tokens.total(), |pricing| {
+        let all = Buckets::of(tokens);
+        let unpriced = match (message.estimate_status, self.pricing) {
+            (Authoritative | CurrentEstimate, _) => Buckets::default(),
+            (PartialEstimate, Some(pricing)) => {
                 uncovered_tokens(&pricing.explain_message(message).uncovered_buckets, tokens)
-            }),
+            }
+            (Unpriced | StaleEstimate | PartialEstimate, _) => all,
+        };
+        if message.cost <= 0.0 {
+            return (Buckets::default(), unpriced);
         }
+        // The cost is one sum. What each bucket would cost alone says how to
+        // divide it, and without rates every token counts the same.
+        let alone = |tokens: TokenBreakdown| {
+            self.pricing
+                .filter(|_| tokens.total() > 0)
+                .map_or(0.0, |pricing| {
+                    let context = message.pricing_context();
+                    pricing.estimate_context(&context, &tokens).cost
+                })
+        };
+        let none = TokenBreakdown::default;
+        let mut weights = Buckets {
+            input: alone(TokenBreakdown {
+                input: tokens.input,
+                ..none()
+            }),
+            output: alone(TokenBreakdown {
+                output: tokens.output,
+                ..none()
+            }),
+            cache_read: alone(TokenBreakdown {
+                cache_read: tokens.cache_read,
+                ..none()
+            }),
+            cache_write: alone(TokenBreakdown {
+                cache_write: tokens.cache_write,
+                cache_write_1h: tokens.cache_write_1h,
+                ..none()
+            }),
+            reasoning: alone(TokenBreakdown {
+                reasoning: tokens.reasoning,
+                ..none()
+            }),
+        };
+        if weights.to_array().iter().sum::<f64>() <= 0.0 {
+            weights = all.map(|count| count as f64);
+        }
+        (Buckets::divide(message.cost, weights), unpriced)
     }
 
     /// The project key reports group by, remembering its label on the way.
@@ -284,11 +328,12 @@ impl Scan<'_> {
                 .map(|(index, _)| states[*index].id);
             // A fork that holds five tokens of a response whose original is gone
             // says nothing about the original, however well the fork was read.
+            // Nor may the owner correct a value it now holds only part of.
             let mode = if let Some(owner) = run.prior(client, key)?.and_then(|unit| unit.source) {
-                if holders
-                    .iter()
-                    .any(|(index, _)| states[*index].id == owner && states[*index].authoritative)
-                {
+                if holders.iter().any(|(index, held)| {
+                    let state = &states[*index];
+                    state.id == owner && state.authoritative && *held == usage
+                }) {
                     WriteMode::Replace
                 } else {
                     WriteMode::Grow

@@ -6,15 +6,16 @@
 //! not already cover, without a session or project. The gap is worked out on
 //! every read, so a source that turns up later takes its share back.
 //!
-//! The token and cost gap uses [`crate::recovery::merge`], which already
-//! reconciles daily snapshots against native rows for reports. It compares a
-//! client's whole day first, so a renamed model is not counted twice. Messages
-//! are compared the same way but on their own, because a day can lack messages
+//! A client's whole day is compared first, so a renamed model is not counted
+//! twice. What is missing then goes to the models that count more in the floor
+//! than in the archive, each with its own buckets and its own cost. Messages are
+//! compared the same way but on their own, because a day can lack messages
 //! without lacking tokens.
 
+use super::facts::share;
 use super::projection::{display_model, Row, Usage};
 use super::{Archive, ArchiveError, Result, LANES};
-use crate::{canonical_model_id, TokenBreakdown, UnifiedMessage};
+use crate::{canonical_model_id, TokenBreakdown};
 use rusqlite::{params, Connection, TransactionBehavior};
 use std::collections::BTreeMap;
 
@@ -181,48 +182,53 @@ pub(super) fn residue(rows: &[Row], floors: &Floors) -> Vec<Row> {
     let none = BTreeMap::new();
     let mut residue = Vec::new();
     for (key, floors) in floors {
-        let (day, client) = key;
         let native = native.get(key).unwrap_or(&none);
-        let known = |model: &String| native.get(model).cloned().unwrap_or_default();
-        // merge() applies the user's model aliases again, which could join two
-        // names that are already final. Numbers stand in for them.
-        let names: Vec<&String> = native.keys().chain(floors.keys()).collect();
-        let messages = |usage: &BTreeMap<String, Usage>| -> Vec<UnifiedMessage> {
-            usage
+        let missing = |count: fn(&Usage) -> i64| {
+            let day = |models: &BTreeMap<String, Usage>| models.values().map(count).sum::<i64>();
+            let by_model: Vec<i64> = floors
                 .iter()
-                .filter_map(|(model, usage)| {
-                    let index = names.iter().position(|name| *name == model)?;
-                    Some(message(day, client, &index.to_string(), usage))
-                })
-                .collect()
+                .map(|(model, floor)| (count(floor) - native.get(model).map_or(0, count)).max(0))
+                .collect();
+            let parts = divide((day(floors) - day(native)).max(0), &by_model);
+            (by_model, parts)
         };
-        let mut merged = messages(native);
-        let covered = merged.len();
-        crate::recovery::merge(&mut merged, Vec::new(), messages(floors), |_| true);
-        let mut gaps: BTreeMap<&String, (TokenBreakdown, f64)> = merged
-            .drain(covered..)
-            .filter_map(|gap| {
-                let index: usize = gap.model_id.parse().ok()?;
-                Some((names[index], (gap.tokens, gap.cost)))
-            })
-            .collect();
-
-        let count = |usage: &BTreeMap<String, Usage>| -> i64 {
-            usage.values().map(|usage| usage.messages).sum()
-        };
-        let mut missing_messages = (count(floors) - count(native)).max(0);
-        for (model, floor) in floors {
-            let known = known(model);
-            let messages = (floor.messages - known.messages).clamp(0, missing_messages);
-            missing_messages -= messages;
-            let (tokens, cost) = gaps.remove(model).unwrap_or_default();
-            if messages == 0 && tokens.total() == 0 {
+        let (gaps, tokens) = missing(|usage| usage.tokens);
+        let (_, messages) = missing(|usage| usage.messages);
+        for (index, (model, floor)) in floors.iter().enumerate() {
+            let (gap, tokens, messages) = (gaps[index], tokens[index], messages[index]);
+            if tokens == 0 && messages == 0 {
                 continue;
             }
-            let unpriced = (floor.unpriced_tokens - known.unpriced_tokens).clamp(0, tokens.total());
+            let known = native.get(model).cloned().unwrap_or_default();
+            let buckets = divide(
+                tokens,
+                &[
+                    (floor.input - known.input).max(0),
+                    (floor.output - known.output).max(0),
+                    (floor.cache_read - known.cache_read).max(0),
+                    (floor.cache_write - known.cache_write).max(0),
+                    (floor.reasoning - known.reasoning).max(0),
+                ],
+            );
+            // Only part of a model's gap is left when other models cover the
+            // rest of the day. Its cost shrinks with it.
+            let (mut cost, mut unpriced) = (0.0, 0);
+            if tokens > 0 {
+                cost = (floor.cost - known.cost).max(0.0) * (tokens as f64 / gap as f64);
+                let uncovered = floor.unpriced_tokens - known.unpriced_tokens;
+                unpriced = share(uncovered.clamp(0, gap), tokens, gap);
+            }
+            let tokens = TokenBreakdown {
+                input: buckets[0],
+                output: buckets[1],
+                cache_read: buckets[2],
+                cache_write: buckets[3],
+                cache_write_1h: 0,
+                reasoning: buckets[4],
+            };
             residue.push(Row {
-                day: day.clone(),
-                client: client.clone(),
+                day: key.0.clone(),
+                client: key.1.clone(),
                 model: model.clone(),
                 usage: Usage::new(&tokens, messages, cost, unpriced),
                 ..Row::default()
@@ -232,17 +238,20 @@ pub(super) fn residue(rows: &[Row], floors: &Floors) -> Vec<Row> {
     residue
 }
 
-fn message(day: &str, client: &str, model: &str, usage: &Usage) -> UnifiedMessage {
-    let tokens = TokenBreakdown {
-        input: usage.input,
-        output: usage.output,
-        cache_read: usage.cache_read,
-        cache_write: usage.cache_write,
-        cache_write_1h: usage.cache_write_1h,
-        reasoning: usage.reasoning,
-    };
-    let mut message = UnifiedMessage::new(client, model, "", "", 0, tokens, usage.cost);
-    message.date = day.into();
-    message.message_count = 0;
-    message
+/// Split `amount` by `weights`, none of which gets more than its weight. The
+/// parts add up to `amount`, which must not exceed the weights together.
+fn divide(amount: i64, weights: &[i64]) -> Vec<i64> {
+    let (mut amount, mut left) = (amount, weights.iter().sum::<i64>());
+    weights
+        .iter()
+        .map(|&weight| {
+            if weight == 0 {
+                return 0;
+            }
+            let part = share(amount, weight, left);
+            amount -= part;
+            left -= weight;
+            part
+        })
+        .collect()
 }

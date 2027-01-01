@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 use tm_core::archive::{
-    recover, Archive, ArchiveError, Dimension, LegacyFloor, Outcome, Projection, SourceRead,
-    Summary, UnitWrite, UsageRecord, WriteMode,
+    recover, Archive, ArchiveError, Buckets, Dimension, LegacyFloor, Outcome, Projection,
+    SourceRead, Summary, UnitWrite, UsageRecord, WriteMode,
 };
 use tm_core::{BucketTimezone, TokenBreakdown};
 
@@ -61,6 +61,14 @@ impl Row {
         self
     }
     fn record(&self) -> UsageRecord {
+        // Every token costs the same here.
+        let by_token = Buckets {
+            input: self.tokens.input as f64,
+            output: self.tokens.output as f64,
+            cache_read: self.tokens.cache_read as f64,
+            cache_write: self.tokens.cache_write as f64,
+            reasoning: self.tokens.reasoning as f64,
+        };
         UsageRecord {
             at_ms: noon(self.day),
             model: self.model.into(),
@@ -69,8 +77,12 @@ impl Row {
             project: if self.session.is_empty() { "" } else { "app" }.into(),
             tokens: self.tokens.clone(),
             messages: self.messages,
-            cost: self.cost,
-            unpriced: self.unpriced,
+            cost: Buckets::divide(self.cost, by_token),
+            unpriced: if self.unpriced > 0 {
+                Buckets::of(&self.tokens)
+            } else {
+                Buckets::default()
+            },
         }
     }
 }
@@ -468,6 +480,118 @@ fn a_prompt_counted_with_and_without_its_cache_is_not_added_twice() {
 }
 
 #[test]
+fn a_prompt_that_grew_across_both_ways_of_counting_is_stable() {
+    use WriteMode::{Grow, Replace};
+    let total = |first: &Row, later: &[&Row]| {
+        let first = [(Replace, std::slice::from_ref(first))];
+        let later: Vec<_> = later
+            .iter()
+            .map(|row| [(Grow, std::slice::from_ref(*row))])
+            .collect();
+        let mut runs: Vec<&[(WriteMode, &[Row])]> = vec![&first];
+        runs.extend(later.iter().map(|run| &run[..]));
+        history(&runs).total().tokens
+    };
+    let (bare, split) = (usage(100, 0, 0, 1), usage(10, 0, 100, 1));
+    assert_eq!(total(&bare, &[&split]), 110);
+    assert_eq!(total(&bare, &[&split, &split, &split]), 110);
+    assert_eq!(total(&bare, &[&split, &usage(10, 0, 130, 1)]), 140);
+    // Not even after a reading that equals what is stored.
+    let same = usage(100, 0, 10, 1);
+    assert_eq!(total(&bare, &[&split, &same, &split]), 110);
+    // The other way round: the cached prompt grows in a bare reading.
+    let (bare, later) = (usage(150, 0, 0, 1), usage(10, 0, 140, 1));
+    assert_eq!(total(&split, &[&bare, &later, &bare, &later]), 150);
+    // Two readings that both name their cache still grow bucket by bucket.
+    assert_eq!(total(&split, &[&usage(30, 0, 90, 1)]), 130);
+    assert_eq!(total(&split, &[&usage(30, 0, 120, 1)]), 150);
+}
+
+#[test]
+fn a_returning_price_reaches_usage_that_stayed_on_its_own_day() {
+    use WriteMode::{Grow, Replace};
+    let monday = || row("unit", 100, 1.0).on("2026-03-30");
+    let unpriced = || row("unit", 160, 0.0).unpriced();
+    let costs = |all: &Projection| -> Vec<f64> {
+        let days = all.group_by(&[Dimension::Day]);
+        days.iter().map(|day| day.usage.cost).collect()
+    };
+    let (first, second) = (row("unit", 160, 1.6), row("unit", 160, 3.2));
+    let first = [(Grow, std::slice::from_ref(&first))];
+    let second = [(Grow, std::slice::from_ref(&second))];
+    let all = history(&[
+        &[(Replace, &[monday()])],
+        &[(Grow, &[unpriced()])],
+        &first,
+        &first,
+    ]);
+    assert_eq!(days(&all), [("2026-03-30".into(), 100), (TODAY.into(), 60)]);
+    assert_eq!(all.total().unpriced_tokens, 0);
+    usd(all.total().cost, 1.6);
+    usd(costs(&all)[0], 1.0);
+    // A new price refreshes both days, and losing it again changes nothing.
+    let all = history(&[
+        &[(Replace, &[monday()])],
+        &[(Grow, &[unpriced()])],
+        &first,
+        &second,
+        &[(Grow, &[unpriced()])],
+    ]);
+    assert_eq!(all.total().unpriced_tokens, 0);
+    usd(costs(&all)[0], 2.0);
+    usd(costs(&all)[1], 1.2);
+    // Another model's price says nothing about this one.
+    let all = history(&[
+        &[(Replace, &[monday()])],
+        &[(Grow, &[row("unit", 100, 9.0).model("other")])],
+    ]);
+    usd(all.total().cost, 1.0);
+}
+
+#[test]
+fn growth_is_charged_only_for_the_buckets_it_added() {
+    let mut fixture = Fixture::new();
+    fixture.scan(&[row("unit", 100, 1.0).on("2026-03-30")]);
+    // The same input again with output that has no price.
+    let mut fork = usage(100, 60, 0, 1).record();
+    fork.cost = Buckets {
+        input: 1.0,
+        ..Buckets::default()
+    };
+    fork.unpriced.output = 60;
+    let grow = |fixture: &mut Fixture, record: &UsageRecord| {
+        let mut run = fixture.archive.begin(&zone("UTC")).unwrap();
+        let unit = UnitWrite {
+            key: "unit",
+            source: None,
+            mode: WriteMode::Grow,
+            records: std::slice::from_ref(record),
+        };
+        let outcome = run.write("claude", unit).unwrap();
+        run.commit().unwrap();
+        let days = fixture.all().group_by(&[Dimension::Day]);
+        let days: Vec<_> = days
+            .iter()
+            .map(|day| (day.usage.tokens, day.usage.unpriced_tokens, day.usage.cost))
+            .collect();
+        (outcome, days)
+    };
+    let (outcome, days) = grow(&mut fixture, &fork);
+    assert_eq!(outcome, Outcome::Updated);
+    assert_eq!(days, [(100, 0, 1.0), (60, 60, 0.0)]);
+    assert_eq!(grow(&mut fixture, &fork).0, Outcome::Kept);
+
+    // Output costs nine times as much, and only the day that has it pays.
+    fork.cost.output = 9.0;
+    fork.unpriced = Buckets::default();
+    let (outcome, days) = grow(&mut fixture, &fork);
+    assert_eq!(outcome, Outcome::Repriced);
+    assert_eq!(days, [(100, 0, 1.0), (60, 0, 9.0)]);
+    assert_eq!(grow(&mut fixture, &fork).0, Outcome::Kept);
+    assert_eq!(fixture.archive.verify().unwrap(), Vec::<String>::new());
+}
+
+#[test]
 fn a_source_settles_a_unit_whatever_was_seen_before_it_in_the_run() {
     use WriteMode::{Grow, Replace};
     for (partial, expected) in [(5, 10), (60, 60), (150, 150)] {
@@ -544,9 +668,9 @@ fn an_invalid_unit_is_rejected_alone() {
         |record| record.tokens.input = -1,
         |record| record.tokens.input = i64::MAX,
         |record| record.tokens.cache_write_1h = 1,
-        |record| record.cost = f64::NAN,
-        |record| record.cost = -1.0,
-        |record| record.unpriced = 11,
+        |record| record.cost.input = f64::NAN,
+        |record| record.cost.input = -1.0,
+        |record| record.unpriced.input = 11,
         |record| record.at_ms = 0,
     ];
     let mut run = fixture.archive.begin(&zone("UTC")).unwrap();
@@ -694,6 +818,66 @@ fn legacy_floors_fill_only_what_archived_units_do_not_cover() {
 
     let bad = floor("2025-1-1", "sonnet", 1, 0.0, 0);
     assert!(fixture.archive.import_floors(&[bad]).is_err());
+}
+
+#[test]
+fn each_legacy_model_keeps_its_own_cost_and_counts() {
+    let floor = |model: &str, input, output, cost, messages, unpriced_tokens| LegacyFloor {
+        day: TODAY.into(),
+        client: "claude".into(),
+        model: model.into(),
+        input,
+        output,
+        cache_read: 0,
+        cache_write: 0,
+        reasoning: 0,
+        messages,
+        cost,
+        unpriced_tokens,
+    };
+    let check = |fixture: &Fixture, expected: &[(&str, [i64; 4], f64)]| {
+        let found = fixture.all().group_by(&[Dimension::Model]);
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (group, (model, counts, cost)) in found.iter().zip(expected) {
+            let usage = &group.usage;
+            let found = [
+                usage.input,
+                usage.output,
+                usage.messages,
+                usage.unpriced_tokens,
+            ];
+            assert_eq!((group.model.as_deref(), found), (Some(*model), *counts));
+            usd(usage.cost, *cost);
+        }
+    };
+
+    let mut fixture = Fixture::new();
+    let floors = [
+        floor("opus", 60, 40, 9.0, 9, 0),
+        floor("sonnet", 100, 0, 1.0, 1, 20),
+    ];
+    fixture.archive.import_floors(&floors).unwrap();
+    let opus = ("opus", [60, 40, 9, 0], 9.0);
+    check(&fixture, &[opus, ("sonnet", [100, 0, 1, 20], 1.0)]);
+
+    // Part of one model is archived, at a price of its own. The other model
+    // does not notice, and the rest of this one keeps its buckets.
+    fixture.scan(&[row("live", 60, 3.0).model("opus")]);
+    check(&fixture, &[opus, ("sonnet", [100, 0, 1, 20], 1.0)]);
+
+    // A new name for half of the day leaves half of each model missing, and
+    // every part keeps the rate of its own model.
+    let mut fixture = Fixture::new();
+    fixture.archive.import_floors(&floors).unwrap();
+    fixture.scan(&[row("live", 100, 5.0).model("renamed")]);
+    check(
+        &fixture,
+        &[
+            ("opus", [30, 20, 9, 0], 4.5),
+            ("renamed", [100, 0, 1, 0], 5.0),
+            ("sonnet", [50, 0, 0, 10], 0.5),
+        ],
+    );
 }
 
 #[test]

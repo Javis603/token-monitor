@@ -284,6 +284,42 @@ fn a_response_merged_from_two_transcripts_needs_one_that_holds_all_of_it() {
 }
 
 #[test]
+fn a_former_owner_cannot_lower_a_response_it_no_longer_holds_whole() {
+    let home = Home::new();
+    home.transcript("a", &[response("msg-1", MONDAY, 100, 100)]);
+    home.reconcile();
+    // "a" loses the output without getting smaller, and "b" has part of it.
+    let padding = json!({"type": "summary", "summary": "x".repeat(200)});
+    home.transcript("a", &[response("msg-1", MONDAY, 100, 0), padding]);
+    home.transcript("b", &[response("msg-1", MONDAY, 0, 50)]);
+    home.clear_source_cache();
+    let counts = home.reconcile();
+    assert_eq!(counts["claude"]["heldSources"], 0);
+    assert_eq!(counts["claude"]["kept"], 1);
+    assert_eq!(home.total(), 200);
+}
+
+#[test]
+fn growth_seen_in_a_fork_is_charged_at_the_price_of_its_own_bucket() {
+    let home = Home::new();
+    home.transcript("original", &[response("msg-1", MONDAY, 1_000_000, 0)]);
+    home.reconcile();
+    fs::remove_file(home.path(&transcript("original"))).unwrap();
+    home.clear_source_cache();
+    // Input costs $3 and output $15 per million. The output goes to the fork.
+    home.transcript("fork", &[response("msg-1", TUESDAY, 1_000_000, 1_000_000)]);
+    home.reconcile();
+    let archived = home.archive(&["project"]);
+    assert_eq!(
+        rows(&archived["days"], &["day", "tokens", "cost"]),
+        json!([
+            ["2026-03-30", 1_000_000, 3.0],
+            ["2026-03-31", 1_000_000, 15.0]
+        ])
+    );
+}
+
+#[test]
 fn responses_without_an_identity_are_corrected_by_their_transcript() {
     let home = Home::new();
     home.transcript("session", &[unkeyed(MONDAY, 20), unkeyed(TUESDAY, 50)]);

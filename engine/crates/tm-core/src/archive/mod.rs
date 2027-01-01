@@ -28,8 +28,8 @@ pub use legacy::LegacyFloor;
 pub use producer::{reconcile_local, ReconcileOptions, LANES};
 pub use projection::{Dimension, Group, Projection, Usage};
 pub use reconcile::{
-    ClientSummary, Outcome, PriorUnit, Reconcile, SourceRead, SourceState, Summary, UnitWrite,
-    UsageRecord, WriteMode,
+    Buckets, ClientSummary, Outcome, PriorUnit, Reconcile, SourceRead, SourceState, Summary,
+    UnitWrite, UsageRecord, WriteMode,
 };
 pub use store::{recover, Archive, SCHEMA_VERSION};
 
