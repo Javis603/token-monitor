@@ -1,5 +1,7 @@
-import undici from 'undici';
+import { createRequire } from 'node:module';
 import type { WebSocket } from 'undici';
+
+const require = createRequire(import.meta.url);
 
 export const cancelledUpload = Symbol('local session change');
 
@@ -77,6 +79,7 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
         if (interrupt !== interrupted) return;
         if (!allowed || !current()) return cancel();
         if (socket) return send(socket);
+        const undici: typeof import('undici') = require('undici');
         const ws = socket = new undici.WebSocket(endpoint, { headers: { authorization: 'Bearer ' + key } });
         ws.onerror = ws.onclose = () => {
           if (socket === ws) disconnect(false);

@@ -1,7 +1,5 @@
 'use strict';
 
-const { parseCookie } = require('undici');
-
 const { throwIfAborted } = require('../../abortSignal');
 const { errorWithStatus } = require('../../limits/providerHelpers');
 const { mimoExchangeRequestHeaders } = require('./browserHeaders');
@@ -116,6 +114,7 @@ function createMimoCookieJar(now = Date.now) {
       }
     },
     absorb(setCookieLines, url) {
+      const { parseCookie } = require('undici');
       for (const line of setCookieLines || []) {
         const entry = parseCookie(String(line || ''));
         if (!entry?.name) continue;

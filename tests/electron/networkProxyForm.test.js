@@ -8,6 +8,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const i18n = require('../../src/electron/renderer/i18n');
 const proxy = require('../../src/electron/networkProxy');
+const { AppProxyAgent } = require('../../src/electron/appProxyAgent');
 const { CredentialStore, persistSettingsAndCredentials } = require('../../src/shared/credentialStore');
 
 const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
@@ -160,7 +161,7 @@ test('an overlong bypass save through renderer and preload leaves persisted sett
   assert.equal(proxy.sessionProxyConfig(context.settings).proxyBypassRules, 'existing.test,*.existing.test');
 
   const route = proxy.outboundRouteForSettings(context.settings, {});
-  const agent = new proxy.AppProxyAgent({ httpProxy: route.env.http_proxy, httpsProxy: route.env.https_proxy, noProxy: route.env.no_proxy });
+  const agent = new AppProxyAgent({ httpProxy: route.env.http_proxy, httpsProxy: route.env.https_proxy, noProxy: route.env.no_proxy });
   t.after(() => agent.close());
   const choices = [];
   const symbols = Object.getOwnPropertySymbols(agent.proxied);

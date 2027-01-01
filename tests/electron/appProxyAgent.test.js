@@ -5,8 +5,8 @@ const http = require('node:http');
 const net = require('node:net');
 const test = require('node:test');
 
+const { AppProxyAgent } = require('../../src/electron/appProxyAgent');
 const {
-  AppProxyAgent,
   isImplicitBypassHost,
   outboundRouteForSettings
 } = require('../../src/electron/networkProxy');
