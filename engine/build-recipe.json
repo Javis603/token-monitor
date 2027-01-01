@@ -1,5 +1,5 @@
 {
-  "revision": 2,
+  "revision": 3,
   "rust": "1.100.1",
   "package": "tm-cli",
   "binary": "tm-engine",

@@ -1,3 +1,4 @@
+mod capabilities;
 mod client_diagnostics;
 mod filters;
 mod graph;
@@ -73,7 +74,7 @@ struct Models {
         long,
         value_name = "STRATEGY",
         default_value = "client,model",
-        help = "Grouping strategy for JSON output: model, client,model, client,provider,model, workspace,model, session,model, client,session,model, machine,model, client,workspace,session,model"
+        help = format!("Grouping strategy for JSON output: {}", capabilities::group_by_modes().join(", "))
     )]
     group_by: String,
 
@@ -86,6 +87,11 @@ struct Models {
 #[derive(Subcommand)]
 enum Commands {
     Models(Models),
+    #[command(about = "Describe this engine build and its supported reports as JSON")]
+    Capabilities {
+        #[arg(long, help = "Output as JSON (default)")]
+        json: bool,
+    },
     #[command(about = "Report local client counts and coverage diagnostics as JSON")]
     Clients {
         #[arg(long, required = true)]
@@ -319,10 +325,7 @@ fn validate_bucket_timezone(cli: &Cli) -> Result<Option<String>> {
     }
 }
 
-fn main() -> Result<()> {
-    let cli = token_monitor::parse_cli(std::env::args_os())?;
-    let zone = validate_bucket_timezone(&cli)?;
-    let windows = parse_report_windows(&cli)?;
+fn initialize(cli: &Cli, zone: Option<&str>) -> Result<()> {
     if cli.debug {
         tm_core::enable_codex_usage_debug();
     }
@@ -341,7 +344,21 @@ fn main() -> Result<()> {
     tm_core::opencode_model_name::set_global(tm_core::opencode_model_name::load_for_home(
         cli.home.as_deref().map(std::path::Path::new),
     ));
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let cli = token_monitor::parse_cli(std::env::args_os())?;
+    let zone = validate_bucket_timezone(&cli)?;
+    let windows = parse_report_windows(&cli)?;
+    if !matches!(cli.command, Some(Commands::Capabilities { .. })) {
+        initialize(&cli, zone.as_deref())?;
+    }
     match cli.command {
+        Some(Commands::Capabilities { .. }) => {
+            capabilities::print();
+            Ok(())
+        }
         None => scan(cli.report, cli.home, zone, Output::Models(windows)),
         Some(Commands::Clients { .. }) => client_diagnostics::report(cli.home),
         Some(Commands::Models(args)) => scan(args, cli.home, zone, Output::Models(windows)),

@@ -133,6 +133,7 @@ function checkout(t) {
   }
   const state = { edited: false, builds: [], emit: true };
   const workspace = fs.realpathSync(path.join(dir, 'engine'));
+  setEnv(t, { TM_ENGINE_SOURCE_HASH: 'stale environment value' });
   const name = process.platform === 'win32' ? 'tm-engine.exe' : 'tm-engine';
   const stale = path.join(workspace, 'target/debug', name);
   fs.mkdirSync(path.dirname(stale), { recursive: true });
@@ -144,6 +145,7 @@ function checkout(t) {
     }
     assert.equal(program, 'cargo');
     assert.equal(options.cwd, workspace);
+    assert.equal(options.env.TM_ENGINE_SOURCE_HASH, engineHash(workspace));
     assert.deepEqual(args.slice(0, 4), ['build', '--locked', '-p', 'tm-cli']);
     assert.ok(args.includes('--target'));
     assert.ok(args.includes('--message-format=json-render-diagnostics'));

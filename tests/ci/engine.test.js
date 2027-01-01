@@ -2,12 +2,20 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { load } = require('js-yaml');
 const { plan, parseNameStatusZ } = require('../../scripts/ci/plan');
 const { evaluate } = require('../../scripts/ci/gate');
 
 function pullRequest(changes, forceFull = false) {
   return plan({ event: 'pull_request', changes, forceFull });
 }
+
+test('release engine builds embed the source hash from the inputs job', () => {
+  const workflow = load(readFileSync(require.resolve('../../.github/workflows/engine-build.yml'), 'utf8'));
+  const build = workflow.jobs.build.steps.find(step => step.name === 'Build locked engine');
+  assert.equal(build.env?.TM_ENGINE_SOURCE_HASH, '${{ needs.inputs.outputs.hash }}');
+});
 
 test('engine inputs anywhere in the full diff, including old names and deletions, trigger Rust', () => {
   for (const file of ['engine/crates/tm-core/src/lib.rs', 'scripts/engine/targets.js',
@@ -63,7 +71,7 @@ test('mixed engine and packaged changes select local Widget staging on both fork
     assert.equal(result.engineChanged, true);
     assert.equal(result.jobs.engine.run, event === 'pull_request');
   }
-  const ci = require('node:fs').readFileSync(require.resolve('../../.github/workflows/ci.yml'), 'utf8');
+  const ci = readFileSync(require.resolve('../../.github/workflows/ci.yml'), 'utf8');
   assert.ok(ci.includes('\npermissions:\n  contents: read\n\n'));
   assert.match(ci, /engineChanged: \$\{\{ steps\.plan\.outputs\.engineChanged \}\}/);
   const widget = ci.slice(ci.indexOf('\n  widget:\n'), ci.indexOf('\n  engine:\n'));
