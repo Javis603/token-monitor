@@ -221,39 +221,47 @@ impl Scan<'_> {
         if message.cost <= 0.0 {
             return (Buckets::default(), unpriced);
         }
-        // The cost is one sum. What each bucket would cost alone says how to
-        // divide it, and without rates every token counts the same.
-        let alone = |tokens: TokenBreakdown| {
-            self.pricing
-                .filter(|_| tokens.total() > 0)
-                .map_or(0.0, |pricing| {
-                    let context = message.pricing_context();
-                    pricing.estimate_context(&context, &tokens).cost
-                })
-        };
+        // The cost is one sum. What each bucket contributes at the rates of the
+        // whole request says how to divide it. Without rates every token counts
+        // the same. Reasoning is billed as output, so the two share one rate.
         let none = TokenBreakdown::default;
-        let mut weights = Buckets {
-            input: alone(TokenBreakdown {
+        let parts = [
+            TokenBreakdown {
                 input: tokens.input,
                 ..none()
-            }),
-            output: alone(TokenBreakdown {
+            },
+            TokenBreakdown {
                 output: tokens.output,
+                reasoning: tokens.reasoning,
                 ..none()
-            }),
-            cache_read: alone(TokenBreakdown {
+            },
+            TokenBreakdown {
                 cache_read: tokens.cache_read,
                 ..none()
-            }),
-            cache_write: alone(TokenBreakdown {
+            },
+            TokenBreakdown {
                 cache_write: tokens.cache_write,
                 cache_write_1h: tokens.cache_write_1h,
                 ..none()
-            }),
-            reasoning: alone(TokenBreakdown {
-                reasoning: tokens.reasoning,
-                ..none()
-            }),
+            },
+        ];
+        let [input, generated, cache_read, cache_write] =
+            self.pricing.map_or([0.0; 4], |pricing| {
+                pricing.estimate_parts(&message.pricing_context(), tokens, parts)
+            });
+        let generated = Buckets::divide(
+            generated,
+            Buckets {
+                output: tokens.output as f64,
+                reasoning: tokens.reasoning as f64,
+                ..Buckets::default()
+            },
+        );
+        let mut weights = Buckets {
+            input,
+            cache_read,
+            cache_write,
+            ..generated
         };
         if weights.to_array().iter().sum::<f64>() <= 0.0 {
             weights = all.map(|count| count as f64);

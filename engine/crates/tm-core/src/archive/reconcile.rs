@@ -406,13 +406,10 @@ impl Reconcile<'_> {
 
         let zone = self.zone_named(&prior.zone)?;
         let observed = self.fold(client, unit.records, &zone)?;
-        if facts::hashes(&observed) == (prior.usage_hash, prior.price_hash) {
+        let equal = facts::hashes(&observed) == (prior.usage_hash, prior.price_hash);
+        if equal && !prior.whole_prompt {
             self.saw(client, prior.id, Evidence::Stored);
-            if prior.source.is_none() && unit.source.is_some() {
-                self.tx
-                    .prepare_cached("UPDATE unit SET source = ?2 WHERE id = ?1")?
-                    .execute(params![prior.id, unit.source])?;
-            }
+            self.adopt_source(&prior, unit.source)?;
             return Ok(Outcome::Unchanged);
         }
 
@@ -434,7 +431,9 @@ impl Reconcile<'_> {
                 let target = facts::grow(&stored, &observed, models);
                 let evidence = match seen {
                     Some(Evidence::Stored) => Evidence::Stored,
-                    _ if facts::same_usage(&target, &observed.facts) => Evidence::Stored,
+                    _ if !target.whole_prompt && facts::same_usage(&target, &observed.facts) => {
+                        Evidence::Stored
+                    }
                     Some(Evidence::Partial(earlier)) => {
                         Evidence::Partial(facts::fuller(&earlier, &observed, models))
                     }
@@ -455,6 +454,15 @@ impl Reconcile<'_> {
         };
         self.saw(client, prior.id, evidence);
         if target.rows == stored.rows {
+            if target.whole_prompt != stored.whole_prompt {
+                self.tx
+                    .prepare_cached("UPDATE unit SET whole_prompt = ?2 WHERE id = ?1")?
+                    .execute(params![prior.id, target.whole_prompt])?;
+            }
+            if equal {
+                self.adopt_source(&prior, unit.source)?;
+                return Ok(Outcome::Unchanged);
+            }
             return Ok(Outcome::Kept);
         }
         let repriced = facts::same_usage(&target, &stored);
@@ -491,6 +499,16 @@ impl Reconcile<'_> {
         } else {
             Outcome::Updated
         })
+    }
+
+    /// Usage without a source gets the one that now holds exactly this much.
+    fn adopt_source(&self, prior: &PriorUnit, source: Option<i64>) -> Result<()> {
+        if prior.source.is_none() && source.is_some() {
+            self.tx
+                .prepare_cached("UPDATE unit SET source = ?2 WHERE id = ?1")?
+                .execute(params![prior.id, source])?;
+        }
+        Ok(())
     }
 
     fn saw(&mut self, client: &str, unit: i64, evidence: Evidence) {

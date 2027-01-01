@@ -861,22 +861,7 @@ impl PricingService {
             };
         };
         let effective_multiplier = context.multiplier(&selected);
-        let base_cost = if selected.source == "Custom" {
-            compute_cost(
-                &selected.pricing,
-                usage.input,
-                usage.output,
-                usage.cache_read,
-                usage.cache_write,
-                usage.cache_write_1h,
-                usage.reasoning,
-            )
-        } else if context.multi_call_aggregate {
-            lookup::compute_cost_for_multi_call_aggregate(&selected, context.upstream_hint, usage)
-        } else {
-            lookup::compute_cost_for_lookup(&selected, context.upstream_hint, usage)
-        };
-        let cost = base_cost * effective_multiplier;
+        let cost = base_cost(context, &selected, usage, usage) * effective_multiplier;
         let coverage = selected.evidence.is_submission_safe() && selected.covers_usage(usage);
         PricingEstimate {
             cost,
@@ -884,6 +869,21 @@ impl PricingService {
             effective_multiplier,
             selected: Some(selected),
         }
+    }
+
+    /// What each of `parts` contributes to the estimate for `request`: priced
+    /// from the row and the request-wide tier that the whole request selects.
+    pub(crate) fn estimate_parts<const N: usize>(
+        &self,
+        context: &PricingContext<'_>,
+        request: &TokenBreakdown,
+        parts: [TokenBreakdown; N],
+    ) -> [f64; N] {
+        let Some(selected) = self.resolve_context(context, request) else {
+            return [0.0; N];
+        };
+        let multiplier = context.multiplier(&selected);
+        parts.map(|part| base_cost(context, &selected, request, &part) * multiplier)
     }
 
     pub fn estimate_message(&self, message: &crate::UnifiedMessage) -> PricingEstimate {
@@ -3903,6 +3903,34 @@ impl<'a> PricingContext<'a> {
         } else {
             1.0
         }
+    }
+}
+
+/// The cost of `usage`, which is all or part of `request`, before multipliers.
+fn base_cost(
+    context: &PricingContext<'_>,
+    selected: &LookupResult,
+    request: &TokenBreakdown,
+    usage: &TokenBreakdown,
+) -> f64 {
+    if selected.source == "Custom" {
+        compute_cost(
+            &selected.pricing,
+            usage.input,
+            usage.output,
+            usage.cache_read,
+            usage.cache_write,
+            usage.cache_write_1h,
+            usage.reasoning,
+        )
+    } else {
+        lookup::compute_cost_of_part(
+            selected,
+            context.upstream_hint,
+            request,
+            usage,
+            context.multi_call_aggregate,
+        )
     }
 }
 

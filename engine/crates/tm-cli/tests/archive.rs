@@ -320,6 +320,39 @@ fn growth_seen_in_a_fork_is_charged_at_the_price_of_its_own_bucket() {
 }
 
 #[test]
+fn growth_in_a_long_request_is_charged_at_the_rates_of_the_whole_request() {
+    let home = Home::new();
+    // A prompt over 100k tokens raises the output rate of the whole request.
+    let catalog = json!({"timestamp": 1, "data": {"claude-haiku-5-5": {
+        "input_cost_per_token": 1e-7,
+        "input_cost_per_token_above_100k_tokens": 5e-7,
+        "output_cost_per_token": 5e-7,
+        "output_cost_per_token_above_100k_tokens": 2.5e-6
+    }}})
+    .to_string();
+    let response = |at, input, output| {
+        let mut response = response("msg-1", at, input, output);
+        response["message"]["model"] = json!("claude-haiku-5-5");
+        response
+    };
+    home.write("config/cache/pricing-litellm.json", &catalog);
+    home.transcript("original", &[response(MONDAY, 200_001, 0)]);
+    home.reconcile();
+    fs::remove_file(home.path(&transcript("original"))).unwrap();
+    home.clear_source_cache();
+    home.write("config/cache/pricing-litellm.json", &catalog);
+    home.transcript("fork", &[response(TUESDAY, 100_001, 10_000)]);
+    home.reconcile();
+
+    let archived = home.archive(&["project"]);
+    let days = archived["days"].as_array().unwrap();
+    let cost = |index: usize| days[index]["cost"].as_f64().unwrap();
+    assert_eq!((days.len(), home.total()), (2, 210_001));
+    assert!((cost(0) - 0.1000005).abs() < 1e-9, "{}", cost(0));
+    assert!((cost(1) - 0.025).abs() < 1e-9, "{}", cost(1));
+}
+
+#[test]
 fn responses_without_an_identity_are_corrected_by_their_transcript() {
     let home = Home::new();
     home.transcript("session", &[unkeyed(MONDAY, 20), unkeyed(TUESDAY, 50)]);

@@ -508,6 +508,49 @@ fn a_prompt_that_grew_across_both_ways_of_counting_is_stable() {
 }
 
 #[test]
+fn a_correction_ends_the_comparison_of_whole_prompts() {
+    use WriteMode::{Grow, Replace};
+    let total = |runs: &[&[(WriteMode, &[Row])]]| history(runs).total().tokens;
+    let (bare, split): (&[Row], &[Row]) = (&[usage(100, 0, 0, 1)], &[usage(10, 0, 100, 1)]);
+    let (same, later): (&[Row], &[Row]) = (&[usage(100, 0, 10, 1)], &[usage(90, 0, 30, 1)]);
+    let first: &[(WriteMode, &[Row])] = &[(Replace, bare)];
+    let second: &[(WriteMode, &[Row])] = &[(Grow, split)];
+    // The correction equals what is stored, with its price and without one.
+    let unpriced: &[Row] = &[usage(100, 0, 10, 1).unpriced()];
+    for correction in [same, unpriced] {
+        let settled = [first, second, &[(Replace, correction)], &[(Grow, later)]];
+        assert_eq!(total(&settled), 130);
+    }
+    // Without a correction only the longer prompt counts.
+    assert_eq!(total(&[first, second, &[(Grow, later)]]), 120);
+    // A run that saw both ways of counting itself cannot tell them apart.
+    let mixed = [(Replace, bare), (Grow, split), (Replace, same)];
+    assert_eq!(total(&[&mixed, second]), 110);
+}
+
+#[test]
+fn a_cache_write_keeps_the_price_of_its_duration() {
+    use WriteMode::{Grow, Replace};
+    let written = |hour: i64, cost| {
+        let mut row = row("unit", 0, cost);
+        (row.tokens.cache_write, row.tokens.cache_write_1h) = (100, hour);
+        row
+    };
+    let cost = |runs: &[&[(WriteMode, &[Row])]]| {
+        let total = history(runs).total();
+        assert_eq!((total.tokens, total.cache_write_1h), (100, 100));
+        total.cost
+    };
+    let (hour, short): (&[Row], &[Row]) = (&[written(100, 2.0)], &[written(0, 1.0)]);
+    usd(cost(&[&[(Replace, hour)], &[(Grow, short)]]), 2.0);
+    // The same when the shorter write is seen on another day.
+    let moved: &[Row] = &[written(0, 1.0).on("2026-03-30")];
+    usd(cost(&[&[(Replace, hour)], &[(Grow, moved)]]), 2.0);
+    // Learning that it was an hour brings the price of an hour.
+    usd(cost(&[&[(Replace, short)], &[(Grow, hour)]]), 2.0);
+}
+
+#[test]
 fn a_returning_price_reaches_usage_that_stayed_on_its_own_day() {
     use WriteMode::{Grow, Replace};
     let monday = || row("unit", 100, 1.0).on("2026-03-30");

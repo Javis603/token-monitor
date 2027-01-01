@@ -130,8 +130,10 @@ fn covers(larger: &Counts, smaller: &Counts) -> bool {
     larger.iter().zip(smaller).all(|(l, s)| l >= s)
 }
 
+/// Whether one price fits both. A cache write costs more for an hour, so how
+/// many were that long matters here although it is no bucket of its own.
 fn same_tokens(left: &Counts, right: &Counts) -> bool {
-    BUCKETS.iter().all(|bucket| left[*bucket] == right[*bucket])
+    left[..MESSAGES] == right[..MESSAGES]
 }
 
 fn total<'a>(facts: impl IntoIterator<Item = &'a Fact>) -> Counts {
