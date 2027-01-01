@@ -644,6 +644,8 @@ Object.assign(els, {
   automaticAppUpdatesRow: document.getElementById('automaticAppUpdatesRow'),
   automaticAppUpdatesInput: document.getElementById('automaticAppUpdatesInput'),
   automaticAppUpdatesNote: document.getElementById('automaticAppUpdatesNote'),
+  updateMirrorUrlInput: document.getElementById('updateMirrorUrlInput'),
+  updateMirrorUrlError: document.getElementById('updateMirrorUrlError'),
   proxyUrlInput: document.getElementById('proxyUrlInput'),
   noProxyInput: document.getElementById('noProxyInput'),
   networkProxySource: document.getElementById('networkProxySource'),
@@ -2030,6 +2032,9 @@ function renderSettingsAppUpdateRow() {
       ? t('settings.appUpdate.errorWithLastSuccess', { error, age })
       : error;
     els.appUpdateMessage.classList.add('error');
+  } else if (s.mirrorFallback) {
+    els.appUpdateMessage.textContent = t('settings.appUpdate.mirrorFallbackNotice');
+    els.appUpdateMessage.classList.remove('error');
   } else {
     els.appUpdateMessage.textContent = '';
     els.appUpdateMessage.classList.remove('error');
@@ -2094,6 +2099,46 @@ async function saveNetworkProxySetting(field) {
   draft.dirty = Boolean(code);
   networkProxyError = code ? { field, code } : (networkProxyError?.field === field ? null : networkProxyError);
   preserveSettingsPanelScroll(syncNetworkProxyControls);
+}
+
+const updateMirrorDraft = { revision: 0, dirty: false };
+let updateMirrorError = '';
+
+function syncUpdateMirrorControl() {
+  if (!els.updateMirrorUrlInput) return;
+  if (document.activeElement !== els.updateMirrorUrlInput && !updateMirrorDraft.dirty) {
+    els.updateMirrorUrlInput.value = state.settings?.updateMirrorUrl || '';
+  }
+  if (els.updateMirrorUrlError) {
+    els.updateMirrorUrlError.hidden = !updateMirrorError;
+    els.updateMirrorUrlError.textContent = updateMirrorError ? t(updateMirrorError) : '';
+  }
+}
+
+function markUpdateMirrorDraft() {
+  updateMirrorDraft.revision += 1;
+  updateMirrorDraft.dirty = true;
+  if (!updateMirrorError) return;
+  updateMirrorError = '';
+  syncUpdateMirrorControl();
+}
+
+async function saveUpdateMirrorSetting() {
+  if (!els.updateMirrorUrlInput) return;
+  const revision = updateMirrorDraft.revision;
+  let errorKey = '';
+  try {
+    await saveSettings({ updateMirrorUrl: els.updateMirrorUrlInput.value });
+  } catch (error) {
+    const message = String(error?.message || '');
+    errorKey = message.includes('update_mirror_invalid_url')
+      ? 'settings.appUpdate.mirrorUrlInvalid'
+      : 'settings.proxy.error.save_failed';
+  }
+  if (updateMirrorDraft.revision !== revision) return;
+  updateMirrorDraft.dirty = Boolean(errorKey);
+  updateMirrorError = errorKey;
+  preserveSettingsPanelScroll(syncUpdateMirrorControl);
 }
 
 function renderAutomaticAppUpdateControl() {
@@ -11705,6 +11750,7 @@ function syncSettingsForm() {
   if (els.currencyInput) els.currencyInput.value = currentCurrency();
   syncCurrencyRateControls();
   syncNetworkProxyControls();
+  syncUpdateMirrorControl();
   syncHubDraftFields();
   els.limitsRefreshInput.value = state.settings.limitsRefreshMode === 'adaptive'
     ? 'adaptive'
@@ -17297,6 +17343,8 @@ els.replayOnboardingButton?.addEventListener('click', () => {
   void window.tokenMonitor.replayOnboarding?.();
 });
 els.automaticAppUpdatesInput?.addEventListener('change', () => saveSettings({ automaticAppUpdates: els.automaticAppUpdatesInput.checked }));
+els.updateMirrorUrlInput?.addEventListener('input', markUpdateMirrorDraft);
+els.updateMirrorUrlInput?.addEventListener('change', saveUpdateMirrorSetting);
 els.proxyUrlInput?.addEventListener('input', () => markNetworkProxyDraft('proxyUrl'));
 els.proxyUrlInput?.addEventListener('change', () => saveNetworkProxySetting('proxyUrl'));
 els.noProxyInput?.addEventListener('input', () => markNetworkProxyDraft('noProxy'));

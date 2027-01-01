@@ -5,6 +5,12 @@ const semver = require('semver');
 const GITHUB_REPO = 'Javis603/token-monitor';
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 const RELEASES_LATEST_URL = `${RELEASES_URL}/latest`;
+const GITHUB_UPDATE_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com'
+]);
+const UPDATE_MIRROR_INVALID_URL_CODE = 'update_mirror_invalid_url';
 const REQUEST_TIMEOUT_MS = 10 * 1000;
 // A hotfix should reach someone already on the release it fixes within a couple
 // of hours. Each packaged check downloads the releases Atom feed (about 0.7 MB,
@@ -673,36 +679,143 @@ async function withTimeout(ms, task) {
   }
 }
 
-async function checkLatestRelease(currentVersion) {
-  const checkedAt = new Date().toISOString();
+function normalizeUpdateMirrorUrl(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'string') {
+    const error = new Error(UPDATE_MIRROR_INVALID_URL_CODE);
+    error.code = UPDATE_MIRROR_INVALID_URL_CODE;
+    throw error;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  let parsed;
   try {
-    const payload = await withTimeout(REQUEST_TIMEOUT_MS, async (signal) => {
-      const response = await fetch(RELEASES_LATEST_URL, {
-        signal,
-        headers: {
-          // GitHub's public web route returns release JSON through content negotiation.
-          // electron-updater uses the same route so public checks avoid api.github.com quotas.
-          'accept': 'application/json',
-          'user-agent': `token-monitor/${currentVersion || '0.0.0'}`
-        }
-      });
-      if (!response.ok) {
-        const responseError = new Error(`GitHub responded ${response.status}`);
-        responseError.status = response.status;
-        throw responseError;
+    parsed = new URL(trimmed);
+  } catch (_) {
+    const error = new Error(UPDATE_MIRROR_INVALID_URL_CODE);
+    error.code = UPDATE_MIRROR_INVALID_URL_CODE;
+    throw error;
+  }
+  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    || !parsed.hostname
+    || parsed.username
+    || parsed.password
+    || parsed.search
+    || parsed.hash) {
+    const error = new Error(UPDATE_MIRROR_INVALID_URL_CODE);
+    error.code = UPDATE_MIRROR_INVALID_URL_CODE;
+    throw error;
+  }
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${normalizedPath}/`;
+}
+
+function safeNormalizeUpdateMirrorUrl(value) {
+  try {
+    return normalizeUpdateMirrorUrl(value);
+  } catch (_) {
+    return '';
+  }
+}
+
+function isGitHubUpdateUrl(value) {
+  if (!value) return false;
+  let parsed;
+  try {
+    parsed = value instanceof URL ? value : new URL(String(value));
+  } catch (_) {
+    return false;
+  }
+  return (parsed.protocol === 'https:' || parsed.protocol === 'http:')
+    && GITHUB_UPDATE_HOSTS.has(parsed.hostname.toLowerCase());
+}
+
+function buildMirroredUpdateUrl(targetUrl, mirrorUrl) {
+  const target = targetUrl instanceof URL ? targetUrl.href : String(targetUrl || '');
+  if (!target) return target;
+  const prefix = safeNormalizeUpdateMirrorUrl(mirrorUrl);
+  if (!prefix || target.startsWith(prefix) || !isGitHubUpdateUrl(target)) return target;
+  return `${prefix}${target}`;
+}
+
+async function fetchLatestReleaseFromUrl(url, currentVersion) {
+  const payload = await withTimeout(REQUEST_TIMEOUT_MS, async (signal) => {
+    const response = await fetch(url, {
+      signal,
+      headers: {
+        // GitHub's public web route returns release JSON through content negotiation.
+        // electron-updater uses the same route so public checks avoid api.github.com quotas.
+        'accept': 'application/json',
+        'user-agent': `token-monitor/${currentVersion || '0.0.0'}`
       }
-      return response.json();
     });
-    const latest = parseLatestReleasePayload(payload);
-    if (!latest) {
+    if (!response.ok) {
+      const responseError = new Error(`GitHub responded ${response.status}`);
+      responseError.status = response.status;
+      throw responseError;
+    }
+    return response.json();
+  });
+  const latest = parseLatestReleasePayload(payload);
+  if (!latest) {
+    const invalidError = new Error('Release payload missing or invalid');
+    invalidError.errorKind = 'metadata';
+    throw invalidError;
+  }
+  return latest;
+}
+
+async function checkLatestRelease(currentVersion, options = {}) {
+  const checkedAt = new Date().toISOString();
+  const mirrorPrefix = safeNormalizeUpdateMirrorUrl(options?.mirrorUrl);
+  const current = semver.valid(currentVersion) ? currentVersion : '0.0.0';
+  let mirrorError = null;
+  if (mirrorPrefix) {
+    try {
+      const mirroredUrl = buildMirroredUpdateUrl(RELEASES_LATEST_URL, mirrorPrefix);
+      const latest = await fetchLatestReleaseFromUrl(mirroredUrl, currentVersion);
+      return {
+        ok: true,
+        newer: semver.gt(latest.version, current),
+        latest,
+        error: null,
+        errorKind: null,
+        checkedAt
+      };
+    } catch (error) {
+      mirrorError = error;
+      if (typeof options?.onMirrorFallback === 'function') {
+        options.onMirrorFallback({ mirrorUrl: mirrorPrefix, targetUrl: RELEASES_LATEST_URL, error });
+      }
+    }
+  }
+  try {
+    const latest = await fetchLatestReleaseFromUrl(RELEASES_LATEST_URL, currentVersion);
+    return {
+      ok: true,
+      newer: semver.gt(latest.version, current),
+      latest,
+      error: null,
+      errorKind: null,
+      checkedAt,
+      ...(mirrorError ? { mirrorFallback: true, mirrorError: mirrorError.message || String(mirrorError) } : {})
+    };
+  } catch (error) {
+    if (error?.errorKind === 'metadata' && !mirrorError) {
       return { ok: false, newer: false, latest: null, error: 'Release payload missing or invalid', errorKind: 'metadata', checkedAt };
     }
-    const current = semver.valid(currentVersion) ? currentVersion : '0.0.0';
-    const newer = semver.gt(latest.version, current);
-    return { ok: true, newer, latest, error: null, errorKind: null, checkedAt };
-  } catch (error) {
-    const classified = classifyAppUpdateError(error);
-    return { ok: false, newer: false, latest: null, error: classified.message, errorKind: classified.kind, checkedAt };
+    const classified = error?.errorKind === 'metadata'
+      ? { kind: 'metadata', message: error.message }
+      : classifyAppUpdateError(error);
+    return {
+      ok: false,
+      newer: false,
+      latest: null,
+      error: classified.message,
+      errorKind: mirrorError ? 'mirrorUnavailable' : classified.kind,
+      checkedAt,
+      ...(mirrorError ? { mirrorFailed: true, mirrorError: mirrorError.message || String(mirrorError) } : {})
+    };
   }
 }
 
@@ -710,6 +823,11 @@ module.exports = {
   appUpdateInstallSupport,
   installFailureErrorKind,
   updateInstallQuitPolicy,
+  normalizeUpdateMirrorUrl,
+  safeNormalizeUpdateMirrorUrl,
+  isGitHubUpdateUrl,
+  buildMirroredUpdateUrl,
+  UPDATE_MIRROR_INVALID_URL_CODE,
   parseTag,
   parseLatestReleasePayload,
   latestFromUpdaterInfo,

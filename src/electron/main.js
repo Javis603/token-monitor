@@ -243,13 +243,16 @@ const {
   latestForCurrentVersion,
   latestFromUpdaterInfo,
   mergeLatestReleaseMetadata,
+  normalizeUpdateMirrorUrl,
   providerUpdateCheckAvailability,
   RELEASES_URL,
   resolveAppUpdateCheckError,
+  safeNormalizeUpdateMirrorUrl,
   shouldDownloadAutomaticAppUpdate,
   shouldSkipAppUpdateCheck,
   updateInstallQuitPolicy
 } = require('../shared/appUpdater');
+const { installUpdateMirrorExecutor } = require('./updateMirrorProvider');
 
 
 const { stepfunToken } = require('../shared/providers/stepfun/limits');
@@ -2069,6 +2072,7 @@ function readSettings() {
     merged.opencodeLocalLimitsEnabled = parseBoolean(merged.opencodeLocalLimitsEnabled, false);
     delete merged.workbuddyLocalAppEnabled;
     merged.automaticAppUpdates = parseBoolean(merged.automaticAppUpdates, false);
+    merged.updateMirrorUrl = safeNormalizeUpdateMirrorUrl(saved.updateMirrorUrl);
     if (saved.historyEnabled !== undefined) {
       merged.historyEnabled = parseBoolean(saved.historyEnabled, false);
     }
@@ -6572,6 +6576,8 @@ let appUpdateCheckInFlight = false;
 let appUpdateCheckPromise = null;
 let appUpdateLastError = null;
 let appUpdateLastAttemptAt = null;
+let appUpdateMirrorFallback = false;
+let appUpdateMirrorBypass = false;
 let appUpdateBackgroundTimer = null;
 let appUpdateNativeBusy = false;
 let appUpdateNativeConfigured = false;
@@ -6628,6 +6634,11 @@ function configureNativeAppUpdater() {
     }
   }
   appUpdateNativeConfigured = true;
+  installUpdateMirrorExecutor(autoUpdater, {
+    getMirrorUrl: () => (appUpdateMirrorBypass ? '' : safeNormalizeUpdateMirrorUrl(settings?.updateMirrorUrl)),
+    onFallback: () => { appUpdateMirrorFallback = true; },
+    logger: console.warn
+  });
   // Notes for every release between this version and the latest, not only the
   // latest's, so the update card covers everything the user is about to receive.
   autoUpdater.fullChangelog = true;
@@ -6688,10 +6699,59 @@ function configureNativeAppUpdater() {
 }
 
 async function checkAppUpdateProvider() {
-  if (!app.isPackaged) return checkLatestRelease(app.getVersion());
+  appUpdateMirrorFallback = false;
+  const mirrorUrl = safeNormalizeUpdateMirrorUrl(settings?.updateMirrorUrl);
+  if (!app.isPackaged) {
+    const result = await checkLatestRelease(app.getVersion(), {
+      mirrorUrl,
+      onMirrorFallback: ({ mirrorUrl: prefix, error }) => {
+        console.warn(`[update-mirror] mirror check failed (${prefix}), falling back to direct GitHub:`, error?.message || error);
+      }
+    });
+    if (result.mirrorFallback) appUpdateMirrorFallback = true;
+    return result;
+  }
   const checkedAt = new Date().toISOString();
   configureNativeAppUpdater();
-  const result = await autoUpdater.checkForUpdates();
+  let result;
+  try {
+    result = await autoUpdater.checkForUpdates();
+  } catch (error) {
+    // If a configured mirror returned a 200 OK non-XML/non-JSON page or failed
+    // during parsing without an HTTP error, retry once directly against GitHub.
+    if (mirrorUrl && !appUpdateMirrorFallback) {
+      appUpdateMirrorFallback = true;
+      console.warn(`[update-mirror] mirror check failed (${mirrorUrl}), retrying direct GitHub:`, error?.message || error);
+      appUpdateMirrorBypass = true;
+      try {
+        result = await autoUpdater.checkForUpdates();
+      } catch (directError) {
+        const classified = classifyAppUpdateError(directError);
+        return {
+          ok: false,
+          newer: false,
+          latest: null,
+          error: classified.message,
+          errorKind: 'mirrorUnavailable',
+          checkedAt
+        };
+      } finally {
+        appUpdateMirrorBypass = false;
+      }
+    } else if (mirrorUrl && appUpdateMirrorFallback) {
+      const classified = classifyAppUpdateError(error);
+      return {
+        ok: false,
+        newer: false,
+        latest: null,
+        error: classified.message,
+        errorKind: 'mirrorUnavailable',
+        checkedAt
+      };
+    } else {
+      throw error;
+    }
+  }
   const availability = providerUpdateCheckAvailability(result, app.getVersion());
   if (!availability.valid) {
     return {
@@ -6739,6 +6799,7 @@ function deriveAppUpdateState() {
     checking: appUpdateCheckInFlight,
     lastError: appUpdateLastError?.message || null,
     lastErrorKind: appUpdateLastError?.kind || null,
+    mirrorFallback: Boolean(appUpdateMirrorFallback),
     installSupported: installSupport.supported,
     installSupportReason: installSupport.reason,
     installPhase: appUpdateNativeState.phase,
@@ -6939,6 +7000,7 @@ async function downloadAndPrepareAppUpdate() {
     latest
   })) return deriveAppUpdateState();
   configureNativeAppUpdater();
+  appUpdateMirrorFallback = false;
   appUpdateNativeBusy = true;
   setNativeAppUpdateState({ phase: 'checking', progress: null, error: null });
   try {
@@ -8235,6 +8297,9 @@ app.whenReady().then(() => {
       onboardingCompleted: parseBoolean(patch.onboardingCompleted ?? settings.onboardingCompleted, false),
       onboardingVersion: Math.max(0, Math.round(Number(patch.onboardingVersion ?? settings.onboardingVersion) || 0)),
       automaticAppUpdates: parseBoolean(patch.automaticAppUpdates ?? settings.automaticAppUpdates, false),
+      updateMirrorUrl: patch.updateMirrorUrl !== undefined
+        ? normalizeUpdateMirrorUrl(patch.updateMirrorUrl)
+        : safeNormalizeUpdateMirrorUrl(settings.updateMirrorUrl),
       // A hand-edited settings.json value the form would refuse is kept as-is
       // so the transport fails closed on it rather than silently going direct.
       proxyUrl: patch.proxyUrl !== undefined ? normalizeProxyUrl(patch.proxyUrl) : String(settings.proxyUrl || ''),

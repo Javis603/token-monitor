@@ -111,6 +111,11 @@
                 <input id="automaticAppUpdatesInput" type="checkbox" aria-describedby="automaticAppUpdatesNote" />
                 <span id="automaticAppUpdatesNote" class="settings-note settings-item-desc" data-i18n="settings.appUpdate.automaticDescription">Download new versions in the background. You'll be prompted to restart when ready.</span>
               </div>
+              <div id="updateMirrorRow" class="settings-item">
+                <label class="settings-item-text"><span class="settings-item-title is-prominent" data-i18n="settings.appUpdate.mirrorUrl">Update mirror proxy</span><input id="updateMirrorUrlInput" type="text" spellcheck="false" autocomplete="off" placeholder="https://gh-proxy.com/" aria-describedby="updateMirrorUrlNote" /></label>
+                <span id="updateMirrorUrlNote" class="settings-note settings-item-desc" data-i18n="settings.appUpdate.mirrorUrlDescription">Optional prefix added before GitHub update URLs (e.g. gh-proxy). Leave empty for direct GitHub connections; falls back to direct if unavailable.</span>
+                <div id="updateMirrorUrlError" class="hub-status error" role="alert" hidden></div>
+              </div>
               <div id="appUpdateNotes" class="app-update-notes hidden">
                 <button id="appUpdateNotesToggle" class="app-update-notes-toggle" type="button" aria-expanded="false" aria-controls="appUpdateNotesDetails">
                   <span class="settings-section-disclosure app-update-notes-disclosure" aria-hidden="true"></span>

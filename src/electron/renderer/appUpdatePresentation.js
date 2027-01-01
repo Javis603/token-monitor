@@ -91,6 +91,7 @@
     const keys = {
       githubUnavailable: 'settings.appUpdate.githubUnavailable',
       metadata: 'settings.appUpdate.metadataError',
+      mirrorUnavailable: 'settings.appUpdate.mirrorError',
       rateLimited: 'settings.appUpdate.rateLimited',
       timeout: 'settings.appUpdate.timeout'
     };
