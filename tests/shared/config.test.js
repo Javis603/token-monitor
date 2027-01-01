@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { pidFilePath, sharedDataDir, writeJsonAtomic } = require('../../src/shared/config');
+const { lanIpv4Addresses, pidFilePath, sharedDataDir, writeJsonAtomic } = require('../../src/shared/config');
 
 test('overlapping atomic JSON writes publish only their own staged bytes', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-config-'));
@@ -61,4 +61,20 @@ test('sharedDataDir follows Electron userData-compatible platform paths', () => 
     sharedDataDir({ platform: 'linux', homeDir: home, env: { XDG_CONFIG_HOME: '/tmp/config' } }),
     path.join('/tmp/config', 'Token Monitor')
   );
+});
+
+test('lanIpv4Addresses filters virtual interfaces, virtual MACs and reserved addresses', t => {
+  const ipv4 = (address, mac = '02:00:00:00:00:01') => ({ address, mac, family: 'IPv4', internal: false });
+  t.mock.method(os, 'networkInterfaces', () => ({
+    en0: [ipv4('192.168.1.0'), ipv4('192.168.1.1'), ipv4('192.168.1.254'), ipv4('192.168.1.255')],
+    docker0: [ipv4('172.17.0.1')],
+    utun4: [ipv4('100.64.20.30')],
+    en1: [ipv4('192.168.2.10', '00:0C:29:12:34:56')],
+    en2: [ipv4('192.168.3.10', '02:42:12:34:56:78')],
+  }));
+
+  assert.deepEqual(lanIpv4Addresses(), [
+    { address: '192.168.1.1', interface: 'en0' },
+    { address: '192.168.1.254', interface: 'en0' },
+  ]);
 });
