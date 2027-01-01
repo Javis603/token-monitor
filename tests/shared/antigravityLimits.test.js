@@ -38,7 +38,7 @@ function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
       }
       const expectedArgs = version === '1.5.21'
         ? ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull]
-        : ['usage', '--json'];
+        : ['--log-file', os.devNull, 'usage', '--json'];
       assert.deepEqual(args, expectedArgs);
       assert.equal(options.timeout, 20_000);
       assert.equal(options.killSignal, 'SIGKILL');

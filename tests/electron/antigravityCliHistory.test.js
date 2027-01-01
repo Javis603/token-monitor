@@ -29,7 +29,7 @@ test('one concurrent CLI identity check per refresh keeps A → B → A and anon
       queueMicrotask(() => {
         if (args[0] === '--version') return callback(null, '1.5.28');
         if (args[0] === 'help') return callback(null, '', '  --status   Check login');
-        if (args[0] === 'usage') {
+        if (args[0] === '--log-file' && args[2] === 'usage') {
           completeUsage = () => callback(null, JSON.stringify({
             status: 'SUCCESS', num_turns: 0, command: { data: { groups: [{
               name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: remaining,
@@ -59,7 +59,7 @@ test('one concurrent CLI identity check per refresh keeps A → B → A and anon
     remaining = fraction;
     calls.length = 0;
     await runtime.refresh({ provider: 'antigravity' }, 'manual');
-    assert.deepEqual(calls, ['--version', 'usage --json', 'help login', 'login --status']);
+    assert.deepEqual(calls, ['--version', `--log-file ${os.devNull} usage --json`, 'help login', 'login --status']);
     const devices = [{ deviceId, limits: runtime.getSnapshot() }];
     const limits = aggregateLimits(devices, 0, now);
     const visible = projectLimitStatsForDisplay({ devices, limits }, { localDeviceId: deviceId });

@@ -83,13 +83,14 @@ async function readAntigravityCliQuota(deps = {}, expectedEmail) {
   const [major, minor, patch] = match.slice(1).map(Number);
   // Older versions can interpret /usage as a model prompt.
   if (major < 1 || (major === 1 && (minor < 1 || (minor === 1 && patch < 11)))) return null;
-  const usageArgs = major > 1 || minor > 5 || (minor === 5 && patch >= 22)
-    ? ['usage', '--json']
+  const supportsUsageSubcommand = major > 1 || minor > 5 || (minor === 5 && patch >= 22);
+  const usageArgs = supportsUsageSubcommand
+    ? ['--log-file', os.devNull, 'usage', '--json']
     : ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull];
   // Saved profiles require file-store isolation and the dedicated usage
   // command. Serialize status and usage so token renewals cannot race.
   if (expectedEmail) {
-    if (usageArgs[0] !== 'usage' || await readLoginEmail(command, cliDeps) !== expectedEmail) return null;
+    if (!supportsUsageSubcommand || await readLoginEmail(command, cliDeps) !== expectedEmail) return null;
     const reading = parseCliUsage(await runAgy(command, usageArgs, 20_000, cliDeps));
     // The isolated caller re-reads the actual credential after usage.
     return reading && { ...reading, accountEmail: expectedEmail };
