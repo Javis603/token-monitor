@@ -156,6 +156,44 @@ test('Fx promotion retains a missing named session across repeated disk captures
   assert.equal((await collect([{ ...a, model: 'named', output: 50 }, b])).history.summary.totalTokens, 450);
 });
 
+test('Fx retains multi-model session counters when only the other session returns', async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-models-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const now = new Date(2026, 5, 7, 12);
+  const date = localTodayKey(now);
+  const file = path.join(homeDir, 'history.json');
+  const b = { client: 'fx', sessionId: 'B', model: 'x', input: 100, output: 0, reasoning: 1, messages: 4 };
+  const collect = (entries, clients) => collectUsageOnce({
+    clients: 'fx', deviceId: 'fx-history', allTimeSince: '2026-01-01', now, homeDir,
+    projectsEnabled: false, wslScanEnabled: false, includeHistory: Boolean(clients),
+    dailyHistoryArchiveEnabled: true, dailyHistoryArchiveOptions: { path: file },
+    runTokscale: async () => ({ entries }),
+    runGraph: async () => ({ contributions: [{ date, clients }] })
+  });
+  const entries = [
+    { ...b, sessionId: 'A', input: 50, reasoning: 5, messages: 2 },
+    { ...b, sessionId: 'A', model: 'y', input: 20, reasoning: 3, messages: 3 },
+    b
+  ];
+  await collect(entries, [
+    { client: 'fx', modelId: 'x', tokens: { input: 150, output: 0, reasoning: 6 }, messages: 6 },
+    { client: 'fx', modelId: 'y', tokens: { input: 20, output: 0, reasoning: 3 }, messages: 3 }
+  ]);
+  await collect(entries); // A live-only tick has no per-model graph counters.
+  for (let i = 0; i < 2; i++) {
+    const summary = await collect([b], [
+      { client: 'fx', modelId: 'x', tokens: { input: 100, output: 0, reasoning: 1 }, messages: 4 }
+    ]);
+    const scope = JSON.parse(fs.readFileSync(file, 'utf8')).calendars[summary.periodWindows.timeZone];
+    for (const day of [scope.days[date], scope.liveDays[date]]) {
+      const x = Object.values(day.observations).find(row => row.modelId === 'x');
+      assert.deepEqual([x.tokens, x.messages, x.reasoningTokens], [156, 6, 6]);
+      const ax = day.fxSessions.A.find(row => row.modelId === 'x');
+      assert.deepEqual([ax.tokens, ax.messages, ax.reasoningTokens], [55, 2, 5]);
+    }
+  }
+});
+
 test('Fx daily scans replace a returning session without losing missing calls or their components', async (t) => {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-daily-sessions-'));
   t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));

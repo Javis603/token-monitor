@@ -1748,17 +1748,6 @@ test('Fx promotion adds only the increase from a session with earlier named call
   }
 });
 
-test('older Fx pending rows already include their earlier calls in the sole named model', () => {
-  const date = '2026-07-18';
-  const old = { days: { [date]: { observations: [
-    { client: 'fx', modelId: 'fx-unknown', tokens: 120, fxPending: [{ sessionId: 'A', named: 50, tokens: 120 }] },
-    { client: 'fx', modelId: 'named', tokens: 350 }
-  ] } } };
-  const scan = graph(date, [{ ...client('fx', 'named', 170, 0, 1), sessionId: 'A' }]);
-  const saved = captureDailyHistoryArchive(old, scan);
-  assert.equal(historyFrom(graphFromDailyHistoryArchive([], saved)).daily[0].tokens, 470);
-});
-
 function fxRow(sessionId, modelId, tokens, output = 0) {
   const named = modelId !== 'fx-unknown';
   return {
@@ -1801,29 +1790,15 @@ test('Fx keeps C’s baseline while A is retained outside the current scan', () 
   }
 });
 
-function legacyFxPending(...named) {
-  return { days: { '2026-07-18': { observations: [
-    { client: 'fx', modelId: 'fx-unknown', tokens: 120, fxPending: [{ sessionId: 'A', named: 50, tokens: 120 }] },
-    ...named.map(([modelId, tokens, messages]) => ({ client: 'fx', modelId, tokens, cost: tokens / 100, messages }))
-  ] } } };
-}
-
-test('legacy Fx migration matches an existing baseline across multiple named models', () => {
-  const saved = rescanFx(legacyFxPending(['x', 50, 1], ['y', 300, 1]), [fxRow('A', 'x', 170)]);
-  const [day] = historyFrom(graphFromDailyHistoryArchive([], saved)).daily;
-  assert.deepEqual([day.perModel.x.tokens, day.perModel.y.tokens, day.tokens], [170, 300, 470]);
-});
-
-test('legacy Fx migration replaces the price and messages of the earlier named call', () => {
-  for (const explicitShare of [false, true]) {
-    let saved = legacyFxPending(['named', 350, 2]);
-    if (explicitShare) {
-      saved.days['2026-07-18'].observations[1].fxNamed = [{ sessionId: 'A', tokens: 50, unclassifiedTokens: 50 }];
-    }
+test('Fx promotion replaces the earlier named call and retains the other session’s counters', () => {
+  for (const other of ['x', 'y']) {
+    let saved = rescanFx({}, [fxRow('A', 'x', 50), fxRow('A', 'fx-unknown', 120), fxRow('B', other, 300)]);
     for (let i = 0; i < 2; i++) {
-      saved = rescanFx(saved, [fxRow('A', 'named', 170)]);
-      const [row] = Object.values(saved.days['2026-07-18'].observations);
-      assert.deepEqual([row.tokens, row.cost, row.messages], [470, 4.7, 2]);
+      saved = rescanFx(saved, [fxRow('A', 'x', 170)]);
+      const rows = Object.values(saved.days['2026-07-18'].observations);
+      const x = rows.find(row => row.modelId === 'x');
+      assert.deepEqual([x.tokens, x.cost, x.messages], other === 'x' ? [470, 4.7, 2] : [170, 1.7, 1]);
+      assert.equal(historyFrom(graphFromDailyHistoryArchive([], saved)).daily[0].tokens, 470);
     }
   }
 });
