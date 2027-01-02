@@ -1161,7 +1161,9 @@ html.edge-dock-reduced-motion .edge-dock-root * {
 }
 /* A family participates in its outer list's scrolling. A second scroller
    inside details traps wheel gestures once the card hits the work-area cap.
-   Keep padding on the inner list so height animation reaches zero cleanly. */
+   Keep padding on the inner list so height animation reaches zero cleanly, and
+   keep clipping even when the card also opens inline quota history. */
+.edge-dock-card:has(.edge-dock-history[data-dom-island]) .edge-dock-session-family > .edge-dock-sessions,
 .edge-dock-session-family > .edge-dock-sessions {
   padding: 0;
   overflow: hidden;
