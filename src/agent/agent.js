@@ -321,7 +321,13 @@ async function main() {
   }
   runtimeHandle = runAgent(runtimeOptions);
   if (!dryRun && secret && process.env.TOKEN_MONITOR_SYSTEM === '1') {
-    monitor = require('../shared/system/monitor').createMonitor(() => ({deviceId, url:hubUrl, secret, share:true}));
+    const { createHostInfo } = require('../shared/system/hostInfo');
+    monitor = require('../shared/system/monitor').createMonitor(
+      () => ({deviceId, url:hubUrl, secret, share:true}),
+      undefined,
+      undefined,
+      createHostInfo()
+    );
     monitor.configure();
   }
 }

@@ -5,7 +5,7 @@
 /**
  * A reading arrives over IPC or from the Hub; any measured field may be missing.
  * @typedef {ReturnType<typeof import('../../../shared/system/sampler').createSampler>} Sampler
- * @typedef {ReturnType<Sampler['sample']> & {deviceId:string, at:number, storage?:ReturnType<typeof import('../../../shared/system/storage').current>}} SystemReading
+ * @typedef {ReturnType<Sampler['sample']> & {deviceId:string, at:number, storage?:ReturnType<typeof import('../../../shared/system/storage').current>, info?:import('../../../shared/system/readings').DeviceSummary}} SystemReading
  * @typedef {'cpu'|'ram'|'gpu'|'rx'|'tx'|'read'|'write'} SystemField
  * @typedef {Awaited<ReturnType<ReturnType<typeof import('../../systemMonitor/device.mts').deviceReader>>>} DeviceInfo
  * @typedef {Partial<ReturnType<typeof import('../../systemMonitor/appleSensors.mts').sensorValues> & import('../../systemMonitor/hostSensors.mts').HostSensors>} Sensors
@@ -22,6 +22,8 @@
  * @typedef {(tag:string, attrs?:Record<string,string|number|boolean>) => SVGElement} SystemSvg
  * @typedef {(key:string, n:number|null|undefined, short?:boolean) => string} SystemFormat
  * @typedef {(host:HTMLElement, key:string, describe:(pos:number) => string|undefined, transition?:Animation|null) => void} SystemChartTip
+ * @typedef {{points:{at:number, value:number|null|undefined}[], ink?:string, alt?:boolean}} SparkTrace
+ * @typedef {{traces:SparkTrace[], endAt:number, fromAt?:number, max:number, local:boolean, spanMs?:number, gapMs?:number, sparkClass?:string, dataKey?:string}} SparkPlotOptions
  */
 
 /**
@@ -276,6 +278,122 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     }
     return wrap;
   }
-  return {graph, chartTip};
+  /** @param {HTMLElement} host @param {SparkPlotOptions} options */
+  function sparkPlot(host,options) {
+    const {traces,endAt,fromAt,max,local,spanMs=60000,sparkClass='sm-spark'} = options;
+    const cap=Math.max(1,Number.isFinite(max)?max:1);
+    const gap=options.gapMs ?? (local?3500:18500);
+    const canMove=moving();
+    const key=options.dataKey ?? String(endAt);
+    const existingStage=/** @type {HTMLElement|null} */ (host.querySelector('.sm-spark-stage'));
+    // Skip untouched remote plots between Hub polls so no DOM or compositor work runs.
+    if (existingStage && existingStage.dataset.key===key &&
+      existingStage.dataset.local===(local?'1':'0') &&
+      existingStage.dataset.max===String(cap) &&
+      existingStage.dataset.moving===(canMove?'1':'0')) {
+      return existingStage;
+    }
+    const stage=existingStage || el('div','sm-stage sm-spark-stage');
+    const layer=/** @type {HTMLElement} */ (stage.querySelector('.sm-trace') || el('div','sm-trace'));
+    if (existingStage) {
+      const previous=driven.get(layer)?.animations ?? (typeof stage.getAnimations==='function'?stage.getAnimations({subtree:true}):[]);
+      for (const animation of previous) animation.cancel();
+      driven.delete(layer);
+    } else {
+      const viewport=el('div','sm-viewport');
+      viewport.append(layer);
+      stage.append(viewport);
+      host.replaceChildren(stage);
+    }
+    stage.dataset.key=key;
+    stage.dataset.at=String(endAt);
+    stage.dataset.local=local?'1':'0';
+    stage.dataset.max=String(cap);
+    stage.dataset.moving=canMove?'1':'0';
+
+    const {paused}=state;
+    const age=local?Math.max(0,Date.now()-endAt):0;
+    const duration=local && canMove && !paused?Math.max(0,gap-age):0;
+    const delay=duration?1000:0;
+    const end=paused || !local?endAt:endAt+age-delay;
+    const slide=!local && fromAt!=null && endAt>fromAt && endAt-fromAt<=gap && canMove && !paused
+      ? endAt-fromAt : 0;
+    const windowStart=end-spanMs-slide;
+    const shift=60*duration/spanMs;
+
+    for (let i=0;i<traces.length;i++) {
+      const spec=traces[i];
+      let node=/** @type {SVGElement|undefined} */ (layer.children[i]);
+      if (!node) {
+        node=svg('svg',{class:sparkClass+(spec.alt?' sm-kpi-spark-alt':''),viewBox:'0 0 60 100',preserveAspectRatio:'none','aria-hidden':true});
+        node.append(svg('path',{class:'sm-spark-area'}),svg('path',{class:'sm-spark-line'}));
+        layer.append(node);
+      }
+      if (spec.ink) node.style.color=spec.ink;
+      const pts=spec.points;
+      const firstIdx=pts.findIndex(p=>p.at>=windowStart);
+      const visible=firstIdx<0?[]:pts.slice(Math.max(0,firstIdx-1));
+      let line='', area='';
+      /** @type {[number,number][]} */
+      let run=[];
+      const flush=()=>{
+        if (run.length>1) {
+          line+=run.map(([x,y],idx)=>(idx?'L':'M')+x+' '+y).join('');
+          area+='M'+run[0][0]+' 100'+run.map(([x,y])=>'L'+x+' '+y).join('')+'L'+run[run.length-1][0]+' 100Z';
+        }
+        run=[];
+      };
+      /** @type {{at:number, value:number|null|undefined}|undefined} */
+      let last;
+      /** @type {number|null} */
+      let lastY=null;
+      for (const point of visible) {
+        const val=point.value;
+        if (val==null || !Number.isFinite(val)) { flush(); last=undefined; lastY=null; continue; }
+        if (last && point.at-last.at>gap) flush();
+        const x=+(60-(end-point.at)*60/spanMs).toFixed(2);
+        const pct=Math.min(100,Math.max(0,val*100/cap));
+        const y=+(100-pct).toFixed(1);
+        run.push([x,y]);
+        last=point;
+        lastY=y;
+      }
+      if (delay && last && lastY!=null && endAt-last.at<=gap) {
+        run.push([+(60+shift).toFixed(2),lastY]);
+      }
+      flush();
+      const [areaNode,lineNode]=node.children;
+      if (lineNode.getAttribute('d')!==line) {
+        lineNode.setAttribute('d',line);
+        areaNode.setAttribute('d',area);
+      }
+    }
+    while (layer.children.length>traces.length) layer.children[layer.children.length-1].remove();
+
+    if (typeof layer.animate!=='function') return stage;
+    if (duration>0) {
+      const distance=-duration/spanMs*100;
+      const scroll=layer.animate([
+        {transform:'translateX(0%)'},
+        {transform:'translateX('+distance+'%)'}
+      ],{duration,fill:'forwards'});
+      scroll.pause();
+      const speed=1000/spanMs;
+      const rate=()=>{
+        const pixels=speed*(layer.clientWidth || 60);
+        return Math.min(10,Math.max(2,Math.ceil(pixels)));
+      };
+      driven.set(layer,{animations:[scroll],start:performance.now(),frame:-1,interval:0,duration,rate});
+      clearTimeout(ticking);
+      ticking=setTimeout(advance);
+    } else if (slide>0) {
+      layer.animate([
+        {transform:'translateX('+(slide/spanMs*100)+'%)'},
+        {transform:'translateX(0%)'}
+      ],slideMs);
+    }
+    return stage;
+  }
+  return {graph, chartTip, sparkPlot};
 }
 Object.assign(window, {createSystemCharts});
