@@ -2823,6 +2823,29 @@ function getDefaultTrayIcon() {
   if (!defaultTrayIcon) defaultTrayIcon = buildTrayIcon();
   return defaultTrayIcon;
 }
+
+function watchWindowsTrayScale() {
+  let scaleFactor = screen.getPrimaryDisplay().scaleFactor;
+  function refresh() {
+    const next = screen.getPrimaryDisplay().scaleFactor;
+    if (next === scaleFactor) return;
+    scaleFactor = next;
+    defaultTrayIcon = null;
+    // Reuse the original renderer bitmap, even if the widget is asleep.
+    for (const [id, icon] of Object.entries(providerTrayIcons)) {
+      const source = trayIconSources.get(icon);
+      if (!source) continue;
+      const sized = prepareTrayIconForPlatform(source.image, { scaleFactor });
+      trayIconSources.set(sized, source);
+      providerTrayIcons[id] = sized;
+    }
+    updateTrayDisplay({ wakeRenderer: false });
+  }
+  for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
+    screen.on(event, refresh);
+  }
+}
+
 let embeddedHub = null;
 let embeddedHubError = null;
 let embeddedHubUnsub = null;
@@ -7761,6 +7784,7 @@ app.whenReady().then(() => {
     return;
   }
   ensureSettingsLoaded();
+  if (process.platform === 'win32') watchWindowsTrayScale();
   const onboardingDecision = shouldShowFirstLaunchOnboarding({
     settings,
     savedSettings: onboardingReadContext.savedSettings,
@@ -8509,19 +8533,13 @@ app.whenReady().then(() => {
       if (process.platform === 'darwin' && previous?.dataUrl === dataUrl && previous.template === template) continue;
       const img = nativeImage.createFromDataURL(dataUrl);
       if (img.isEmpty()) continue;
-      // Resize by height only; aspect ratio is preserved, so wide bar-style
-      // icons keep their width while square provider icons stay square.
-      // Windows targets its own small-icon metric (16px x the display scale
-      // factor) rather than the macOS menubar height, so a single high-quality
-      // downscale of the 44px-tall renderer source stays crisp in the
-      // notification area instead of the old fixed 20px-for-all blur, and its
-      // square cell gets the bitmap trimmed to the pixels the renderer drew.
       const sized = prepareTrayIconForPlatform(img, {
         platform: process.platform,
         scaleFactor: screen.getPrimaryDisplay().scaleFactor
       });
       if (template) sized.setTemplateImage(true);
       if (process.platform === 'darwin') trayIconSources.set(sized, { dataUrl, template });
+      if (process.platform === 'win32') trayIconSources.set(sized, { image: img });
       providerTrayIcons[id] = sized;
     }
     // A badge change can overtake the async rasterization. Both the source

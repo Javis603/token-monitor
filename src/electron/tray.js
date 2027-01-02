@@ -188,12 +188,32 @@ function trimTrayIconPadding(img) {
   return img.crop(bounds);
 }
 
-// The whole path from a renderer-composed bitmap to the one the shell draws, so
-// the Windows-only trim travels with the resize it belongs to instead of living
-// at the IPC boundary.
-function prepareTrayIconForPlatform(img, { platform = process.platform, scaleFactor, square = false } = {}) {
-  const source = platform === 'win32' ? trimTrayIconPadding(img) : img;
-  return resizeTrayIconForPlatform(source, { platform, scaleFactor, square });
+// When a wide HICON is dragged out of overflow, Windows 11 can keep its
+// fit scale for subsequent square images. Keep the outer bitmap square
+// across mode switches, centering the ink without stretching it.
+function fitWindowsTrayIcon(img, scaleFactor, nativeImage) {
+  const { width, height } = img.getSize();
+  const size = windowsTrayIconHeight(scaleFactor ?? primaryDisplayScaleFactor());
+  if (width === height) return img.resize({ height: size, quality: 'best' });
+
+  const ratio = size / Math.max(width, height);
+  const w = Math.max(1, Math.round(width * ratio));
+  const h = Math.max(1, Math.round(height * ratio));
+  const pixels = img.resize({ width: w, height: h, quality: 'best' }).toBitmap();
+  const tile = Buffer.alloc(size * size * 4);
+  const x = Math.floor((size - w) / 2);
+  const y = Math.floor((size - h) / 2);
+  for (let row = 0; row < h; row += 1) {
+    pixels.copy(tile, ((row + y) * size + x) * 4, row * w * 4, (row + 1) * w * 4);
+  }
+  return nativeImage.createFromBitmap(tile, { width: size, height: size });
+}
+
+function prepareTrayIconForPlatform(img, { platform = process.platform, scaleFactor, square = false, nativeImage } = {}) {
+  if (platform === 'win32') {
+    return fitWindowsTrayIcon(trimTrayIconPadding(img), scaleFactor, nativeImage || require('electron').nativeImage);
+  }
+  return resizeTrayIconForPlatform(img, { platform, scaleFactor, square });
 }
 
 function buildTrayIcon(options = {}) {
