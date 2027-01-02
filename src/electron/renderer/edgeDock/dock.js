@@ -833,8 +833,10 @@ const cardInnerMotion = surface === 'bubble' ? (() => {
   return { clear, reset, settledDelta, capture, keepGhosts, play, placement };
 })() : null;
 
+const isPluginProvider = id => typeof window.TokenMonitorLimitProviders?.isPluginLimitModuleId === 'function'
+  && window.TokenMonitorLimitProviders.isPluginLimitModuleId(String(id || ''));
 const dockHistory = surface === 'bubble' && bridge.readLimitHistory ? {
-  key: provider => LIMIT_PROVIDER_IDS.includes(provider.provider)
+  key: provider => LIMIT_PROVIDER_IDS.includes(provider.provider) || isPluginProvider(provider.provider)
     ? window.TokenMonitorLimitsHistoryIdentity.historyRowKey(provider) : null,
   activeKey: () => inlineHistory?.data.key,
   switchImmediately: false,
@@ -988,12 +990,12 @@ function createCardWindowsView(cell = () => state.payload?.cell, forecast = () =
     // every stats push, while the appearance is only re-pushed on a settings edit.
     monthClientCosts: () => cell()?.monthClientCosts,
     resetForecast: () => ({ busy: false, forecast: forecast() }),
-    // The same row button as the Limits page. Only the card's bridge carries it
-    // (a surface without it draws none), and only built-in providers reach the
-    // limits runtime; plugin quotas refresh through their own plugin.
+    // The same row button as the Limits page. Available when the card's bridge
+    // carries it; built-in providers refresh the limits runtime and plugin
+    // module rows refresh through their plugin runtime.
     accountRefresh: {
       available: (provider) => typeof bridge.refreshLimitAccount === 'function'
-        && LIMIT_PROVIDER_IDS.includes(provider?.provider),
+        && (LIMIT_PROVIDER_IDS.includes(provider?.provider) || isPluginProvider(provider?.provider)),
       probes: () => limitProbes,
       refresh: (provider) => bridge.refreshLimitAccount(provider.provider, {
         accountKey: provider.accountKey,

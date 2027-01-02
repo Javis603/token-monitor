@@ -186,3 +186,28 @@ for(const level of ['root','plugin'])test(`credential ${level} symlink is never 
  assert.equal(fs.readFileSync(path.join(outside,'one.json'),'utf8'),bytes);
  assert.equal(fs.lstatSync(link).isSymbolicLink(),true);
 });
+
+test('credential display hints live at manifest top level and merge into fields',()=>{
+  const base={tmApi:1,id:'quota-fixture',name:'Fixture',version:'1.0.0',backend:'a.cjs',files:['a.cjs']};
+  const credentials={fields:[{id:'token',label:{en:'Token'}}]};
+  const limits=[{id:'quota',name:'Quota',credentials}];
+  const hints={quota:{token:{placeholder:{en:'Paste token'},steps:['Open the console',{en:'Copy token','zh-CN':'复制令牌'}]}}};
+  const normalized=normalizeManifest({...base,limits,credentialHints:hints});
+  assert.equal(normalized.ok,true);
+  const field=normalized.manifest.limits[0].credentials.fields[0];
+  assert.deepEqual(field.placeholder,{en:'Paste token'});
+  assert.deepEqual(Array.from(field.steps, step => step.en || step['']), ['Open the console', 'Copy token']);
+  assert.equal(normalizeManifest({...base,limits}).ok,true,'fields stay valid without hints');
+  for (const bad of [
+    {quota:{token:{placeholder:''}}},
+    {quota:{token:{placeholder:{}}}},
+    {quota:{token:{steps:[]}}},
+    {quota:{token:{steps:'open'}}},
+    {quota:{token:{steps:['']}}},
+    {quota:{token:{steps:Array.from({length:9},()=> 'step')}}},
+    {quota:{token:{guidance:'x'}}},
+    {quota:{unknown:{steps:['x']}}},
+    {missing:{token:{steps:['x']}}},
+  ]) assert.equal(normalizeManifest({...base,limits,credentialHints:bad}).ok,false,JSON.stringify(bad));
+  assert.throws(()=>normalizeCredentials({fields:[{id:'token',label:'Token',placeholder:'x'}]}));
+});

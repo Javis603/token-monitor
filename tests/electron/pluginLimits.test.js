@@ -144,3 +144,23 @@ test('desktop and main quota owners share one lane and release independently', a
   service.demand(false, 'desktop.native');
   assert.equal(service.catalog()[0].sampling, false);
 });
+
+test('temporary manual lease samples only the requested module', async t => {
+  const called = [];
+  const settings = { limitProviders: 'plugin:sample-plugin:one,plugin:sample-plugin:two', limitsEnabled: true };
+  const manager = {
+    list: () => ({ plugins: [{ id: manifest.id, status: 'active', revision: 'a', limits: manifest.limits }] }),
+    call: async (id, method, args) => {
+      called.push(args.moduleId);
+      return { status: 'ok', windows: [] };
+    },
+  };
+  const service = createPluginLimits({ manager, getSettings: () => settings, changed() {} });
+  t.after(() => service.dispose());
+  service.demand(true, 'manual.row-refresh:one');
+  await service.refresh('plugin:sample-plugin:two');
+  for (let n = 0; n < 20 && service.records().length < 1; n++) await new Promise(setImmediate);
+  assert.deepEqual(called, ['two']);
+  assert.deepEqual(service.records().map(row => row.provider), ['plugin:sample-plugin:two']);
+  service.demand(false, 'manual.row-refresh:one');
+});

@@ -219,7 +219,7 @@ const { isProviderStale } = require('../shared/limits/core');
 const ACCOUNT_SLOT_PROVIDER_IDS = new Set(LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots).map(entry => entry.id));
 const { normalizeAccountPresentation } = require('./limits/accountPresentation');
 const { applyAccountOrder } = require('./renderer/limits/accountSlotsPanel');
-const { supportsManualPlanLabel } = require('../shared/limits/providers');
+const { supportsManualPlanLabel, isPluginLimitModuleId } = require('../shared/limits/providers');
 let accountSlotService;
 const { createCredentialCommands } = require('./limits/credentialCommands');
 const { createCopilotAccounts } = require('./providers/copilot/accounts');
@@ -945,6 +945,56 @@ function electronLimitsDeps() {
 // whether one is coming (limitRefreshOutcome).
 async function refreshLimitProvider(providerId, account) {
   const provider = String(providerId || '').trim();
+  if (isPluginLimitModuleId(provider)) {
+    if (!pluginRuntime) return { ok: false, reason: 'unavailable', error: 'plugin runtime is not ready' };
+    // A visible Settings row can refresh without any quota-bearing Tray, Dock
+    // or Notch owner holding demand. Each request borrows its own owner so
+    // concurrent row refreshes cannot stop each other's sampler.
+    const owner = `manual.row-refresh:${provider}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`;
+    pluginRuntime.demandLimits(true, owner);
+    try {
+      const outcome = limitRefreshOutcome(await pluginRuntime.refreshLimits(provider));
+      // A temporary demand that is released immediately destroys the sampler
+      // and its retry cooldown. Keep this request's lease until the retry
+      // attempt that the cooldown scheduled has finished, then release it.
+      const inspect = () => {
+        try {
+          return pluginRuntime.limitDiagnostics?.()?.providers?.find(entry => entry.provider === provider) || null;
+        } catch (_) { return null; }
+      };
+      const release = () => pluginRuntime.demandLimits(false, owner);
+      const initial = inspect();
+      const initialRetryAt = initial?.retryAt ? Date.parse(initial.retryAt) : 0;
+      if (Number.isFinite(initialRetryAt) && initialRetryAt > Date.now()) {
+        const baseline = initial?.lastAttemptAt || '';
+        const wait = (delay, checking) => {
+          const timer = setTimeout(() => check(checking), Math.min(Math.max(delay, 25), 2147483647));
+          timer?.unref?.();
+        };
+        const check = checking => {
+          const state = inspect();
+          if (!state) return release();
+          const active = state.active === true || (state.pending || 0) > 0;
+          const now = Date.now();
+          const retryAt = state.retryAt ? Date.parse(state.retryAt) : 0;
+          if (active || (state.lastAttemptAt || '') !== baseline) checking = true;
+          if (!checking) {
+            if (retryAt > now) return wait(retryAt - now + 25, false);
+            return wait(40, false);
+          }
+          if (active) return wait(200, true);
+          return release();
+        };
+        wait(initialRetryAt - Date.now() + 25, false);
+      } else {
+        release();
+      }
+      return outcome;
+    } catch (error) {
+      pluginRuntime.demandLimits(false, owner);
+      return { ok: false, reason: 'failed', error: error?.message || String(error) };
+    }
+  }
   const parsed = parseLimitProviders(provider);
   if (parsed.length !== 1 || parsed[0] !== provider) return { ok: false, reason: 'unavailable', error: 'unknown provider' };
   if (!deviceRuntimeHandle) return { ok: false, reason: 'unavailable', error: 'limits runtime is not ready' };
@@ -2634,19 +2684,34 @@ async function limitsHistoryPayload(key, { dock = false } = {}) {
     if (statsPushSource && (statsPushSource.generation !== generation || statsPushSource.identity !== scope)) return null;
     return latestStats;
   };
+  // Built-in rows and plugin modules share one history surface. Plugin records
+  // stay desktop-local: only this lookup and the history store see the merged
+  // list; device records, Hub wire data and iCloud sync stay unchanged.
+  const projectRows = (value) => {
+    const stats = electronPresentationStats(value);
+    const snapshot = typeof pluginRuntime === 'undefined' ? null : pluginRuntime?.limitsSnapshot?.();
+    const modules = snapshot?.modules || [];
+    const ids = new Set(modules.map(entry => entry.id));
+    const pluginRows = (snapshot?.providers || []).filter(row => ids.has(row.provider));
+    return { modules, providers: [...(stats?.limits?.providers || []), ...pluginRows] };
+  };
   const publication = readPublication();
-  const stats = electronPresentationStats(publication);
-  const provider = stats?.limits?.providers?.find(row => historyRowKey(row) === key);
+  const projected = projectRows(publication);
+  const provider = projected.providers.find(row => historyRowKey(row) === key);
   if (!provider) return null;
-  const history = await getLimitsHistoryStore().query(scope, provider);
+  const module = projected.modules.find(entry => entry.id === provider.provider) || null;
+  // Plugin readings belong to this desktop regardless of the selected Hub
+  // source, so their history stays under one stable local scope.
+  const historyScope = module ? 'plugin|desktop' : scope;
+  const history = await getLimitsHistoryStore().query(historyScope, provider);
   // Activity-only publications retain the quota snapshot and do not invalidate this read.
   if (generation !== hubModeGeneration || scope !== currentHubStatsIdentity()) return null;
   // A newer quota publication will trigger its own history refresh. Keep the
   // current card visible while discarding this superseded query.
   const current = readPublication();
-  if (publication?.limits !== current?.limits) {
-    const stillPresent = electronPresentationStats(current)?.limits?.providers?.some(row => historyRowKey(row) === key);
-    return stillPresent ? undefined : null;
+  const currentProvider = projectRows(current).providers.find(row => historyRowKey(row) === key) || null;
+  if (publication?.limits !== current?.limits || JSON.stringify(currentProvider) !== JSON.stringify(provider)) {
+    return currentProvider ? undefined : null;
   }
   history.windows = history.windows.filter(entry => !historyWindowHidden(settings?.limitProviderHiddenItems, provider.provider, entry.window)
     && !(provider.provider === 'codex' && settings?.showCodexAdditionalLimits === false && entry.window.additional === true));
@@ -2661,14 +2726,14 @@ async function limitsHistoryPayload(key, { dock = false } = {}) {
   const locale = trayMenuLocale();
   return {
     ...history, key,
-    source: crypto.createHash('sha256').update(scope).digest('hex'),
+    source: crypto.createHash('sha256').update(historyScope).digest('hex'),
     provider: provider.provider,
-    label: historyProviderCatalog.find(entry => entry.id === provider.provider)?.label || provider.provider,
+    label: module?.label || historyProviderCatalog.find(entry => entry.id === provider.provider)?.label || provider.provider,
     account: presented.accountDisplayName || account || provider.accountName || provider.accountLabel || '',
     preferredWindow: limitsHistoryWindow(settings?.limitsHistoryWindows, provider.provider),
     updatedAt: provider.updatedAt,
     locale, textScale: fontSettingsApi.textScaleForSize(settings?.textSize),
-    color: palette[colorId] || palette.default,
+    color: module ? module.presentation?.color?.hex || palette[module.presentation?.color?.palette] || palette.default : palette[colorId] || palette.default,
     interfaceFont: fontSettingsApi.resolveEffectiveFontSettings(settings, windowsFontContext(locale)).interfaceFont,
     appearance: {
       themeColors: settings.themeColors, macGlassFollowSystem: settings.macGlassFollowSystem,
@@ -4080,7 +4145,23 @@ function sendPush(payload, options = {}) {
     getSyncContentRuntime().notifyStats(latestStats, { cached: options.cachedHubStats, localOverlay });
     getAccountPresentationSync().notifyStats(latestStats);
     const visibleStats = electronPresentationStats(latestStats);
-    getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
+    // Plugin quota readings are desktop-local; the history store is local tool
+    // state. Built-in rows keep their Hub identity scope, while plugin rows use
+    // one stable desktop scope so switching Hub sources does not split them.
+    const pluginSnapshot = typeof pluginRuntime === 'undefined' ? null : pluginRuntime?.limitsSnapshot?.();
+    const pluginModules = pluginSnapshot?.modules || [];
+    const pluginIds = new Set(pluginModules.map(entry => entry.id));
+    const pluginRows = (pluginSnapshot?.providers || []).filter(row => pluginIds.has(row.provider));
+    if (pluginRows.length) {
+      getLimitsHistoryStore().record(currentHubStatsIdentity(), {
+        ...visibleStats.limits,
+        providers: (visibleStats.limits?.providers || []).filter(row => !pluginIds.has(row.provider)),
+      });
+      getLimitsHistoryStore().record('plugin|desktop', { ...visibleStats.limits,
+        ...(pluginSnapshot?.refreshMs ? { refreshMs: pluginSnapshot.refreshMs } : {}), providers: pluginRows });
+    } else {
+      getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
+    }
     limitsHistoryController?.refresh();
     migrateCodexAdditionalLimits(visibleStats);
     delivery = prepareStatsPush({
@@ -4249,6 +4330,20 @@ function pluginQuotaChanged() {
     syncPluginQuotaSurfaceDemand();
     repaintDockSurfaces();
     updateTrayDisplay();
+    if (latestStats) {
+      const limits = electronPresentationStats(latestStats).limits;
+      const snapshot = typeof pluginRuntime === 'undefined' ? null : pluginRuntime?.limitsSnapshot?.();
+      const modules = snapshot?.modules || [];
+      const ids = new Set(modules.map(entry => entry.id));
+      const pluginRows = (snapshot?.providers || []).filter(row => ids.has(row.provider));
+      if (pluginRows.length) {
+        void getLimitsHistoryStore().record('plugin|desktop', { ...limits,
+          ...(snapshot?.refreshMs ? { refreshMs: snapshot.refreshMs } : {}), providers: pluginRows });
+      }
+      // Refresh even when the last plugin row disappeared: the controller
+      // re-reads the row and closes an open card when the payload is null.
+      limitsHistoryController?.refresh();
+    }
   });
 }
 
@@ -6439,7 +6534,21 @@ function refreshManualStats() {
       edgeDockManualStats = { stats, generation, runtime };
       manualStatsRevision += 1;
       if (stats?.limits && stats.limits !== latestStats?.limits) {
-        void getLimitsHistoryStore().record(currentHubStatsIdentity(), electronPresentationStats(stats).limits);
+        const limits = electronPresentationStats(stats).limits;
+        const snapshot = typeof pluginRuntime === 'undefined' ? null : pluginRuntime?.limitsSnapshot?.();
+        const modules = snapshot?.modules || [];
+        const ids = new Set(modules.map(entry => entry.id));
+        const pluginRows = (snapshot?.providers || []).filter(row => ids.has(row.provider));
+        if (pluginRows.length) {
+          void getLimitsHistoryStore().record(currentHubStatsIdentity(), {
+            ...limits,
+            providers: (limits.providers || []).filter(row => !ids.has(row.provider)),
+          });
+          void getLimitsHistoryStore().record('plugin|desktop', { ...limits,
+            ...(snapshot?.refreshMs ? { refreshMs: snapshot.refreshMs } : {}), providers: pluginRows });
+        } else {
+          void getLimitsHistoryStore().record(currentHubStatsIdentity(), limits);
+        }
       }
       repaintDockSurfaces({ accounting: true });
     }

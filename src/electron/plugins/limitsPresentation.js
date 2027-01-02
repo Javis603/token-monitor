@@ -1,7 +1,8 @@
 'use strict';
 
 // Desktop display projection only. Never pass this result to accounting,
-// history, exports or the Hub: plugin records belong to this host, not a device.
+// exports, the Hub or sync: plugin records belong to this host, not a device.
+// The local quota-history store reads the same plugin snapshot in main.
 function projectPluginLimits(stats, snapshot) {
   if (!stats) return stats;
   const modules = snapshot?.modules || [];

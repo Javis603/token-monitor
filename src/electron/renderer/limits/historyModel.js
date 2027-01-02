@@ -24,10 +24,22 @@
     const rawValue = credits ? window.remaining : spend ? window.used : null;
     const raw = (credits || spend) && finite(rawValue)
       ? { value: rawValue, unit: window.currency || 'credits', balance: credits, ...(basis ? { basis } : {}) } : null;
-    let used = finite(window.usedPercent) ? window.usedPercent
-      : finite(window.remainingPercent) ? 100 - window.remainingPercent : null;
-    if (used === null && raw && basis) used = (credits ? 1 - raw.value / window.limit : raw.value / window.limit) * 100;
-    if (used !== null && (!(credits || spend) || window.showMeter !== false)) {
+    const explicit = credits && (window.creditsDisplay === 'percent' || window.creditsDisplay === 'balance');
+    let rawOnly = credits && window.creditsDisplay === 'balance';
+    let used = null;
+    if (credits && window.creditsDisplay === 'percent') {
+      const limit = finite(window.limit) && window.limit > 0 ? window.limit : null;
+      const remaining = finite(window.remaining) ? window.remaining : null;
+      if (window.showMeter !== false && limit !== null && remaining !== null && remaining >= 0 && remaining <= limit) {
+        used = (1 - remaining / limit) * 100;
+      } else rawOnly = true;
+    }
+    if (!explicit) {
+      used = finite(window.usedPercent) ? window.usedPercent
+        : finite(window.remainingPercent) ? 100 - window.remainingPercent : null;
+      if (used === null && raw && basis) used = (credits ? 1 - raw.value / window.limit : raw.value / window.limit) * 100;
+    }
+    if (!rawOnly && used !== null && (!(credits || spend) || window.showMeter !== false)) {
       return { primary: { value: Math.max(0, Math.min(100, used)), unit: 'pp', balance: false, ...(basis ? { basis } : {}) }, raw };
     }
     return { primary: raw, raw: null };

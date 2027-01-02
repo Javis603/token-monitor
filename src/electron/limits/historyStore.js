@@ -32,8 +32,10 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
   let worker = null;
   let sequence = 0;
   let closed = false;
-  let lastKey = null;
-  let recordGeneration = 0;
+  // Deduplication is per recording scope: built-in and plugin rows are
+    // written separately, so one scope's write must not invalidate the other.
+  const lastKeys = new Map();
+  const recordGenerations = new Map();
   const pending = new Map();
   function failed(error) {
     onError(error);
@@ -113,7 +115,8 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
     const stamp = now();
     const key = providers.some(p => p.status === 'ok' && !p.stale && Date.parse(p.updatedAt) > stamp)
       ? null : JSON.stringify([scope, dayKey(stamp), legacyScopes(), limits?.refreshMs ?? null, providers]);
-    if (key && key === lastKey) return;
+    const scopeKey = JSON.stringify(scope);
+    if (key && key === lastKeys.get(scopeKey)) return;
     const actions = [];
     for (const provider of providers) {
       const account = accountId(scope, provider);
@@ -142,11 +145,12 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
       actions.push({ account, source, legacy, snapshotAt: at, windows });
     }
     if (!actions.length) return;
-    const generation = ++recordGeneration;
-    lastKey = null;
+    const generation = (recordGenerations.get(scopeKey) || 0) + 1;
+    recordGenerations.set(scopeKey, generation);
+    lastKeys.delete(scopeKey);
     try {
       const result = await rpc('record', [actions, stamp, adoptions(scope, providers)]);
-      if (generation === recordGeneration && key && result?.persistent !== false) lastKey = key;
+      if (generation === recordGenerations.get(scopeKey) && key && result?.persistent !== false) lastKeys.set(scopeKey, key);
     } catch (error) { onError(error); }
     onChange();
   }
@@ -158,12 +162,13 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
       return { id: windowId(scope, provider, window, reading), key, window, provider: provider.provider,
         unit: reading.unit, balance: reading.balance };
     });
+    const scopeKey = JSON.stringify(scope);
     try {
       const result = await rpc('query', [windows, range, now(), adoptions(scope, [provider])]);
-      if (result?.persistent === false) lastKey = null;
+      if (result?.persistent === false) lastKeys.delete(scopeKey);
       return result;
     } catch (error) {
-      lastKey = null;
+      lastKeys.delete(scopeKey);
       onError(error);
       return { persistent: false, range, windows: windows.map(({ key, window, unit, balance }) => ({ key, window, unit, balance, points: [] })) };
     }

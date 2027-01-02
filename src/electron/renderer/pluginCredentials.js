@@ -32,7 +32,19 @@
         input.className = 'credential-input'; input.autocomplete = 'off'; input.spellcheck = false;
         input.maxLength = 16384; input.dataset.credentialField = field.id;
         input.addEventListener('input', () => { dirty.add(field.id); error.textContent = ''; error.hidden = true; verify.disabled = true; cancel.hidden = false; });
-        controls.set(field.id, input); label.append(title, input); form.append(label);
+        label.append(title);
+        if (field.steps?.length) {
+          const steps = document.createElement('span'); steps.className = 'settings-note plugin-credential-steps';
+          for (const [index, step] of field.steps.entries()) {
+            const line = document.createElement('span'); line.className = 'plugin-credential-step';
+            const number = document.createElement('strong'); number.textContent = `${index + 1}.`;
+            const text = document.createElement('span'); text.textContent = ` ${localize(step)}`;
+            line.append(number, text); steps.append(line);
+          }
+          label.append(steps);
+        }
+        label.append(input);
+        controls.set(field.id, input); form.append(label);
       }
       const note = document.createElement('p'); note.className = 'settings-note'; note.textContent = t('plugins.credentials.storage');
       buttons.append(cancel); form.append(buttons, note); summary.append(feedback, edit, verify, clear); wrapper.append(summary, form, error); container.append(wrapper);
@@ -51,7 +63,11 @@
         if (clear.parentNode !== clearActions) clearActions.append(clear);
         if (reload.parentNode !== clearActions) clearActions.append(reload);
         summary.hidden = feedback.hidden && edit.hidden && verify.hidden && (editing || clear.hidden);
-        for (const [id, input] of controls) input.placeholder = t(snapshot.fields[id] ? 'plugins.credentials.present' : 'plugins.credentials.empty');
+        for (const [id, input] of controls) {
+          const field = snapshot.declaration.fields.find(entry => entry.id === id);
+          input.placeholder = snapshot.fields[id] ? t('plugins.credentials.present')
+            : field?.placeholder ? localize(field.placeholder) : t('plugins.credentials.empty');
+        }
         error.hidden = !error.textContent; reload.hidden = !conflict;
         save.disabled = pending; clear.disabled = pending; reload.disabled = pending;
         for (const input of controls.values()) input.disabled = pending;
