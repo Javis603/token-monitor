@@ -4,7 +4,13 @@
 // @ts-check
 'use strict';
 
-const { mergePeriods, normalizePeriod, stripSessionTextFromPeriod } = require('./usage');
+const {
+  mergePeriods,
+  normalizeFixedRangeSessionEntry,
+  normalizePeriod,
+  normalizeProjectEntry,
+  stripSessionTextFromPeriod
+} = require('./usage');
 
 const FIXED_RANGE_NAMES = Object.freeze(['yesterday', 'week', 'last7', 'last30']);
 const DAILY_RANGE_DAYS = 31;
@@ -124,20 +130,209 @@ function redactDailyRangeSnapshot(snapshot, day) {
   };
 }
 
+/** @param {unknown} value @returns {boolean} */
+const omittedJsonProperty = value => value === undefined || typeof value === 'function' || typeof value === 'symbol';
+/** @param {any} value @returns {boolean} */
+const isObjectValue = value => value !== null && typeof value === 'object';
+/** @param {any} value @returns {boolean} */
+const hasToJson = value => isObjectValue(value) && typeof value.toJSON === 'function';
+
+/**
+ * Structural JSON equality matching JSON.stringify wire semantics without
+ * allocating intermediate JSON strings for unchanged fixed-range rows.
+ * @param {any} left
+ * @param {any} right
+ * @returns {boolean}
+ */
+function sameFixedRangeValue(left, right) {
+  if (left === right) return true;
+  const leftObj = isObjectValue(left);
+  const rightObj = isObjectValue(right);
+  if (!leftObj || !rightObj) {
+    if (typeof left === 'bigint' || typeof right === 'bigint') {
+      return JSON.stringify(left) === JSON.stringify(right);
+    }
+    if (!leftObj && !rightObj) {
+      if (omittedJsonProperty(left) && omittedJsonProperty(right)) return true;
+      const leftNull = left === null || (typeof left === 'number' && !Number.isFinite(left));
+      const rightNull = right === null || (typeof right === 'number' && !Number.isFinite(right));
+      return leftNull && rightNull;
+    }
+    const obj = leftObj ? left : right;
+    const proto = Object.getPrototypeOf(obj);
+    if ((Array.isArray(obj) || proto === Object.prototype || proto === null) && obj.toJSON === undefined) return false;
+    return JSON.stringify(left) === JSON.stringify(right);
+  }
+  const leftArray = Array.isArray(left);
+  const rightArray = Array.isArray(right);
+  if (leftArray !== rightArray) {
+    if (left.toJSON === undefined && right.toJSON === undefined) {
+      const lp = Object.getPrototypeOf(left);
+      const rp = Object.getPrototypeOf(right);
+      if ((leftArray || lp === Object.prototype || lp === null)
+        && (rightArray || rp === Object.prototype || rp === null)) return false;
+    }
+    return JSON.stringify(left) === JSON.stringify(right);
+  }
+  if (leftArray) {
+    if (/** @type {any} */ (left).toJSON !== undefined || /** @type {any} */ (right).toJSON !== undefined) {
+      return JSON.stringify(left) === JSON.stringify(right);
+    }
+    const len = left.length;
+    if (len !== right.length) return false;
+    for (let i = 0; i < len; i += 1) {
+      let lv = left[i];
+      let rv = right[i];
+      if (lv === rv) continue;
+      if (hasToJson(lv) || hasToJson(rv)) return JSON.stringify(left) === JSON.stringify(right);
+      if (omittedJsonProperty(lv)) lv = null;
+      if (omittedJsonProperty(rv)) rv = null;
+      if (!sameFixedRangeValue(lv, rv)) return false;
+    }
+    return true;
+  }
+  const leftProto = Object.getPrototypeOf(left);
+  const rightProto = Object.getPrototypeOf(right);
+  if ((leftProto !== Object.prototype && leftProto !== null)
+    || (rightProto !== Object.prototype && rightProto !== null)
+    || left.toJSON !== undefined || right.toJSON !== undefined) {
+    return JSON.stringify(left) === JSON.stringify(right);
+  }
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  const leftLen = leftKeys.length;
+  const rightLen = rightKeys.length;
+  if (leftLen === rightLen) {
+    let ordered = true;
+    for (let i = 0; i < leftLen; i += 1) {
+      const key = leftKeys[i];
+      if (rightKeys[i] !== key) { ordered = false; break; }
+      const lv = left[key];
+      const rv = right[key];
+      if (lv === rv) {
+        if (lv !== undefined && typeof lv !== 'function' && typeof lv !== 'symbol') continue;
+        ordered = false;
+        break;
+      }
+      if (omittedJsonProperty(lv) || omittedJsonProperty(rv)) { ordered = false; break; }
+      if (hasToJson(lv) || hasToJson(rv)) return JSON.stringify(left) === JSON.stringify(right);
+      if (!sameFixedRangeValue(lv, rv)) return false;
+    }
+    if (ordered) return true;
+  }
+  let leftCount = 0;
+  for (let i = 0; i < leftLen; i += 1) {
+    const key = leftKeys[i];
+    const lv = left[key];
+    if (omittedJsonProperty(lv)) continue;
+    if (hasToJson(lv)) return JSON.stringify(left) === JSON.stringify(right);
+    leftCount += 1;
+    if (!Object.hasOwn(right, key)) return false;
+    const rv = right[key];
+    if (hasToJson(rv)) return JSON.stringify(left) === JSON.stringify(right);
+    if (omittedJsonProperty(rv) || !sameFixedRangeValue(lv, rv)) return false;
+  }
+  let rightCount = 0;
+  for (let i = 0; i < rightLen; i += 1) {
+    const rv = right[rightKeys[i]];
+    if (omittedJsonProperty(rv)) continue;
+    if (hasToJson(rv)) return JSON.stringify(left) === JSON.stringify(right);
+    rightCount += 1;
+    if (rightCount > leftCount) return false;
+  }
+  return leftCount === rightCount;
+}
+
+/**
+ * Verify an already-normalized session matches a previously encoded cached
+ * session without holding references to mutable caller objects.
+ * @param {any} raw
+ * @param {JsonRecord} normalized
+ * @param {boolean} preserveSessionTitles
+ * @param {boolean} projectsEnabled
+ */
+function cachedSessionMatches(raw, normalized, preserveSessionTitles, projectsEnabled) {
+  if (!isObject(raw)) return false;
+  const rawKeys = Object.keys(raw);
+  const normKeys = Object.keys(normalized);
+  if (rawKeys.length !== normKeys.length) return false;
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const key = rawKeys[i];
+    if (key === 'liveActivity' || !Object.hasOwn(normalized, key)) return false;
+    const rv = raw[key];
+    const nv = normalized[key];
+    if (key === 'title') {
+      if (!preserveSessionTitles) {
+        if (nv !== '') return false;
+        continue;
+      }
+      if (typeof rv !== 'string' || rv !== nv) return false;
+      continue;
+    }
+    if (!projectsEnabled && (key === 'projectId' || key === 'projectLabel')) {
+      if (nv !== '') return false;
+      continue;
+    }
+    if (!sameFixedRangeValue(rv, nv)) return false;
+  }
+  return true;
+}
+
+/**
+ * Check whether `period` would encode identically to an owned cached entry.
+ * Any un-normalized alias key, live activity, or mutated counter falls back
+ * cleanly to full normalization.
+ * @param {any} period
+ * @param {JsonRecord} cached
+ * @param {boolean} preserveSessionTitles
+ * @param {boolean} projectsEnabled
+ */
+function cachedPeriodMatches(period, cached, preserveSessionTitles, projectsEnabled) {
+  if (!isObject(period) || Object.hasOwn(period, 'sessionActivity')) return false;
+  const totalsKeys = cached.totalsKeys;
+  let seenTotals = 0;
+  for (const key of Object.keys(period)) {
+    if (key === 'sessions' || key === 'projects') continue;
+    if (!Object.hasOwn(cached.totals, key)) return false;
+    if (!sameFixedRangeValue(period[key], cached.totals[key])) return false;
+    seenTotals += 1;
+  }
+  if (seenTotals !== totalsKeys.length) return false;
+  const rawSessions = period.sessions;
+  if (cached.sessionCount === 0) {
+    if (rawSessions && (!isObject(rawSessions) || Object.keys(rawSessions).length !== 0)) return false;
+  } else {
+    if (!isObject(rawSessions)) return false;
+    const keys = Object.keys(rawSessions);
+    if (keys.length !== cached.sessionCount) return false;
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (!Object.hasOwn(cached.sessions, key)) return false;
+      if (!cachedSessionMatches(rawSessions[key], cached.sessions[key], preserveSessionTitles, projectsEnabled)) return false;
+    }
+  }
+  if (projectsEnabled) {
+    if (Object.hasOwn(period, 'projects')) {
+      if (!sameFixedRangeValue(period.projects, cached.projects)) return false;
+    } else if (!cached.projectsDerived) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Convert a device's scan to an upload index and bounded detail pages. The
  * index carries exact totals independently of how many pages the range needs.
  * @param {JsonRecord} record
- * @param {{ maxPageBytes: number, preserveSessionTitles?: boolean }} options
+ * @param {{ maxPageBytes: number, preserveSessionTitles?: boolean, cache?: Map<string, JsonRecord> | null }} options
  */
-function encodeFixedRangeSnapshot(record, { maxPageBytes, preserveSessionTitles = false }) {
+function encodeFixedRangeSnapshot(record, { maxPageBytes, preserveSessionTitles = false, cache = null }) {
   /** @type {JsonRecord} */
   const ranges = {};
   /** @type {DetailRow[][]} */
   const pages = [];
-  /** @type {DetailRow[]} */
-  let page = [];
-  let pageBytes = 2;
+  const projectsEnabled = record.projectsEnabled !== false;
   const days = record.dailySessionPeriods;
   const names = days ? Object.keys(days).sort() : FIXED_RANGE_NAMES;
   for (const name of names) {
@@ -147,16 +342,40 @@ function encodeFixedRangeSnapshot(record, { maxPageBytes, preserveSessionTitles 
     const end = dateKey(window?.end);
     if (!start || !end || end < start || !Number.isSafeInteger(period?.totalTokens)
       || period.totalTokens < 0) continue;
+    const cached = cache?.get(name);
+    if (cached
+      && cached.start === start
+      && cached.end === end
+      && cached.maxPageBytes === maxPageBytes
+      && cached.preserveSessionTitles === preserveSessionTitles
+      && cached.projectsEnabled === projectsEnabled
+      && cachedPeriodMatches(period, cached, preserveSessionTitles, projectsEnabled)) {
+      const firstPage = pages.length;
+      for (const cachedPage of cached.pages) pages.push(cachedPage);
+      ranges[name] = {
+        start, end, totals: cached.totals,
+        sessions: cached.sessionCount,
+        projects: cached.projectCount,
+        firstPage,
+        pageCount: cached.pages.length
+      };
+      continue;
+    }
     const source = stripSessionTextFromPeriod(period, { preserveSessionTitles });
-    const { sessions, projects, ...totals } = normalizePeriod(source, {
-      projectsEnabled: record.projectsEnabled !== false
-    });
+    const { sessions, projects, ...totals } = normalizePeriod(source, { projectsEnabled });
     const firstPage = pages.length;
+    const sessionCount = Object.keys(sessions).length;
+    const projectCount = Object.keys(projects).length;
     ranges[name] = {
       start, end, totals,
-      sessions: Object.keys(sessions).length,
-      projects: Object.keys(projects).length
+      sessions: sessionCount,
+      projects: projectCount
     };
+    /** @type {DetailRow[]} */
+    let page = [];
+    let pageBytes = 2;
+    /** @type {DetailRow[][]} */
+    const rangePages = [];
     for (const [kind, rows] of [['sessions', sessions], ['projects', projects]]) {
       for (const [key, value] of Object.entries(rows).sort(([a], [b]) => compareKeys(a, b))) {
         /** @type {DetailRow} */
@@ -164,7 +383,7 @@ function encodeFixedRangeSnapshot(record, { maxPageBytes, preserveSessionTitles 
         const bytes = encoder.encode(JSON.stringify(row)).byteLength;
         if (bytes + 2 > maxPageBytes) throw new RangeError('fixed range detail row exceeds page budget');
         if (pageBytes + bytes + (page.length ? 1 : 0) > maxPageBytes) {
-          pages.push(page);
+          rangePages.push(page);
           page = [];
           pageBytes = 2;
         }
@@ -172,11 +391,32 @@ function encodeFixedRangeSnapshot(record, { maxPageBytes, preserveSessionTitles 
         page.push(row);
       }
     }
-    if (page.length) pages.push(page);
+    if (page.length) rangePages.push(page);
+    for (const builtPage of rangePages) pages.push(builtPage);
     ranges[name].firstPage = firstPage;
-    ranges[name].pageCount = pages.length - firstPage;
-    page = [];
-    pageBytes = 2;
+    ranges[name].pageCount = rangePages.length;
+    if (cache) {
+      cache.set(name, {
+        start,
+        end,
+        maxPageBytes,
+        preserveSessionTitles,
+        projectsEnabled,
+        totals,
+        totalsKeys: Object.keys(totals),
+        sessions,
+        projects,
+        sessionCount,
+        projectCount,
+        projectsDerived: !Object.hasOwn(period, 'projects'),
+        pages: rangePages
+      });
+    }
+  }
+  if (cache) {
+    for (const key of cache.keys()) {
+      if (!Object.hasOwn(ranges, key)) cache.delete(key);
+    }
   }
   return { ranges, pages };
 }
@@ -297,6 +537,30 @@ function rangesMatchDeviceDay(ranges, today) {
 }
 
 /**
+ * Admit one detail row directly without allocating an empty period wrapper.
+ * @param {unknown} input
+ * @param {{ preserveSessionTitles?: boolean, projectsEnabled?: boolean }} options
+ * @returns {DetailRow | null}
+ */
+function admitFixedRangeRow(input, { preserveSessionTitles = false, projectsEnabled = true } = {}) {
+  if (!Array.isArray(input) || input.length !== 4) return null;
+  const [name, rawKind, key, row] = input;
+  if (typeof name !== 'string' || !detailRangeName(name) || typeof key !== 'string' || !key || !isObject(row)) return null;
+  if (rawKind === 'sessions') {
+    const normalized = normalizeFixedRangeSessionEntry(key, row, { preserveSessionTitles, projectsEnabled });
+    if (!normalized || normalized[0] !== key) return null;
+    return [name, 'sessions', key, /** @type {JsonRecord} */ (normalized[1])];
+  }
+  if (rawKind === 'projects') {
+    if (!projectsEnabled) return null;
+    const normalized = normalizeProjectEntry(key, row);
+    if (!normalized || normalized[0] !== key) return null;
+    return [name, 'projects', key, /** @type {JsonRecord} */ (normalized[1])];
+  }
+  return null;
+}
+
+/**
  * Admit one page before staging it. Strip session text at the receiving
  * boundary as well as at the sender. A publish must recheck the policy before
  * persisting, since consent can change while another page is in transit.
@@ -310,18 +574,9 @@ function admitFixedRangePage(value, { preserveSessionTitles = false, projectsEna
   /** @type {DetailRow[]} */
   const admitted = [];
   for (const input of value) {
-    if (!Array.isArray(input) || input.length !== 4) return null;
-    const [name, rawKind, key, row] = input;
-    if (typeof name !== 'string' || !detailRangeName(name) || typeof key !== 'string' || !key || !isObject(row)) return null;
-    if (rawKind !== 'sessions' && rawKind !== 'projects') return null;
-    const kind = /** @type {'sessions' | 'projects'} */ (rawKind);
-    if (kind === 'projects' && !projectsEnabled) return null;
-    const period = normalizePeriod(stripSessionTextFromPeriod({ [kind]: { [key]: row } }, {
-      preserveSessionTitles
-    }), { projectsEnabled });
-    const normalized = Object.entries(period[kind]);
-    if (normalized.length !== 1 || normalized[0][0] !== key) return null;
-    admitted.push([name, kind, key, normalized[0][1]]);
+    const row = admitFixedRangeRow(input, { preserveSessionTitles, projectsEnabled });
+    if (!row) return null;
+    admitted.push(row);
   }
   return admitted;
 }
@@ -347,5 +602,5 @@ module.exports = {
   FIXED_RANGE_HEADER, FIXED_RANGE_VERSION, SYNC_WEEK_STARTS_ON, FIXED_RANGE_PAGE_BYTES, MAX_FIXED_RANGE_PAGES,
   MAX_DAILY_RANGE_PAGES, DAILY_RANGE_DAYS, dailyRangeKeys, encodeFixedRangeSnapshot, decodeFixedRangePeriod, legacyFixedRangeView,
   removedPagedClients, restorePagedClientSessions, redactDailyRangeSnapshot,
-  admitFixedRangeIndex, admitFixedRangePage, rangesMatchDeviceDay, fixedRangeRowKey, compareFixedRangeRows
+  admitFixedRangeIndex, admitFixedRangePage, admitFixedRangeRow, rangesMatchDeviceDay, fixedRangeRowKey, compareFixedRangeRows, sameFixedRangeValue
 };

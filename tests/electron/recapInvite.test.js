@@ -6,6 +6,8 @@ const test = require('node:test');
 
 const { createRecapInvite, normalizeRecapYear, recapSeasonYear } = require('../../src/electron/dashboard/recapInvite.mts');
 const { create, createPicture, visibleTints } = require('../../src/electron/renderer/recapInvite');
+const { shouldShowFirstLaunchOnboarding } = require('../../src/electron/onboardingState.mts');
+const { createWidgetInvites } = require('../../src/electron/widgetInvites.mts');
 const { MESSAGES } = require('../../src/electron/renderer/i18n');
 
 /** @param {string} from @param {number} count */
@@ -21,7 +23,7 @@ function invitation({ todayKey, history = null, seen = '', later = '', opens = t
   const source = { id: 'one', history };
   const invite = createRecapInvite({
     getSettings: () => settings,
-    saveSettings: () => { calls.saves += 1; },
+    recordYear: (key, year) => { settings[key] = year; calls.saves += 1; },
     getTodayKey: () => day.key,
     getHistorySource: () => source.id,
     getHistory: async () => { calls.reads += 1; if (source.history instanceof Error) throw source.history; return source.history; },
@@ -119,7 +121,7 @@ test('a recap that could not open stays on offer', () => {
 function widget({ due = /** @type {any} */ ({ year: '2026', as: 'dialog' }), opens = true } = {}) {
   /** @type {string[]} */
   const calls = [];
-  const page = { clear: true, time: 0, source: 'one', due, settle: () => {} };
+  const page = { clear: true, time: 0, source: 'one', due, kind: '', settle: (kind = 'recap') => { void kind; } };
   /** @type {any} */
   const dialog = Object.assign(new EventTarget(), {
     open: false,
@@ -136,13 +138,15 @@ function widget({ due = /** @type {any} */ ({ year: '2026', as: 'dialog' }), ope
   /** @type {any} */
   const deps = {
     dialog, dialogPicture: picture('dialog'), play, later,
+    present: (/** @type {string} */ kind) => { page.kind = kind; },
     card, cardPicture: picture('card'), cardPlay, cardDismiss,
     api: {
-      due: async () => { calls.push('due'); return page.due; },
-      open: async () => { calls.push('open'); if (opens) page.settle(); return opens; },
+      due: async () => { calls.push('due'); return page.due && { kind: 'recap', ...page.due }; },
+      open: async (/** @type {string} */ kind) => { calls.push(kind === 'recap' ? 'open' : 'board'); if (opens) page.settle(kind); return opens; },
+      leaderboardShown: () => calls.push('board shown'),
       later: () => calls.push('later'),
-      seen: () => { calls.push('seen'); page.settle(); },
-      onSettled: (/** @type {() => void} */ callback) => { page.settle = callback; }
+      seen: (/** @type {string} */ kind) => { calls.push(kind + ' seen'); page.settle(kind); },
+      onSettled: (/** @type {(kind: string) => void} */ callback) => { page.settle = (kind = 'recap') => callback(kind); }
     },
     isClear: () => page.clear, historySource: () => page.source, now: () => page.time
   };
@@ -204,7 +208,7 @@ test('the card goes once the recap has opened, it is dismissed, or its season en
   const dismissed = widget({ due: offer });
   await dismissed.consider();
   dismissed.cardDismiss.dispatchEvent(new Event('click'));
-  assert.deepEqual([dismissed.card.hidden, dismissed.calls.at(-1)], [true, 'seen']);
+  assert.deepEqual([dismissed.card.hidden, dismissed.calls.at(-1)], [true, 'recap seen']);
 
   const over = widget({ due: offer });
   await over.consider();
@@ -317,5 +321,319 @@ test('every locale says where the recap stays, by the names the app uses', () =>
     assert.ok(messages['recapInvite.copy'].includes(messages['dashboard.menuLabel']), `${locale} Dashboard name`);
     assert.ok(messages['recapInvite.copy'].includes(messages['dashboard.tab.recap']), `${locale} Recap name`);
     assert.match(messages['trayMenu.recap'], /\{year\}/, `${locale} tray year`);
+  }
+});
+
+function invitations() {
+  const settings = { leaderboardInvite: '', recapSeenYear: '', recapLaterYear: '' };
+  const state = { day: '2026-12-24', available: true, saves: 0, activeDays: 10 };
+  const start = () => createWidgetInvites({
+    getSettings: () => settings,
+    getTodayKey: () => state.day,
+    getHistorySource: () => 'local',
+    getHistory: async () => ({ daily: activeDays('2026-03-01', state.activeDays), summary: { activeDaysComplete: true } }),
+    canInviteLeaderboard: () => state.available,
+    saveSettings: () => { state.saves += 1; return true; },
+    openRecap: () => true,
+    onSettled() {}
+  });
+  return { settings, state, start };
+}
+
+const firstLaunch = /** @type {const} */ ({ show: true, mode: 'first-launch' });
+
+test('the annual dialog and its Later card take priority, without a second dialog on dismissal', async () => {
+  const { settings, state, start } = invitations();
+  const first = start();
+  assert.deepEqual(await first.due(), { kind: 'recap', year: '2026', as: 'dialog' });
+  first.recap.later();
+  const next = start();
+  assert.deepEqual(await next.due(), { kind: 'recap', year: '2026', as: 'card' });
+  next.recap.seen();
+  assert.equal(await next.due(), null);
+  assert.equal(settings.leaderboardInvite, '');
+  assert.deepEqual(await start().due(), { kind: 'leaderboard', as: 'dialog' });
+  state.day = '2026-12-25';
+  assert.deepEqual(await next.due(), { kind: 'leaderboard', as: 'dialog' });
+});
+
+test('first-launch onboarding defers recap and leaderboard dialogs and cards without saving a choice', async () => {
+  for (const options of [
+    { activeDays: 10, settings: {} },
+    { activeDays: 10, settings: { recapLaterYear: '2026' } },
+    { activeDays: 0, settings: {} },
+    { activeDays: 0, settings: { leaderboardInvite: 'later' } }
+  ]) {
+    const { settings, state, start } = invitations();
+    Object.assign(settings, options.settings);
+    state.activeDays = options.activeDays;
+    const saved = { ...settings };
+    const running = start();
+    running.deferForStartupOnboarding(firstLaunch);
+
+    assert.equal(await running.due(), null);
+    running.onboardingClosed();
+    assert.equal(await running.due(), null);
+    assert.deepEqual(settings, saved);
+    assert.equal(state.saves, 0);
+  }
+});
+
+test('a new launch or local day after onboarding restores recap priority', async () => {
+  for (const restart of [false, true]) {
+    const { state, start } = invitations();
+    const first = start();
+    first.deferForStartupOnboarding(firstLaunch);
+    first.onboardingClosed();
+    assert.equal(await first.due(), null);
+
+    if (!restart) state.day = '2026-12-25';
+    const resumed = restart ? start() : first;
+    assert.deepEqual(await resumed.due(), { kind: 'recap', year: '2026', as: 'dialog' });
+    resumed.recap.seen();
+    assert.equal(await resumed.due(), null);
+
+    if (!restart) state.day = '2026-12-26';
+    assert.deepEqual(await (restart ? start() : resumed).due(), { kind: 'leaderboard', as: 'dialog' });
+  }
+});
+
+test('first-launch onboarding across midnight defers offers until the day after it closes', async () => {
+  const { state, start } = invitations();
+  const running = start();
+  running.deferForStartupOnboarding(firstLaunch);
+  assert.equal(await running.due(), null);
+
+  state.day = '2026-12-25';
+  assert.equal(await running.due(), null, 'still open after midnight');
+  running.onboardingClosed();
+  assert.equal(await running.due(), null);
+  assert.equal(state.saves, 0);
+
+  state.day = '2026-12-26';
+  assert.deepEqual(await running.due(), { kind: 'recap', year: '2026', as: 'dialog' });
+});
+
+test('an in-flight invitation check respects first-launch onboarding starting or closing', async () => {
+  for (const close of [false, true]) {
+    const { start } = invitations();
+    const running = start();
+    const checking = running.due();
+
+    running.deferForStartupOnboarding(firstLaunch);
+    if (close) running.onboardingClosed();
+
+    assert.equal(await checking, null);
+  }
+});
+
+test('forced startup replay keeps invitation eligibility while open and after closing', async () => {
+  const { start } = invitations();
+  const running = start();
+  const decision = shouldShowFirstLaunchOnboarding({
+    settings: { onboardingCompleted: true },
+    preExistingArtifacts: [],
+    env: {},
+    argv: ['--onboarding']
+  });
+  assert.equal(decision.show, true);
+  assert.equal(decision.mode, 'replay');
+  const offer = { kind: 'recap', year: '2026', as: 'dialog' };
+
+  running.deferForStartupOnboarding(decision);
+  assert.deepEqual(await running.due(), offer);
+  running.onboardingClosed();
+  assert.deepEqual(await running.due(), offer);
+});
+
+test('the recap still opens manually on the first-launch onboarding day', async () => {
+  const { settings, start } = invitations();
+  const running = start();
+  running.deferForStartupOnboarding(firstLaunch);
+  running.onboardingClosed();
+  assert.equal(await running.due(), null);
+
+  assert.equal(running.recap.open(), true);
+  assert.equal(settings.recapSeenYear, '2026');
+  assert.equal(await running.due(), null);
+});
+
+test('closing the App during the leaderboard introduction leaves a card, never a second dialog', async () => {
+  const { settings, state, start } = invitations();
+  state.day = '2026-10-10';
+  const first = start();
+  state.available = false;
+  assert.equal(await first.due(), null);
+  state.available = true;
+  assert.deepEqual(await first.due(), { kind: 'leaderboard', as: 'dialog' });
+  assert.equal(state.saves, 0);
+  first.leaderboardShown();
+  const next = start();
+  assert.deepEqual(await next.due(), { kind: 'leaderboard', as: 'card' });
+  state.available = false;
+  assert.equal(await next.due(), null);
+  state.available = true;
+  next.leaderboardSeen();
+  next.leaderboardSeen();
+  next.leaderboardShown();
+  assert.equal(await start().due(), null);
+  assert.equal(settings.recapSeenYear, '');
+  assert.equal(state.saves, 2);
+});
+
+function failingStorage() {
+  let stored = { leaderboardInvite: '', recapSeenYear: '', recapLaterYear: '', unrelated: 'initial' };
+  let settings = { ...stored };
+  const state = { day: '2026-10-10', writable: false, saves: 0, settled: 0 };
+  const start = () => createWidgetInvites({
+    getSettings: () => settings,
+    getTodayKey: () => state.day,
+    getHistorySource: () => 'local',
+    getHistory: async () => ({ daily: activeDays(state.day.slice(0, 4) + '-03-01', 10), summary: { activeDaysComplete: true } }),
+    canInviteLeaderboard: () => true,
+    saveSettings() {
+      state.saves += 1;
+      if (state.writable) stored = { ...settings };
+      else settings = { ...stored }; // Main replaces the whole object on failure.
+      return state.writable;
+    },
+    openRecap: () => true,
+    onSettled: () => { state.settled += 1; }
+  });
+  return { start, state, get stored() { return stored; }, get settings() { return settings; } };
+}
+
+test('failed leaderboard writes survive settings rollback and retry only the latest choice', async () => {
+  const storage = failingStorage();
+  const { state, start } = storage;
+  const running = start();
+  running.leaderboardShown();
+  assert.deepEqual(await running.due(), { kind: 'leaderboard', as: 'card' });
+  assert.equal(storage.stored.leaderboardInvite, '');
+  running.leaderboardSeen();
+  running.leaderboardShown();
+  assert.equal(await running.due(), null);
+  assert.equal(state.settled, 1);
+  state.writable = true;
+  assert.equal(await running.due(), null);
+  assert.equal(storage.stored.leaderboardInvite, 'seen');
+  assert.equal(await start().due(), null);
+  assert.equal(await running.due(), null);
+  assert.equal(state.saves, 5, 'after recovery, polling no longer writes');
+  assert.equal(state.settled, 1);
+});
+
+test('failed recap saves preserve Later and watching across checks without suppressing another year', async () => {
+  const storage = failingStorage();
+  storage.state.day = '2026-12-24';
+  const running = storage.start();
+  running.recap.later();
+  assert.deepEqual(await running.due(), { kind: 'recap', year: '2026', as: 'card' });
+  assert.equal(storage.stored.recapLaterYear, '');
+  running.recap.open();
+  running.recap.seen();
+  assert.equal(await running.due(), null);
+  assert.equal(storage.state.settled, 1);
+  storage.state.writable = true;
+  storage.state.day = '2027-12-24';
+  assert.deepEqual(await running.due(), { kind: 'recap', year: '2027', as: 'dialog' });
+  assert.equal(storage.stored.recapSeenYear, '2026');
+});
+
+test('one final save retries both choices against current settings before restart', async () => {
+  const storage = failingStorage();
+  const running = storage.start();
+  running.leaderboardSeen();
+  storage.state.day = '2026-12-24';
+  running.recap.later();
+  storage.settings.unrelated = 'updated';
+  storage.state.writable = true;
+  const before = storage.state.saves;
+  running.flushPending();
+  running.flushPending();
+  assert.equal(storage.state.saves, before + 1);
+  assert.deepEqual(storage.stored, {
+    leaderboardInvite: 'seen', recapSeenYear: '', recapLaterYear: '2026', unrelated: 'updated'
+  });
+  const restarted = storage.start();
+  assert.deepEqual(await restarted.due(), { kind: 'recap', year: '2026', as: 'card' });
+  restarted.recap.seen();
+  assert.equal(await storage.start().due(), null);
+});
+
+test('a pending Later never replaces an already saved dismissal', async () => {
+  const storage = failingStorage();
+  const running = storage.start();
+  running.leaderboardShown();
+  storage.settings.leaderboardInvite = 'seen';
+  assert.equal(await running.due(), null);
+  assert.equal(storage.state.saves, 1);
+});
+
+test('an unsuccessful quit retry keeps the choice for an aborted update', async () => {
+  const storage = failingStorage();
+  const running = storage.start();
+  running.leaderboardShown();
+  assert.equal(running.flushPending(), false);
+  assert.equal(storage.stored.leaderboardInvite, '');
+  storage.state.writable = true;
+  assert.deepEqual(await running.due(), { kind: 'leaderboard', as: 'card' });
+  assert.equal(storage.stored.leaderboardInvite, 'later');
+});
+
+test('late history never stacks dialogs or loses the outstanding leaderboard card', async () => {
+  const { state, start } = invitations();
+  state.activeDays = 0;
+  const running = start();
+  assert.equal((await running.due())?.kind, 'leaderboard');
+  running.leaderboardShown();
+  state.activeDays = 10;
+  assert.deepEqual(await running.due(), { kind: 'leaderboard', as: 'card' });
+  state.day = '2026-12-25';
+  assert.equal((await running.due())?.kind, 'recap');
+  running.recap.open();
+  assert.equal(await running.due(), null);
+  assert.deepEqual(await start().due(), { kind: 'leaderboard', as: 'card' });
+});
+
+test('the shared slot routes Later, viewing and dismissal to the correct feature', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const due = { kind: 'leaderboard', as: 'dialog' };
+  const w = widget({ due });
+  await settle(t, w);
+  w.page.settle('recap');
+  assert.equal(w.dialog.open, true);
+  w.later.dispatchEvent(new Event('click'));
+  assert.equal(w.card.hidden, false);
+  w.cardPlay.dispatchEvent(new Event('click'));
+  assert.deepEqual(w.calls, ['due', 'shown', 'board shown', 'board']);
+  assert.equal(w.card.hidden, true);
+  const direct = widget({ due });
+  await settle(t, direct);
+  direct.play.dispatchEvent(new Event('click'));
+  assert.deepEqual(direct.calls, w.calls);
+  const dashboard = widget({ due });
+  await settle(t, dashboard);
+  dashboard.page.settle('leaderboard');
+  assert.equal(dashboard.dialog.open, false);
+  assert.equal(dashboard.card.hidden, true);
+  const card = widget({ due: { ...due, as: 'card' } });
+  await card.consider();
+  card.cardDismiss.dispatchEvent(new Event('click'));
+  assert.deepEqual(card.calls, ['due', 'leaderboard seen']);
+  assert.equal(card.card.hidden, true);
+});
+
+test('one Home card switches features and all locales explain the opt-in', async () => {
+  const w = widget({ due: { kind: 'leaderboard', as: 'card' } });
+  await w.consider();
+  assert.equal(w.page.kind, 'leaderboard');
+  w.page.time = 10 * 60_000;
+  w.page.due = { year: '2026', as: 'card' };
+  await w.consider();
+  assert.equal(w.page.kind, 'recap');
+  assert.equal(w.calls.at(-1), 'card 2026');
+  for (const [locale, messages] of Object.entries(/** @type {Record<string, Record<string, string>>} */ (MESSAGES))) {
+    for (const key of ['title', 'copy', 'privacy', 'view']) assert.ok(messages['leaderboardInvite.' + key], locale);
   }
 });

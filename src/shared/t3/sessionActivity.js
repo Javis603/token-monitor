@@ -5,6 +5,7 @@ const path = require('node:path');
 const { resolveSqlite, openDb } = require('../sqliteReadOnly');
 const { processStarts } = require('../processStarts');
 const { discoverT3DbPaths } = require('./sessionMetadata');
+const { nodeProviderThreadId } = require('./sessionIdentity');
 const { SESSION_ACTIVITY_PROVIDERS } = require('../sessionActivityProviders');
 const { LIVE_ACTIVITY_TTL_MS } = require('../sessionLive');
 
@@ -41,6 +42,8 @@ async function readT3Activities(options = {}, drivers = SESSION_ACTIVITY_PROVIDE
       db = openDb(file, sqlite);
       const completedAtColumn = db.prepare('PRAGMA table_info(orchestration_v2_projection_runs)').all()
         .some((column) => column.name === 'completed_at') ? 'r.completed_at' : 'NULL';
+      const nodeProvider = nodeProviderThreadId('n', db.prepare('PRAGMA table_info(orchestration_v2_projection_nodes)').all()
+        .some((column) => column.name === 'payload_json'));
       // Select the bounded newest sessions before evaluating correlated request
       // lookups. ORDER BY/LIMIT in the subquery lets SQLite defer that work until
       // after sorting, rather than evaluating it for every historical candidate.
@@ -51,7 +54,7 @@ async function readT3Activities(options = {}, drivers = SESSION_ACTIVITY_PROVIDE
                EXISTS (
                  SELECT 1 FROM orchestration_v2_projection_runtime_requests q
                  JOIN orchestration_v2_projection_nodes n ON n.node_id = q.node_id
-                 WHERE n.provider_thread_id = c.providerThreadId AND n.run_id = c.runId
+                 WHERE ${nodeProvider} = c.providerThreadId AND n.run_id = c.runId
                    AND q.thread_id = c.threadId AND q.status = 'pending' AND q.resolved_at IS NULL
                    AND n.status = 'waiting' AND n.completed_at IS NULL
                    AND q.kind IN (${REQUEST_KINDS.map(() => '?').join(',')})
@@ -65,7 +68,7 @@ async function readT3Activities(options = {}, drivers = SESSION_ACTIVITY_PROVIDE
                CASE WHEN c.runStatus = 'completed' THEN (
                  SELECT MAX(q.resolved_at) FROM orchestration_v2_projection_runtime_requests q
                  JOIN orchestration_v2_projection_nodes n ON n.node_id = q.node_id
-                 WHERE n.provider_thread_id = c.providerThreadId AND n.run_id = c.runId
+                 WHERE ${nodeProvider} = c.providerThreadId AND n.run_id = c.runId
                    AND q.thread_id = c.threadId AND q.kind = 'user_input'
                    AND q.status IN ('resolved', 'cancelled', 'expired') AND q.resolved_at IS NOT NULL
                    AND json_valid(q.payload_json)

@@ -105,6 +105,38 @@ const DSH_SESSION_DIR_DEPTH = 2; // <root>/<project>/<session>/<artifact>
 const ZSTD_MAGIC = 0xFD2FB528;
 const DSH_SESSION_TITLE_READ_BYTES = 256 * 1024;
 const DSH_SESSION_CONTINUITY_BYTES = 64 * 1024;
+const ZSTD_DECODE_CHUNK_BYTES = 64 * 1024;
+const EMPTY_BUFFER = Buffer.alloc(0);
+
+// Single-slot scratch buffers reused across synchronous transcript scans so
+// cold-boot loops over hundreds of sessions do not pile up uncollected
+// external ArrayBuffers on glibc's `[heap]` brk arena.
+let pooledReadBuffer = null;
+let pooledZstdOutBuffer = null;
+let pooledContinuityBuffer = null;
+
+function borrowBuffer(pool, size) {
+  if (pool === 'read') {
+    const buf = pooledReadBuffer;
+    pooledReadBuffer = null;
+    return buf || Buffer.allocUnsafe(size);
+  }
+  if (pool === 'zstdOut') {
+    const buf = pooledZstdOutBuffer;
+    pooledZstdOutBuffer = null;
+    return buf || Buffer.allocUnsafe(size);
+  }
+  const buf = pooledContinuityBuffer;
+  pooledContinuityBuffer = null;
+  return buf || Buffer.allocUnsafe(size);
+}
+
+function returnBuffer(pool, buf) {
+  if (!buf) return;
+  if (pool === 'read') pooledReadBuffer = buf;
+  else if (pool === 'zstdOut') pooledZstdOutBuffer = buf;
+  else pooledContinuityBuffer = buf;
+}
 
 function resolveDshSessionsRoot(options = {}) {
   const platform = options.platform || process.platform;
@@ -208,6 +240,95 @@ function zstdAvailable() {
   return typeof zlib.zstdDecompressSync === 'function';
 }
 
+function assertZstdAvailable() {
+  if (!zstdAvailable()) {
+    const error = new Error('this Node.js build does not support Zstandard decompression');
+    error.code = 'zstd-unsupported';
+    throw error;
+  }
+}
+
+// Reuses a single native ZstdDecompress handle and fixed 64 KiB output buffer
+// across complete frames, closing the handle deterministically when finished.
+// Calling `zlib.zstdDecompressSync` in a tight synchronous loop allocates a
+// fresh native ZSTD_DStream (and multi-MB streaming window) per flush frame
+// faster than V8 finalizers can destroy them, permanently inflating glibc's
+// `[heap]` brk arena on Linux.
+function createZstdFrameDecoder() {
+  assertZstdAvailable();
+  if (typeof zlib.createZstdDecompress === 'function') {
+    const stream = zlib.createZstdDecompress();
+    const handle = stream?._handle;
+    const writeState = stream?._writeState;
+    if (handle && typeof handle.writeSync === 'function' && typeof handle.close === 'function'
+      && ArrayBuffer.isView(writeState)) {
+      const outBuffer = borrowBuffer('zstdOut', ZSTD_DECODE_CHUNK_BYTES);
+      const continueFlush = zlib.constants.ZSTD_e_continue;
+      const drainFlush = zlib.constants.ZSTD_e_flush;
+      let failed = false;
+      let closed = false;
+      handle.onerror = () => { failed = true; };
+      return {
+        decodeFrame(buffer, start, end, onChunk) {
+          if (failed || closed) return false;
+          let inOffset = start;
+          while (inOffset < end) {
+            handle.writeSync(continueFlush, buffer, inOffset, end - inOffset, outBuffer, 0, outBuffer.length);
+            if (failed) return false;
+            const availOut = writeState[0];
+            const availIn = writeState[1];
+            const produced = outBuffer.length - availOut;
+            if (produced > 0) onChunk(outBuffer.subarray(0, produced));
+            const nextOffset = end - availIn;
+            if (nextOffset === inOffset && produced === 0) return false;
+            inOffset = nextOffset;
+          }
+          while (writeState[0] === 0) {
+            handle.writeSync(drainFlush, EMPTY_BUFFER, 0, 0, outBuffer, 0, outBuffer.length);
+            if (failed) return false;
+            const produced = outBuffer.length - writeState[0];
+            if (produced > 0) onChunk(outBuffer.subarray(0, produced));
+            else break;
+          }
+          return !failed;
+        },
+        close() {
+          if (closed) return;
+          closed = true;
+          returnBuffer('zstdOut', outBuffer);
+          try { stream.close(); } catch (_) {}
+        }
+      };
+    }
+    try { stream.close(); } catch (_) {}
+  }
+
+  return {
+    decodeFrame(buffer, start, end, onChunk) {
+      let decoded;
+      try {
+        decoded = zlib.zstdDecompressSync(buffer.subarray(start, end));
+      } catch (_) {
+        return false;
+      }
+      if (decoded.length > 0) onChunk(decoded);
+      return true;
+    },
+    close() {}
+  };
+}
+
+function decodeZstdTail(tail) {
+  if (tail.length < 4 || tail.readUInt32LE(0) !== ZSTD_MAGIC) return EMPTY_BUFFER;
+  try {
+    return zlib.zstdDecompressSync(tail, { finishFlush: zlib.constants.ZSTD_e_flush });
+  } catch (_) {
+    // The torn prefix could not be partially recovered; the complete frames
+    // above are still valid, so keep them and drop only this tail.
+    return EMPTY_BUFFER;
+  }
+}
+
 // Decodes complete frames in order and reports where it stopped, so the caller
 // can tell "every frame decoded cleanly, end of file" from "decoding stopped
 // at a corrupt frame". A frame whose framing is complete but whose content is
@@ -220,24 +341,36 @@ function zstdAvailable() {
 // (The torn-tail recovery in decodeSessionText below handles the other
 // failure mode — a frame that was cut off mid-write.)
 function decodeZstdBuffer(buffer, frames) {
-  if (!zstdAvailable()) {
-    const error = new Error('this Node.js build does not support Zstandard decompression');
-    error.code = 'zstd-unsupported';
-    throw error;
-  }
-  let text = '';
+  assertZstdAvailable();
+  const frameList = frames || scanZstdFrames(buffer);
+  if (frameList.length === 0) return { text: '', decodedEnd: 0, stoppedOnError: false };
+  const decoder = createZstdFrameDecoder();
+  const chunks = [];
   let decodedEnd = 0;
-  for (const frame of frames || scanZstdFrames(buffer)) {
-    let decoded;
-    try {
-      decoded = zlib.zstdDecompressSync(buffer.subarray(frame.start, frame.end));
-    } catch (_) {
-      return { text, decodedEnd, stoppedOnError: true };
+  try {
+    for (const frame of frameList) {
+      const frameChunks = [];
+      const ok = decoder.decodeFrame(buffer, frame.start, frame.end, (chunk) => {
+        frameChunks.push(Buffer.from(chunk));
+      });
+      if (!ok) {
+        return {
+          text: chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : '',
+          decodedEnd,
+          stoppedOnError: true
+        };
+      }
+      for (const chunk of frameChunks) chunks.push(chunk);
+      decodedEnd = frame.end;
     }
-    text += decoded.toString('utf8');
-    decodedEnd = frame.end;
+  } finally {
+    decoder.close();
   }
-  return { text, decodedEnd, stoppedOnError: false };
+  return {
+    text: chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : '',
+    decodedEnd,
+    stoppedOnError: false
+  };
 }
 
 function decodeZstdText(buffer) {
@@ -261,15 +394,8 @@ function decodeZstdText(buffer) {
   // first frame.
   const tailStart = decoded.decodedEnd;
   if (tailStart < buffer.length) {
-    const tail = buffer.subarray(tailStart);
-    if (tail.length >= 4 && tail.readUInt32LE(0) === ZSTD_MAGIC) {
-      try {
-        text += zlib.zstdDecompressSync(tail, { finishFlush: zlib.constants.ZSTD_e_flush }).toString('utf8');
-      } catch (_) {
-        // The torn prefix could not be partially recovered; the complete frames
-        // above are still valid, so keep them and drop only this tail.
-      }
-    }
+    const recovered = decodeZstdTail(buffer.subarray(tailStart));
+    if (recovered.length > 0) text += recovered.toString('utf8');
   }
   return { text, consumed: decoded.decodedEnd };
 }
@@ -295,58 +421,125 @@ function positiveTokenCount(value) {
 // that switches model mid-conversation gets a different window and the newest
 // usage chunk is the current occupancy. A zero-token usage chunk is a provider
 // reporting nothing, not an emptied context, so it never replaces a reading.
-function foldDshSessionState(text, previous = {}) {
-  let title = persistedDshSessionTitle(previous.title);
-  let contextWindow = positiveTokenCount(previous.contextWindow);
-  let contextTokens = positiveTokenCount(previous.contextTokens);
-  // Whether the newest turn boundary in the log is a completion. DSH brackets
-  // every turn with `turn/start` and `turn/end`, and the end carries why it
-  // stopped: `completed`, or `aborted`/`error` with the cause. All three mean
-  // nothing is generating, so the kind is not consulted - only which of the two
-  // boundaries came last.
-  // Carried as a tri-state: a log that never recorded a boundary reports none
-  // rather than claiming a turn is under way, which is what the old initial
-  // `false` did. Only a recorded boundary is a reading.
-  let turnEnded = typeof previous.turnEnded === 'boolean' ? previous.turnEnded : undefined;
-  for (const line of String(text || '').split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    let event;
-    try { event = JSON.parse(line); } catch (_) { continue; }
-    const data = event?.data;
-    if (event?.type === 'session/title') {
-      const nextTitle = persistedDshSessionTitle(data?.title);
-      if (nextTitle) title = nextTitle;
-      continue;
-    }
-    if (event?.type === 'turn/end') {
-      turnEnded = true;
-      continue;
-    }
-    if (event?.type === 'turn/start') {
-      turnEnded = false;
-      continue;
-    }
-    if (event?.type === 'request/context') {
-      // Every one of these is a route or capacity change, not a per-request
-      // record: across the DSH transcripts on this machine there are 52 of them
-      // against 400 usage chunks, and each carries the provider and model it
-      // switches to. So a new one always starts a new budget, and the reading
-      // from the route it replaces is not a share of it. Comparing the window
-      // value instead missed the cases where the value happens to be equal —
-      // deepseek-v4-flash to deepseek-v4-pro both advertise 1M, and the old
-      // route's occupancy was reported as the new one's — and missed a route
-      // that advertises no capacity at all, where the stale pair was kept
-      // indefinitely. Clearing both is what the next usage chunk repopulates.
-      contextWindow = positiveTokenCount(data?.contextWindow);
-      contextTokens = 0;
-      continue;
-    }
-    if (data?.chunk?.type !== 'usage') continue;
-    const occupied = positiveTokenCount(data.chunk.usage?.inputTokens)
-      + positiveTokenCount(data.chunk.usage?.outputTokens);
-    if (occupied) contextTokens = occupied;
+function initialDshSessionState(previous = {}) {
+  return {
+    title: persistedDshSessionTitle(previous.title),
+    contextWindow: positiveTokenCount(previous.contextWindow),
+    contextTokens: positiveTokenCount(previous.contextTokens),
+    // Whether the newest turn boundary in the log is a completion. DSH brackets
+    // every turn with `turn/start` and `turn/end`, and the end carries why it
+    // stopped: `completed`, or `aborted`/`error` with the cause. All three mean
+    // nothing is generating, so the kind is not consulted - only which of the two
+    // boundaries came last.
+    // Carried as a tri-state: a log that never recorded a boundary reports none
+    // rather than claiming a turn is under way, which is what the old initial
+    // `false` did. Only a recorded boundary is a reading.
+    turnEnded: typeof previous.turnEnded === 'boolean' ? previous.turnEnded : undefined
+  };
+}
+
+function foldDshSessionLine(line, state) {
+  if (!line.trim()) return;
+  let event;
+  try { event = JSON.parse(line); } catch (_) { return; }
+  const data = event?.data;
+  if (event?.type === 'session/title') {
+    const nextTitle = persistedDshSessionTitle(data?.title);
+    if (nextTitle) state.title = nextTitle;
+    return;
   }
-  return { title, contextWindow, contextTokens, turnEnded };
+  if (event?.type === 'turn/end') {
+    state.turnEnded = true;
+    return;
+  }
+  if (event?.type === 'turn/start') {
+    state.turnEnded = false;
+    return;
+  }
+  if (event?.type === 'request/context') {
+    // Every one of these is a route or capacity change, not a per-request
+    // record: across the DSH transcripts on this machine there are 52 of them
+    // against 400 usage chunks, and each carries the provider and model it
+    // switches to. So a new one always starts a new budget, and the reading
+    // from the route it replaces is not a share of it. Comparing the window
+    // value instead missed the cases where the value happens to be equal —
+    // deepseek-v4-flash to deepseek-v4-pro both advertise 1M, and the old
+    // route's occupancy was reported as the new one's — and missed a route
+    // that advertises no capacity at all, where the stale pair was kept
+    // indefinitely. Clearing both is what the next usage chunk repopulates.
+    state.contextWindow = positiveTokenCount(data?.contextWindow);
+    state.contextTokens = 0;
+    return;
+  }
+  if (data?.chunk?.type !== 'usage') return;
+  const occupied = positiveTokenCount(data.chunk.usage?.inputTokens)
+    + positiveTokenCount(data.chunk.usage?.outputTokens);
+  if (occupied) state.contextTokens = occupied;
+}
+
+// Streams raw UTF-8 byte chunks directly into `foldDshSessionLine` without
+// concatenating full-window decoded strings. Snapshots let a corrupt complete
+// Zstd frame (e.g. a checksum mismatch detected after emitting blocks) roll
+// back cleanly so no partial state from that frame leaks forward.
+function createDshSessionFolder(previous = {}) {
+  let state = initialDshSessionState(previous);
+  let parts = [];
+  let bytes = 0;
+
+  return {
+    push(chunk) {
+      let start = 0;
+      while (start < chunk.length) {
+        const newline = chunk.indexOf(0x0a, start);
+        if (newline < 0) {
+          const slice = chunk.subarray(start);
+          if (slice.length > 0) {
+            parts.push(Buffer.from(slice));
+            bytes += slice.length;
+          }
+          return;
+        }
+        const lineEnd = newline > start && chunk[newline - 1] === 0x0d ? newline - 1 : newline;
+        let line;
+        if (parts.length === 0) {
+          line = chunk.subarray(start, lineEnd).toString('utf8');
+        } else {
+          const tail = chunk.subarray(start, lineEnd);
+          parts.push(tail);
+          const combined = Buffer.concat(parts, bytes + tail.length);
+          parts = [];
+          bytes = 0;
+          const end = combined.length > 0 && combined[combined.length - 1] === 0x0d
+            ? combined.length - 1
+            : combined.length;
+          line = combined.subarray(0, end).toString('utf8');
+        }
+        foldDshSessionLine(line, state);
+        start = newline + 1;
+      }
+    },
+    flush() {
+      if (bytes === 0) return;
+      const combined = parts.length === 1 ? parts[0] : Buffer.concat(parts, bytes);
+      parts = [];
+      bytes = 0;
+      const end = combined.length > 0 && combined[combined.length - 1] === 0x0d
+        ? combined.length - 1
+        : combined.length;
+      foldDshSessionLine(combined.subarray(0, end).toString('utf8'), state);
+    },
+    snapshot() {
+      return { state: { ...state }, parts: parts.slice(), bytes };
+    },
+    restore(snap) {
+      state = snap.state;
+      parts = snap.parts;
+      bytes = snap.bytes;
+    },
+    state() {
+      return state;
+    }
+  };
 }
 
 function dshSessionFileIdentity(stat) {
@@ -354,14 +547,20 @@ function dshSessionFileIdentity(stat) {
 }
 
 function hashDshSessionRange(hash, fd, start, length) {
-  const buffer = Buffer.allocUnsafe(length);
-  let offset = 0;
-  while (offset < length) {
-    const bytesRead = fs.readSync(fd, buffer, offset, length - offset, start + offset);
-    if (bytesRead <= 0) throw new Error('DSH transcript changed during continuity read');
-    offset += bytesRead;
+  if (length <= 0) return;
+  const buffer = borrowBuffer('continuity', DSH_SESSION_CONTINUITY_BYTES);
+  try {
+    let offset = 0;
+    while (offset < length) {
+      const chunkLen = Math.min(buffer.length, length - offset);
+      const bytesRead = fs.readSync(fd, buffer, 0, chunkLen, start + offset);
+      if (bytesRead <= 0) throw new Error('DSH transcript changed during continuity read');
+      hash.update(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+  } finally {
+    returnBuffer('continuity', buffer);
   }
-  hash.update(buffer);
 }
 
 function readDshSessionContinuity(fd, size) {
@@ -381,18 +580,6 @@ function dshSessionContinuityMatches(fd, previous, previousSize) {
   if (!continuity || continuity.size !== previousSize
     || typeof continuity.hash !== 'string') return false;
   return readDshSessionContinuity(fd, previousSize).hash === continuity.hash;
-}
-
-function decodeSessionAppend(filePath, buffer) {
-  if (!filePath.endsWith('.jsonl.zstd')) {
-    // Only advance over newline-complete JSONL records. A final partial record
-    // is re-read after the next append instead of being cached as consumed.
-    const lastNewline = buffer.lastIndexOf(0x0a);
-    const consumed = lastNewline < 0 ? 0 : lastNewline + 1;
-    return { text: buffer.subarray(0, consumed).toString('utf8'), consumed };
-  }
-
-  return decodeZstdText(buffer);
 }
 
 // DSH titles are durable `session/title` events and use latest-wins folding,
@@ -435,50 +622,71 @@ function readDshSessionState(filePath, previous = {}) {
 
   const previousOffset = Number(previous.offset);
   let fd;
+  let decoder = null;
+  let readBuf = null;
   try {
     fd = fs.openSync(filePath, 'r');
     const appendOnly = size > previousSize && identity === previous.identity
       && Number.isSafeInteger(previousOffset) && previousOffset >= 0 && previousOffset <= previousSize
       && dshSessionContinuityMatches(fd, previous, previousSize);
     const start = appendOnly ? previousOffset : 0;
-    let state = foldDshSessionState('', appendOnly ? previous : {});
+    const folder = createDshSessionFolder(appendOnly ? previous : {});
     const isZstd = filePath.endsWith('.jsonl.zstd');
+    if (isZstd && start < size) assertZstdAvailable();
+    if (start < size) readBuf = borrowBuffer('read', DSH_SESSION_TITLE_READ_BYTES);
     let position = start;
     let consumed = 0;
-    let pending = Buffer.alloc(0);
+    let pending = EMPTY_BUFFER;
     let stoppedOnError = false;
     while (position < size && !stoppedOnError) {
       const length = Math.min(DSH_SESSION_TITLE_READ_BYTES, size - position);
-      const chunk = Buffer.allocUnsafe(length);
-      const bytesRead = fs.readSync(fd, chunk, 0, length, position);
+      const bytesRead = fs.readSync(fd, readBuf, 0, length, position);
       if (bytesRead <= 0) break;
       position += bytesRead;
-      const data = chunk.subarray(0, bytesRead);
-      pending = pending.length > 0 ? Buffer.concat([pending, data]) : data;
+      const data = readBuf.subarray(0, bytesRead);
+      const work = pending.length > 0 ? Buffer.concat([pending, data]) : data;
 
       if (isZstd) {
-        const decoded = decodeZstdBuffer(pending, scanZstdFrames(pending));
-        state = foldDshSessionState(decoded.text, state);
-        consumed += decoded.decodedEnd;
-        pending = pending.subarray(decoded.decodedEnd);
-        stoppedOnError = decoded.stoppedOnError;
-      } else {
-        const lastNewline = pending.lastIndexOf(0x0a);
-        if (lastNewline >= 0) {
-          const complete = lastNewline + 1;
-          state = foldDshSessionState(pending.subarray(0, complete).toString('utf8'), state);
-          consumed += complete;
-          pending = pending.subarray(complete);
+        const frames = scanZstdFrames(work);
+        let decodedEnd = 0;
+        if (frames.length > 0) {
+          if (!decoder) decoder = createZstdFrameDecoder();
+          for (const frame of frames) {
+            const snap = folder.snapshot();
+            const ok = decoder.decodeFrame(work, frame.start, frame.end, (chunk) => folder.push(chunk));
+            if (!ok) {
+              folder.restore(snap);
+              stoppedOnError = true;
+              break;
+            }
+            decodedEnd = frame.end;
+          }
         }
+        consumed += decodedEnd;
+        const remaining = work.length - decodedEnd;
+        pending = remaining > 0 ? Buffer.from(work.subarray(decodedEnd)) : EMPTY_BUFFER;
+      } else {
+        const lastNewline = work.lastIndexOf(0x0a);
+        const complete = lastNewline >= 0 ? lastNewline + 1 : 0;
+        if (complete > 0) {
+          folder.push(work.subarray(0, complete));
+          consumed += complete;
+        }
+        const remaining = work.length - complete;
+        pending = remaining > 0 ? Buffer.from(work.subarray(complete)) : EMPTY_BUFFER;
       }
     }
-    if (filePath.endsWith('.jsonl.zstd') && !stoppedOnError && pending.length > 0) {
-      // A live final frame may be torn but still contain complete JSONL rows.
-      // Fold those rows now, while retaining the frame boundary for replay.
-      state = foldDshSessionState(decodeSessionAppend(filePath, pending).text, state);
+    if (isZstd) {
+      if (!stoppedOnError && pending.length > 0) {
+        // A live final frame may be torn but still contain complete JSONL rows.
+        // Fold those rows now, while retaining the frame boundary for replay.
+        const recovered = decodeZstdTail(pending);
+        if (recovered.length > 0) folder.push(recovered);
+      }
+      folder.flush();
     }
     return {
-      ...state,
+      ...folder.state(),
       offset: start + consumed,
       size,
       mtimeMs,
@@ -492,6 +700,8 @@ function readDshSessionState(filePath, previous = {}) {
       ? previous
       : { title: '', contextWindow: 0, contextTokens: 0, turnEnded: false, offset: 0, size: 0, mtimeMs: 0 };
   } finally {
+    if (decoder) decoder.close();
+    if (readBuf) returnBuffer('read', readBuf);
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch (_) {}
     }

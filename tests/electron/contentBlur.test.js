@@ -1,8 +1,33 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+const { STYLES_PATH } = require('../helpers/rendererStyles');
 const { Element } = require('../helpers/notchPanel');
 const { create } = require('../../src/electron/renderer/contentBlur');
+
+test('modal backdrops preserve the sync and catalog dimming and the transparent recap invite', () => {
+  const css = fs.readFileSync(STYLES_PATH, 'utf8');
+  const html = fs.readFileSync(path.join(path.dirname(STYLES_PATH), 'index.html'), 'utf8');
+  // The invite also has sync-content-dialog. Its equal-specificity override must come last.
+  if (html.includes('id="recapInvite"')) {
+    assert.match(css, /\.recap-invite::backdrop\s*\{\s*background: transparent;/);
+    assert.ok(css.lastIndexOf('.sync-content-dialog::backdrop') < css.indexOf('.recap-invite::backdrop'),
+      'the sync backdrop must not dim #recapInvite');
+  }
+  assert.match(css, /\.sync-content-dialog::backdrop\s*\{\s*background: rgba\(0, 0, 0, 0\.5\);/);
+  assert.match(css, /\.plugin-catalog-dialog::backdrop\s*\{\s*background: rgba\(0, 0, 0, 0?\.48\);/);
+});
+
+test('modal glass adds a white sheen in light mode and keeps the dark blur surface', () => {
+  const css = fs.readFileSync(STYLES_PATH, 'utf8');
+  const modal = css.match(/dialog\.content-blur-surface:modal\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.ok(modal.includes('light-dark(rgba(255, 255, 255, 0.12), var(--blur-top))'));
+  assert.ok(modal.includes('light-dark(rgba(255, 255, 255, 0.03), var(--blur-bottom))'));
+  assert.ok(modal.includes('light-dark(rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.72)), var(--blur-fill))'));
+  assert.ok(css.includes('--blur-fill: rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.46))'));
+});
 
 function fixture() {
   const frames = new Map(), listeners = new Map();

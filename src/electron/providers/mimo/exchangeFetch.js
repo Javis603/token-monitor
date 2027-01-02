@@ -1,6 +1,5 @@
 'use strict';
 
-const { ProxyAgent, Socks5ProxyAgent, buildConnector, fetch: undiciFetch } = require('undici');
 const { createOutboundFetch, resolveProxyConfig } = require('../../../shared/outboundFetch');
 
 // Chromium answers with an ordered PAC route list: a direct route or one or
@@ -31,17 +30,19 @@ function parseProxyResolveResults(value) {
 // system/PAC route Chromium resolves. The shared walker enforces HTTPS.
 // `getRoute()` is read per hop because the app proxy setting (networkProxy.js)
 // can change while this process-wide transport lives.
+// Limits setup builds this transport for every user, so undici waits for a request.
 function createMimoExchangeFetch({
   session,
-  fetch: fetchImpl = undiciFetch,
+  fetch: fetchImpl = (url, init) => require('undici').fetch(url, init),
   env = process.env,
   getRoute = () => ({ env, deps: {} }),
   envFetch
 } = {}) {
   const agents = new Map();
-  const connect = buildConnector({});
   const agentFor = ({ kind, proxyUrl }) => {
     if (!agents.has(proxyUrl)) {
+      const { ProxyAgent, Socks5ProxyAgent, buildConnector } = require('undici');
+      const connect = buildConnector({});
       agents.set(proxyUrl, kind === 'socks5' ? new Socks5ProxyAgent(proxyUrl, {
         // The SOCKS dispatcher supplies URL.hostname, whose IPv6 literals
         // retain brackets. Node's socket connector expects a bare address.

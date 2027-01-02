@@ -5,9 +5,9 @@ const { mergedOwnerAccounts } = require('../../limits/ownerAccountSlots');
 // this folder. Reached through providerFetchers() in src/shared/limits/collector.js.
 
 const antigravityOAuth = require('./oauth');
-const { readAntigravityCliQuota } = require('./cliQuota');
+const { endLiveCliBackoff, readLiveCliQuota } = require('./cliQuota');
 const { cliDeviceKey } = require('./cliDeviceKey');
-const { normalizeAntigravityQuotaSource } = require('./quotaSource');
+const { antigravityReadsCli, normalizeAntigravityQuotaSource } = require('./quotaSource');
 const antigravityProbe = require('./probe');
 const { quotaGroupFromLabel } = require('./corePolicy');
 const {
@@ -189,11 +189,19 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
 
   if (quotaSource === 'cli' && scope) return [];
 
-  if (quotaSource === 'cli' || (quotaSource === 'auto' && accounts.length === 0 && !scope)) {
-    const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
+  if (!scope && antigravityReadsCli(quotaSource, accounts)) {
     let cliStatus = 'notConfigured';
     try {
-      const cli = await readCli(deps);
+      const cli = deps.antigravityCliQuota
+        ? await deps.antigravityCliQuota(deps, quotaSource === 'cli')
+        : await readLiveCliQuota(deps);
+      if (Array.isArray(cli)) {
+        const rows = cli.map(snapshot => mapAntigravitySnapshot(snapshot, { nowMs, source: 'cli', deviceId: options.deviceId }));
+        const keys = new Set(rows.map(row => row.accountKey));
+        return rows.concat(previousRows.filter(old => old.provider === 'antigravity'
+          && old.source === 'cli' && old.accountKey && !keys.has(old.accountKey))
+          .map(old => ({ provider: 'antigravity', accountKey: old.accountKey, removed: true })));
+      }
       if (cli) {
         const reading = mapAntigravitySnapshot(cli, { nowMs, source: 'cli', deviceId: options.deviceId });
         const removals = retireLocalSource(reading, 'cli');
@@ -204,11 +212,11 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
       deps.noteLimitFailure?.(error, { source: 'cli' });
       cliStatus = providerStatusFromError(error);
     }
-    const previousCli = previousRows.find(row => row.provider === 'antigravity'
-      && row.source === 'cli' && row.windows?.length);
-    const staleCli = previousCli && { ...previousCli, status: 'unavailable' };
+    const staleRows = previousRows.filter(row => row.provider === 'antigravity'
+      && row.source === 'cli' && row.windows?.length).map(row => ({ ...row, status: 'unavailable' }));
+    const [staleCli] = staleRows;
     if (quotaSource === 'cli') {
-      return staleCli || normalizeLimitProvider({
+      return staleRows.length > 1 ? staleRows : staleCli || normalizeLimitProvider({
         provider: 'antigravity', source: 'cli', status: cliStatus, updatedAt: nowIso(nowMs), windows: []
       });
     }
@@ -301,5 +309,6 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
 
 module.exports = {
   commitAcceptedReading,
+  endLocalBackoff: endLiveCliBackoff,
   fetchAntigravityLimits
 };

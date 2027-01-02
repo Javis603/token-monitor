@@ -5,7 +5,16 @@ const { randomUUID } = require('node:crypto');
 const { statsPatch } = require('./hubDelta');
 const { MAX_UPLOAD_BYTES } = require('./uploadDelta');
 const { mergePeriods } = require('./usage');
-const { FIXED_RANGE_PAGE_BYTES, MAX_DAILY_RANGE_PAGES, MAX_FIXED_RANGE_PAGES, dailyRangeKeys, encodeFixedRangeSnapshot, decodeFixedRangePeriod, fixedRangeRowKey } = require('./fixedRangeSync');
+const {
+  FIXED_RANGE_PAGE_BYTES,
+  MAX_DAILY_RANGE_PAGES,
+  MAX_FIXED_RANGE_PAGES,
+  dailyRangeKeys,
+  encodeFixedRangeSnapshot,
+  decodeFixedRangePeriod,
+  fixedRangeRowKey,
+  sameFixedRangeValue
+} = require('./fixedRangeSync');
 
 /** @typedef {Record<string, any>} JsonRecord */
 /** @typedef {(url: string, options?: RequestInit) => Promise<Response>} RangeFetch */
@@ -22,11 +31,13 @@ function fixedRangeUrl(hubUrl, deviceId) {
 
 /**
  * @param {JsonRecord} record
- * @param {{ syncSessionTitles?: boolean, sessionTitleSyncGeneration?: number }} options
+ * @param {{ syncSessionTitles?: boolean, sessionTitleSyncGeneration?: number, encodeCache?: Map<string, JsonRecord> | null }} options
  */
 function* fixedRangeUploadPages(record, options = {}) {
   const { ranges, pages } = encodeFixedRangeSnapshot(record, {
-    maxPageBytes: FIXED_RANGE_PAGE_BYTES, preserveSessionTitles: options.syncSessionTitles === true
+    maxPageBytes: FIXED_RANGE_PAGE_BYTES,
+    preserveSessionTitles: options.syncSessionTitles === true,
+    cache: options.encodeCache || null
   });
   const maxPages = record.dailySessionPeriods ? MAX_DAILY_RANGE_PAGES : MAX_FIXED_RANGE_PAGES;
   if (Object.keys(ranges).length === 0 || pages.length > maxPages) return;
@@ -58,16 +69,21 @@ function fixedRangeDeltaPages(previous, next) {
     if (!old || offset >= old.pageCount) return page;
     const basePage = old.firstPage + offset;
     const baseRows = /** @type {import('./fixedRangeSync').DetailRow[]} */ (previous[basePage].rows);
+    const { rows: _rows, ...fields } = page;
+    if (page.rows === baseRows) {
+      const delta = { ...fields, delta: { baseRevision: base.revision, basePage, upsert: [], remove: [] } };
+      if (page.rows.length >= 2) return delta;
+      return Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(JSON.stringify(page)) ? delta : page;
+    }
     // Keep references to the acknowledged rows. Holding a second serialized
     // page just to compare one row at a time doubles the temporary storage.
     const oldRows = new Map(baseRows.map(row => [fixedRangeRowKey(row), row]));
     const upsert = [];
     for (const row of page.rows) {
       const key = fixedRangeRowKey(row);
-      if (JSON.stringify(oldRows.get(key)) !== JSON.stringify(row)) upsert.push(row);
+      if (!sameFixedRangeValue(oldRows.get(key), row)) upsert.push(row);
       oldRows.delete(key);
     }
-    const { rows: _rows, ...fields } = page;
     const delta = { ...fields, delta: { baseRevision: base.revision, basePage, upsert, remove: [...oldRows.keys()] } };
     return Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(JSON.stringify(page)) ? delta : page;
   });
@@ -146,7 +162,7 @@ function* dailyRangeRequestBodies(pages) {
  * @param {string} hubUrl
  * @param {JsonRecord} record
  * @param {HeadersInit} headers
- * @param {{ syncSessionTitles?: boolean, sessionTitleSyncGeneration?: number }} options
+ * @param {{ syncSessionTitles?: boolean, sessionTitleSyncGeneration?: number, encodeCache?: Map<string, JsonRecord> | null }} options
  * @param {JsonRecord[]} previous
  * @param {boolean} batchSupported
  * @param {boolean} indexDeltaSupported

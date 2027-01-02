@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { scanOutput } = require('../helpers/engineReports');
 
 const cursorAuth = require('../../src/shared/providers/cursor/auth');
 const { createDeviceRuntime } = require('../../src/shared/usage/deviceRuntime');
@@ -19,7 +20,6 @@ const {
 } = require('../../src/shared/collector');
 const { SYNC_SOURCE_EVENT_MIN_INTERVAL_MS } = require('../../src/shared/selfSyncThrottle');
 const { referencedTerminationOptions } = require('../helpers/referencedTerminationTimers');
-const { withoutWindowedScan } = require('../helpers/tokscaleWithoutWindows');
 
 function nextTurn() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -146,7 +146,7 @@ test('usage replacement waits for an aborted tokscale child to close before spaw
   const collectorPath = require.resolve('../../src/shared/collector');
   const originalSpawn = childProcess.spawn;
   const children = [];
-  childProcess.spawn = withoutWindowedScan(() => {
+  childProcess.spawn = (_bin, args) => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -155,12 +155,12 @@ test('usage replacement waits for an aborted tokscale child to close before spaw
     children.push(child);
     if (children.length > 1) {
       setImmediate(() => {
-        child.stdout.emit('data', JSON.stringify({ entries: [] }));
+        child.stdout.emit('data', scanOutput(args));
         child.emit('close', 0);
       });
     }
     return child;
-  });
+  };
   delete require.cache[collectorPath];
 
   let runtime = null;
@@ -201,115 +201,12 @@ test('usage replacement waits for an aborted tokscale child to close before spaw
   }
 });
 
-test('usage replacement abandons its wait for a shared capability probe without cancelling the probe', async () => {
-  const childProcess = require('node:child_process');
-  const collectorPath = require.resolve('../../src/shared/collector');
-  const originalSpawn = childProcess.spawn;
-  const calls = [];
-  let helpChild = null;
-  let helpClosed = false;
-
-  function closingChild(code, stdout = '', stderr = '') {
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = { end() {} };
-    child.kill = () => true;
-    setImmediate(() => {
-      if (stdout) child.stdout.emit('data', stdout);
-      if (stderr) child.stderr.emit('data', stderr);
-      child.emit('close', code);
-    });
-    return child;
-  }
-
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
-    calls.push(args);
-    if (args.includes('--help')) {
-      helpChild = new EventEmitter();
-      helpChild.stdout = new EventEmitter();
-      helpChild.stderr = new EventEmitter();
-      helpChild.stdin = { end() {} };
-      helpChild.kill = () => true;
-      return helpChild;
-    }
-    const clientIndex = args.indexOf('--client');
-    const requested = clientIndex === -1 ? '' : args[clientIndex + 1];
-    if (requested.split(',').includes('dsh')) {
-      return closingChild(2, '', "error: invalid value 'dsh' for --client");
-    }
-    return closingChild(0, JSON.stringify({ entries: [] }));
-  });
-  delete require.cache[collectorPath];
-
-  let runtime = null;
-  try {
-    const fresh = require(collectorPath);
-    const usageOptions = {
-      clients: 'claude,dsh',
-      allTimeSince: '2024-01-01',
-      commandTimeoutMs: 5000,
-      deviceId: 'shared-capability-probe-barrier-test',
-      agentVersion: 'test',
-      historyEnabled: false,
-      dailyHistoryArchiveEnabled: false,
-      projectsEnabled: false,
-      wslScanEnabled: false,
-      watchEnabled: false,
-      anchorPersistenceEnabled: false
-    };
-    runtime = createDeviceRuntime({ usageOptions }, {
-      createUsageRuntime: (next) => fresh.startCollector({
-        ...next, pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} }
-      }),
-      createLimitsRuntime: () => ({ stop() {} })
-    });
-    await waitFor(() => helpChild !== null);
-
-    const callsBeforeReplacement = calls.length;
-    assert.equal(runtime.reconfigureUsage({ ...usageOptions, clients: 'claude' }), true);
-    await waitFor(() => calls.length > callsBeforeReplacement);
-    assert.ok(
-      calls.slice(callsBeforeReplacement).some((args) => args.includes('--client') && args[args.indexOf('--client') + 1] === 'claude'),
-      'replacement collection starts before the no-longer-needed shared probe settles'
-    );
-
-    const helpProbesBeforeClose = calls.filter((args) => args.includes('--help')).length;
-    helpChild.stdout.emit('data', '--client [possible values: claude]');
-    helpChild.emit('close', 0);
-    helpClosed = true;
-    // The probe settles only after its empty fork-only scan closes too (see
-    // forkOnlyClientsAccepted in collector.js).
-    await waitFor(() => calls.some((args) => args.includes('--home')));
-    for (let turn = 0; turn < 3; turn += 1) await nextTurn();
-
-    const callsBeforeCacheCheck = calls.length;
-    await fresh.collectUsageOnce({
-      clients: 'claude,dsh',
-      allTimeSince: '2024-01-01',
-      commandTimeoutMs: 5000,
-      deviceId: 'shared-capability-probe-cache-test',
-      agentVersion: 'test',
-      limitsEnabled: false
-    });
-    const cacheCheckCalls = calls.slice(callsBeforeCacheCheck);
-    assert.equal(calls.filter((args) => args.includes('--help')).length, helpProbesBeforeClose, 'detached probe still populates the shared cache');
-    assert.ok(cacheCheckCalls.every((args) => !args.includes('--help')));
-    assert.ok(cacheCheckCalls.every((args) => args[args.indexOf('--client') + 1] === 'claude'));
-  } finally {
-    runtime?.stop();
-    if (helpChild && !helpClosed) helpChild.emit('close', 0);
-    childProcess.spawn = originalSpawn;
-    delete require.cache[collectorPath];
-  }
-});
-
 test('timed-out tokscale remains the replacement barrier through forced termination', async () => {
   const childProcess = require('node:child_process');
   const collectorPath = require.resolve('../../src/shared/collector');
   const originalSpawn = childProcess.spawn;
   const children = [];
-  childProcess.spawn = withoutWindowedScan(() => {
+  childProcess.spawn = (_bin, args) => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -319,12 +216,12 @@ test('timed-out tokscale remains the replacement barrier through forced terminat
     children.push(child);
     if (children.length > 1) {
       setImmediate(() => {
-        child.stdout.emit('data', JSON.stringify({ entries: [] }));
+        child.stdout.emit('data', scanOutput(args));
         child.emit('close', 0);
       });
     }
     return child;
-  });
+  };
   delete require.cache[collectorPath];
 
   let runtime = null;
@@ -333,7 +230,7 @@ test('timed-out tokscale remains the replacement barrier through forced terminat
     const usageOptions = {
       clients: 'claude',
       allTimeSince: '2024-01-01',
-      commandTimeoutMs: 1,
+      allTimeTimeoutMs: 1,
       deviceId: 'timeout-close-barrier-test',
       agentVersion: 'test',
       historyEnabled: false,
@@ -372,7 +269,7 @@ test('unconfirmed forced termination releases the replacement barrier with a dia
   const collectorPath = require.resolve('../../src/shared/collector');
   const originalSpawn = childProcess.spawn;
   const children = [];
-  childProcess.spawn = withoutWindowedScan(() => {
+  childProcess.spawn = (_bin, args) => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -382,12 +279,12 @@ test('unconfirmed forced termination releases the replacement barrier with a dia
     children.push(child);
     if (children.length > 1) {
       setImmediate(() => {
-        child.stdout.emit('data', JSON.stringify({ entries: [] }));
+        child.stdout.emit('data', scanOutput(args));
         child.emit('close', 0);
       });
     }
     return child;
-  });
+  };
   delete require.cache[collectorPath];
 
   const diagnostics = [];
@@ -397,7 +294,7 @@ test('unconfirmed forced termination releases the replacement barrier with a dia
     const usageOptions = {
       clients: 'claude',
       allTimeSince: '2024-01-01',
-      commandTimeoutMs: 1,
+      allTimeTimeoutMs: 1,
       subprocessTerminationOptions: referencedTerminationOptions({ graceMs: 1, closeGraceMs: 1 }),
       deviceId: 'unconfirmed-close-barrier-test',
       agentVersion: 'test',
@@ -510,7 +407,7 @@ test('native Antigravity cancellation releases the claim without publishing fail
   let syncSpawns = 0;
   let killed = 0;
   let firstSyncChild = null;
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     const child = new EventEmitter();
     child.pid = 42420 + syncSpawns;
     child.stdout = new EventEmitter();
@@ -523,7 +420,7 @@ test('native Antigravity cancellation releases the claim without publishing fail
       if (syncSpawns > 1) setImmediate(() => child.emit('close', 0));
     }
     return child;
-  });
+  };
   delete require.cache[collectorPath];
 
   try {
@@ -672,7 +569,7 @@ test('native Antigravity timeout remains pending until the child closes', async 
   fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
   const syncLockPath = path.join(home, 'sync.lock');
   let syncChild = null;
-  childProcess.spawn = withoutWindowedScan(() => {
+  childProcess.spawn = () => {
     const child = new EventEmitter();
     child.pid = 42520;
     child.stdout = new EventEmitter();
@@ -683,7 +580,7 @@ test('native Antigravity timeout remains pending until the child closes', async 
     fs.writeFileSync(syncLockPath, `${child.pid} ${Math.floor(Date.now() / 1000)}\n`);
     syncChild = child;
     return child;
-  });
+  };
   delete require.cache[collectorPath];
 
   try {
@@ -730,7 +627,7 @@ test('native Antigravity reports and settles an unconfirmed forced termination',
   fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
   const syncLockPath = path.join(home, 'sync.lock');
   let syncChild = null;
-  childProcess.spawn = withoutWindowedScan(() => {
+  childProcess.spawn = () => {
     const child = new EventEmitter();
     child.pid = 42620;
     child.stdout = new EventEmitter();
@@ -741,7 +638,7 @@ test('native Antigravity reports and settles an unconfirmed forced termination',
     fs.writeFileSync(syncLockPath, `${child.pid} ${Math.floor(Date.now() / 1000)}\n`);
     syncChild = child;
     return child;
-  });
+  };
   delete require.cache[collectorPath];
 
   try {
@@ -779,4 +676,33 @@ test('native Antigravity reports and settles an unconfirmed forced termination',
     delete require.cache[collectorPath];
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('an Antigravity waiter can cancel independently and a replacement retries after owner cancellation', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-antigravity-join-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
+  const { createAntigravitySelfSync } = require('../../src/shared/providers/antigravity/selfSync');
+  const { createSelfSyncThrottle } = require('../../src/shared/selfSyncThrottle');
+  const selfSyncThrottle = createSelfSyncThrottle();
+  const { maybeSyncAntigravity } = createAntigravitySelfSync({ selfSyncThrottle });
+  const finish = Promise.withResolvers();
+  const owner = new AbortController();
+  const waiter = new AbortController();
+  const run = t.mock.fn(async () => {});
+  const sync = options => maybeSyncAntigravity('antigravity', null, home, { minIntervalMs: 0, run, ...options });
+  const first = sync({ signal: owner.signal, run: () => finish.promise });
+  const waiting = sync({ signal: waiter.signal });
+  waiter.abort(new Error('waiter cancelled'));
+  await assert.rejects(waiting, /waiter cancelled/);
+  assert.equal(selfSyncThrottle.syncStatus('antigravity').state, 'pending');
+
+  const replacement = sync();
+  owner.abort(new Error('owner cancelled'));
+  assert.equal(run.mock.callCount(), 0);
+  finish.resolve();
+  await assert.rejects(first, /owner cancelled/);
+  assert.equal(await replacement, true);
+  assert.equal(run.mock.callCount(), 1);
+  assert.equal(selfSyncThrottle.syncStatus('antigravity').state, 'ok');
 });

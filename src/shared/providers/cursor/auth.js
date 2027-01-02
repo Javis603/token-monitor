@@ -223,7 +223,7 @@ function runTokscaleSubcommand(args, {
 } = {}) {
   if (signal?.aborted) return Promise.reject(abortReason(signal, 'Cursor sync aborted'));
   return new Promise((resolve, reject) => {
-    const tokscaleCommand = resolveTokscaleCommand || require('../../collector').tokscaleCommand;
+    const tokscaleCommand = resolveTokscaleCommand || require('../../engine/cliAdapter').tokscaleCommand;
     const { bin, prefixArgs, env } = tokscaleCommand();
     // The macOS import starts `security`. Cancel both processes together so
     // a pending Keychain request cannot outlive the import.
@@ -417,9 +417,13 @@ function readCursorDesktopSignIn(options = {}) {
 
 // Local to the device, never carried in settings sync or sent to a renderer.
 // A successful import authorizes future changes. An unchanged ciphertext can
-// reuse the saved account without asking Keychain again, even after a restart.
-function consentPath(options) {
-  return path.join(path.dirname(credentialsPath(options.home)), 'token-monitor-cursor-keychain.json');
+// reuse the saved account without decrypting again, even after a restart.
+/** @param {{home?: string, platform?: string}} [options] */
+function consentPath({ home, platform = process.platform } = {}) {
+  if (platform !== 'darwin' && platform !== 'win32') return null;
+  // Preserve existing macOS consent and require a separate opt-in on Windows.
+  const filename = platform === 'darwin' ? 'token-monitor-cursor-keychain.json' : 'token-monitor-cursor-windows-desktop.json';
+  return path.join(path.dirname(credentialsPath(home)), filename);
 }
 
 function desktopDigest(value) {
@@ -429,9 +433,10 @@ function desktopDigest(value) {
 // Only Electron main writes this record. Readers bind it to the saved
 // account's creation time so a removed and re-added cookie cannot revive it.
 function keychainConsent(options = {}) {
-  if ((options.platform || process.platform) !== 'darwin') return null;
+  const file = consentPath(options);
+  if (!file) return null;
   try {
-    const { accountId, createdAt, digest } = JSON.parse(fs.readFileSync(consentPath(options), 'utf8'));
+    const { accountId, createdAt, digest } = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (typeof accountId !== 'string' || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return null;
     const account = listAccounts(options).find(item => item.id === accountId);
     return account && account.createdAt === createdAt ? { accountId, digest } : null;

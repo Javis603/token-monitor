@@ -1594,3 +1594,16 @@ test('Home lists Antigravity disabled grouped lanes without a meter, like the Li
   assert.deepEqual(homeLimitAccounts([{ providerId: 'antigravity', windows }], 3, { compact: true })[0].windows.map((window) => window.label), ['Gemini 5-hour']);
   assert.deepEqual(homeLimitAccounts([{ providerId: 'codex', windows }])[0].windows.map((window) => window.label), ['Gemini 5-hour']);
 });
+
+test('Vercel keeps unmetered credits amount-only without inferring balance percentages', () => {
+  const { buildQuotaAccounts } = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const wallet = { kind: 'billing', metric: 'credits', limitId: 'vercel-gateway-balance', label: 'Gateway Credits', currency: 'USD', remaining: 0, showMeter: false };
+  const pass = { kind: 'billing', metric: 'credits', limitId: 'vercel-token-pass', label: 'Token Pass', currency: 'USD', remaining: 12.34, showMeter: false };
+  for (const [windows, expected] of [[[pass, wallet], [100, null]], [[{ ...pass, showMeter: true, remainingPercent: 72 }, wallet], [72, 72]]]) {
+    const row = { provider: 'vercel', status: 'ok', windows };
+    for (const account of [
+      homeLimitAccountsForProviders({ providers: [row], providerOptions: [{ id: 'vercel' }] })[0],
+      buildQuotaAccounts({ limits: { providers: [row] } }, { limitProviders: 'vercel' })[0]
+    ]) assert.deepEqual([account.lowestRemaining, account.windows[0].remainingPercent, account.windows[1].remainingPercent], [...expected, null]);
+  }
+});

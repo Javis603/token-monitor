@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="../styles.css" />
     <link rel="stylesheet" href="../pluginViews.css" />
     <link rel="stylesheet" href="dashboard.css" />
+    <link rel="stylesheet" href="../leaderboardReplay.css" />
     <link rel="stylesheet" href="recap/recap.css" />
     <script src="../../../shared/clientCatalog.js"></script>
     <script src="../../../shared/vendorPresentation.js"></script>
@@ -29,6 +30,7 @@
             <button id="activityTab" type="button" class="dash-tab active" data-tab="activity" data-i18n="dashboard.tab.activity">Overview</button>
             <button id="trendsTab" type="button" class="dash-tab" data-tab="trends" data-i18n="dashboard.tab.trends">Trends</button>
             <button id="subscriptionsTab" type="button" class="dash-tab" data-tab="subscriptions" data-i18n="dashboard.tab.subscriptions">Subscriptions</button>
+            <button id="systemTab" type="button" class="dash-tab hidden" data-tab="system" data-i18n="system.tab">System</button>
             <button id="leaderboardTab" type="button" class="dash-tab hidden" data-tab="leaderboard" data-i18n="views.leaderboard">Leaderboard</button>
             <button id="recapTab" type="button" class="dash-tab" data-tab="recap" data-i18n="dashboard.tab.recap">Recap</button>
             <button id="dashPluginMore" type="button" class="dash-tab hidden" popovertarget="dashPluginMenu" data-i18n-aria-label="settings.edgeDock.moreOptions">⋯</button>
@@ -39,6 +41,7 @@
           <button id="refreshBtn" type="button" class="icon-button refresh-button" aria-label="Refresh"><span class="refresh-button-icon" aria-hidden="true"></span><span class="refresh-button-spinner" aria-hidden="true"></span></button>
           <button id="dashSettingsTrigger" type="button" class="icon-button settings-icon-button dash-settings-trigger" popovertarget="dashSettings" aria-label="Dashboard settings"></button>
           <button id="minBtn" type="button" class="icon-button" aria-label="Minimize">−</button>
+          <button id="maximizeBtn" type="button" class="icon-button" aria-label="Maximize" hidden></button>
           <button id="closeBtn" type="button" class="icon-button" aria-label="Close">×</button>
         </div>
       </header>
@@ -197,6 +200,7 @@
                   </div>
                 </div>
                 <div id="dashTopology" class="dash-topo-wrap"></div>
+                <button id="dashTopologyToggle" type="button" class="dash-topo-toggle hidden" aria-controls="dashTopology" aria-expanded="false"></button>
                 <div id="dashSkylineStage" class="dash-skyline-stage hidden">
                   <span id="dashSkylineKeyboardHint" hidden data-i18n="dashboard.skyline.keyboard">Arrow keys orbit. Shift and arrows pan. Plus and minus zoom. Zero resets the camera.</span>
                   <div id="dashSkylineCanvasHost" class="dash-skyline-canvas-host"></div>
@@ -313,6 +317,7 @@
             </section>
           </section>
 
+          <section id="systemPane" class="dash-pane hidden"></section>
           <section id="subscriptionsPane" class="dash-pane hidden" data-i18n-aria-label="dashboard.tab.subscriptions" aria-label="Subscriptions"></section>
           <section id="recapPane" class="dash-pane dash-recap-pane hidden"></section>
 
@@ -320,6 +325,7 @@
             <div id="leaderboardHeadline" class="dash-glass-card dash-leaderboard-hero"></div>
             <div id="leaderboardPeriods" class="seg" role="group" data-i18n-aria-label="dashboard.period.label" aria-label="Period">
               <button type="button" class="seg-btn" data-scope="day" data-i18n="dashboard.period.today">DAY</button>
+              <button type="button" class="seg-btn" data-scope="yesterday" data-i18n="dashboard.period.yesterday">YDAY</button>
               <button type="button" class="seg-btn" data-scope="week" data-i18n="dashboard.period.week">WEEK</button>
               <button type="button" class="seg-btn" data-scope="month" data-i18n="dashboard.period.month">MONTH</button>
               <button type="button" class="seg-btn" data-scope="all" data-i18n="dashboard.period.allTime">TOTAL</button>
@@ -380,7 +386,6 @@
     <script src="../../tokenNumberAnimation.js"></script>
     <script src="../usageCharts.js"></script>
     <script src="../rowNumberMotion.js"></script>
-    <script src="../leaderboardView.js"></script>
     <script src="../liveRateCard.js"></script>
     <script src="../i18n.js"></script>
     <script src="../../../shared/currency.js"></script>
@@ -391,6 +396,9 @@
     <script src="../glassRendering.js"></script>
     <script src="../contentBlur.js"></script>
     <script src="../selectControl.js"></script>
+    <script src="../helpPopover.js"></script>
+    <script src="../leaderboardReplay.js"></script>
+    <script src="../leaderboardView.js"></script>
     <script src="../appearanceColorPicker.js"></script>
     <script src="../appSelects.js"></script>
     <script src="../verticalDragSort.js"></script>
@@ -419,8 +427,11 @@
     <script src="recap/story.js"></script>
     <script src="recap/card.js"></script>
     <script src="recap/view.js"></script>
+    <script src="windowControls.js"></script>
+    <script src="heightMotion.js"></script>
     <script src="activitySkyline3d.js"></script>
     <script src="topologyBeams.js"></script>
+    <script src="topologyMotion.js"></script>
     <script src="dashboard.js"></script>
   </body>
 </html>

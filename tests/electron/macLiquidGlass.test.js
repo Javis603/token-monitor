@@ -68,6 +68,7 @@ function bridge(arch, { failAt, mainThread = true, available = true, pathSupport
               if (target === 'CAGradientLayer') return 70;
               if (target === 'CAShapeLayer') return 80;
               if (target === 40) return 41;
+              if (target === 50) return 51;
               throw new Error(`unexpected layer ${target}`);
             case 'CGColor': assert.equal(target, 60); return 61;
             case 'array': assert.equal(target, 'NSMutableArray'); return 90;
@@ -77,8 +78,8 @@ function bridge(arch, { failAt, mainThread = true, available = true, pathSupport
               assert.equal(result, structs.TokenMonitorGlassRect);
               assert.deepEqual(Array.from(args), ['uintptr_t', 'uintptr_t']);
               return bounds;
-            case 'alloc': assert.equal(target, 'NSGlassEffectView'); return 40;
-            case 'init': assert.equal(target, 40); return 40;
+            case 'alloc': assert.ok(['NSGlassEffectView', 'NSView'].includes(target)); return target === 'NSView' ? 50 : 40;
+            case 'init': assert.ok(target === 40 || target === 50); return target;
             case 'stringWithUTF8String:': return parameters[0];
             case 'appearanceNamed:': return parameters[0];
             default: return undefined;
@@ -202,6 +203,29 @@ for (const arch of ['arm64', 'x64']) {
       [[40, 'removeFromSuperview'], [40, 'release']]);
   });
 }
+
+test('beside system buttons a Regular tint is laid over the glass and never overrides the window appearance', () => {
+  const native = bridge('arm64');
+  const glass = native.create({ systemButtons: true });
+  const last = (target, selector) => native.calls().filter(call => call.target === target && call.selector === selector).at(-1)?.parameters;
+  assert.deepEqual(native.calls().filter(call => call.selector === 'addSubview:positioned:relativeTo:').map(call => call.parameters),
+    [[50, -1, 0], [40, -1, 0]]);
+  glass.update({ dark: true, radius: 14, style: 'regular', tintOpacity: 0.2 });
+  assert.deepEqual(last(51, 'setBackgroundColor:'), [61]);
+  assert.deepEqual(last(40, 'setTintColor:'), [0]);
+  assert.equal(native.calls().some(call => call.selector === '_setForceMainAppearance:'), false);
+
+  glass.update({ dark: true, radius: 14, style: 'clear', tintOpacity: 0.2 });
+  assert.deepEqual(last(51, 'setBackgroundColor:'), [0]);
+  assert.deepEqual(last(40, 'setTintColor:'), [60]);
+  assert.deepEqual(last(20, '_setForceMainAppearance:'), [1]);
+
+  glass.update({ dark: true, radius: 14, style: 'regular', tintOpacity: 0 });
+  assert.deepEqual(last(51, 'setBackgroundColor:'), [0]);
+  assert.deepEqual(last(20, '_setForceMainAppearance:'), [0]);
+  glass.dispose();
+  assert.deepEqual(native.calls().filter(call => call.selector === 'release').map(call => call.target), [50, 40]);
+});
 
 test('Clear restores only the window appearance override it owns on disable', () => {
   for (const initialForceAppearance of [false, true]) {

@@ -45,7 +45,7 @@ function syncNativeMaterialVisibility(win, options, platform = process.platform,
   if (!win || win.isDestroyed?.()) return;
   const entry = entryFor(win);
   const {
-    enabled, opaque, liquidGlass = false, style = 'regular', tintOpacity, tintBackground, colorScheme, reducedTransparency: systemReduced = false, highContrast = false, dark = true, radius = 14, shape
+    enabled, opaque, liquidGlass = false, style = 'regular', tintOpacity, tintBackground, colorScheme, reducedTransparency: systemReduced = false, highContrast = false, dark = true, radius = 14, shape, systemButtons = false
   } = typeof options === 'boolean' ? { enabled: options } : (options || {});
   const resolvedScheme = colorScheme ?? (dark ? 'dark' : 'light');
   if (platform !== 'darwin') {
@@ -75,7 +75,7 @@ function syncNativeMaterialVisibility(win, options, platform = process.platform,
   if (wantsGlass && supported && !entry.failed) {
     try {
       setVibrancy(null);
-      if (!entry.glass) entry.glass = (deps.createGlass || createMacLiquidGlass)(win, { shaped: Boolean(shape) });
+      if (!entry.glass) entry.glass = (deps.createGlass || createMacLiquidGlass)(win, { shaped: Boolean(shape), ...(systemButtons ? { systemButtons } : {}) });
       entry.glass.update({ dark, radius, style, tintOpacity, ...(tintBackground ? { tintBackground } : {}), ...(shape ? { shape } : {}) });
     } catch (error) {
       entry.failed = error.message;

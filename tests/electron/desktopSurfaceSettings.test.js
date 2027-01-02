@@ -45,6 +45,21 @@ test('only saved settings can supply native display placements and a floating po
   assert.deepEqual(edited, { ...saved, edgeDockOffset: 0.9 });
 });
 
+test('an edge dock that was never moved has no saved offset, also when an earlier version filled in 0.3', () => {
+  const load = (/** @type {any} */ value, side = 'right') => normalizeEdgeDockPreferences({ edgeDockOffset: value, edgeDockSide: side }).edgeDockOffset;
+  assert.equal(desktopSettings().edgeDockOffset, null);
+  for (const value of [undefined, null, '', 'x', 0.3]) assert.equal(load(value), null, String(value));
+  assert.equal(load(0.3, 'left'), null);
+  for (const value of [0, 0.31, 1]) assert.equal(load(value), value);
+  // Earlier versions had no top or bottom edge, so there 0.3 is where it was dropped.
+  for (const side of ['top', 'bottom']) {
+    assert.equal(load(0.3, side), 0.3);
+    assert.equal(load(null, side), null);
+  }
+  const dropped = Object.freeze({ edgeDockOffset: 0.3, edgeDockSide: 'left' });
+  assert.equal(normalizeEdgeDockPreferences(dropped, { edgeDockHaptic: false }).edgeDockOffset, 0.3, 'an edit is not a load');
+});
+
 test('a side selection targets the new display mode and preserves the other mode', () => {
   const single = normalizeEdgeDockPreferences({ edgeDockSide: 'left', edgeDockFloatingX: 0.6 });
   const all = normalizeEdgeDockPreferences(single, { edgeDockAllDisplays: true, edgeDockSide: 'right' });
@@ -82,4 +97,15 @@ test('Notch and Edge Dock keep their own material and scale preferences', () => 
   const edited = normalizeEdgeDockPreferences(dock, { edgeDockMacBackdrop: 'transparent', edgeDockWindowsBackdrop: 'mica' });
   assert.equal(edited.edgeDockMacBackdrop, 'transparent');
   assert.equal(edited.edgeDockWindowsBackdrop, 'inherit');
+});
+
+test('all four edges survive saving in both display modes, and older saves keep theirs', () => {
+  for (const side of ['left', 'right', 'top', 'bottom']) {
+    const single = normalizeEdgeDockPreferences({ edgeDockSide: 'right', edgeDockFloatingX: 0.4 }, { edgeDockSide: side });
+    assert.deepEqual([single.edgeDockSide, single.edgeDockFloatingX], [side, null]);
+    assert.deepEqual(edgeDockMenuPatch({ edgeDockAllDisplays: true }, { edgeDockSide: side }), { edgeDockAllDisplaysSide: side });
+    const saved = { 7: { side, offset: 0.25, floatingX: null } };
+    assert.deepEqual(normalizeEdgeDockPreferences({ edgeDockDisplayPlacements: saved }).edgeDockDisplayPlacements, saved);
+  }
+  assert.equal(normalizeEdgeDockPreferences({ edgeDockSide: 'middle' }).edgeDockSide, 'right');
 });

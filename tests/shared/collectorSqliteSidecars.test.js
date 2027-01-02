@@ -25,6 +25,7 @@ const sources = [
   ['devin', '.local/share/devin/cli/sessions.db'],
   ['openclaw', '.openclaw/agents/main/agent/openclaw-agent.sqlite'],
   ['opencode', '.local/share/opencode/opencode.db'],
+  ['pi', '.local/share/pi/pis/default/workers/session/store.sqlite'],
   ['mimo', '.local/share/mimocode/mimocode.db'],
   ['qoder', 'Library/Application Support/com.qoder.stable/sessionMigration.sqlite']
 ];

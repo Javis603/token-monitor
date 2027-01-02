@@ -7,6 +7,7 @@ const test = require('node:test');
 
 const { addableLimitProviders, createEdgeDockComposer } = require('../../src/electron/renderer/edgeDock/composer');
 const itemsApi = require('../../src/electron/renderer/edgeDock/items');
+const presentationApi = require('../../src/electron/renderer/edgeDock/presentation');
 const { limitWindowLabel, mimoProductLabel, mimoAccountGroups } = require('../../src/shared/limits/windowLabels');
 const accountIdentity = require('../../src/electron/renderer/accountIdentity');
 const { translate } = require('../../src/electron/renderer/i18n');
@@ -383,6 +384,65 @@ test('a row hidden from the provider card is not offered as a new pin, but an ex
   }
 });
 
+test('the add menu groups unpinned system monitors separately from usage', () => {
+  const previous = global.document;
+  global.document = { createElement: tag => new Element(tag), activeElement: null };
+  try {
+    const metrics = ['sysCpu', 'sysRam', 'sysGpu', 'sysNet', 'sysDisk', 'sysStorage', 'sysFleet'];
+    const all = node => [node, ...node.children.flatMap(all)];
+    for (const pinned of [0, 1, metrics.length]) {
+      let systemMonitorEnabled = true;
+      const root = new Element('div');
+      const edgeDockItems = metrics.slice(0, pinned).map(metric => ({ type: 'stat', metric }));
+      const composer = createEdgeDockComposer({
+        root, itemsApi, t: key => key,
+        presentationApi: { connectedLimitProviders: () => [] },
+        getSettings: () => ({ edgeDockItems, systemMonitorEnabled }), getStats: () => ({}),
+        createRowDrag: () => ({ deferRender: () => false })
+      });
+      composer.render();
+      all(root).find(n => n.className === 'edge-dock-composer-add').listeners.click();
+      const groups = all(root).filter(n => n.className === 'edge-dock-composer-menu-group');
+      const entries = key => groups.find(g => g.firstChild.textContent === key)
+        ?.children.slice(1).map(option => option.firstChild.textContent);
+      assert.deepEqual(entries('system.system'), pinned === metrics.length ? undefined : metrics.slice(pinned));
+      const usage = entries('settings.edgeDock.addUsage');
+      assert.ok(usage.includes('edgeDock.period.cacheHit'));
+      assert.ok(!usage.some(label => metrics.includes(label)));
+      systemMonitorEnabled = false;
+      composer.render();
+      assert.ok(!all(root).some(n => n.textContent === 'system.system' || metrics.includes(n.textContent) || n.dataset.itemId?.startsWith('stat:sys')));
+      const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
+      assert.deepEqual(buildEdgeDockCells({}, { items: edgeDockItems }), []);
+      assert.deepEqual(buildEdgeDockCells({}, { items: edgeDockItems, systemMonitorEnabled: true }).map(cell => cell.metric), metrics.slice(0, pinned));
+    }
+  } finally { global.document = previous; }
+});
+
+test('the All devices item keeps its pin when a legacy card layout is present', () => {
+  const previous = global.document;
+  global.document = { createElement: tag => new Element(tag), activeElement: null };
+  try {
+    const root = new Element('div');
+    const settings = { systemMonitorEnabled: true, edgeDockItems: [{ type: 'stat', metric: 'sysFleet', fleetLayout: 'detailed' }] };
+    const all = node => [node, ...node.children.flatMap(all)];
+    const composer = createEdgeDockComposer({
+      root, itemsApi, presentationApi, t: key => key,
+      getSettings: () => settings, getStats: () => ({}),
+      createRowDrag: () => ({ deferRender: () => false })
+    });
+    composer.render();
+    all(root).find(node => node.dataset.itemId === 'stat:sysFleet').listeners.click();
+    assert.equal(all(root).some(node => node.type === 'radio'), false);
+    assert.deepEqual(itemsApi.normalizeEdgeDockItems(settings.edgeDockItems), [{ type: 'stat', metric: 'sysFleet' }]);
+    assert.deepEqual(presentationApi.buildEdgeDockCells({}, { items: settings.edgeDockItems, systemMonitorEnabled: true }), [
+      { id: 'stat:sysFleet', kind: 'stat', metric: 'sysFleet', available: true }
+    ]);
+  } finally {
+    global.document = previous;
+  }
+});
+
 test('Refresh can be added and removed without freezing automatic providers or changing readout order', () => {
   const previousDocument = global.document;
   global.document = { createElement: (tag) => new Element(tag), activeElement: null };
@@ -488,6 +548,7 @@ test('Notch refresh action uses the shared composer without changing side settin
     const find = cls => all(root).find(n => n.className === cls);
     composer.render(); assert.equal(all(root).some(n => n.dataset.itemId === 'action:refresh'), false);
     find('edge-dock-composer-add').listeners.click();
+    assert.ok(!all(root).some(n => n.textContent === 'system.system'));
     all(root).find(n => n.className === 'edge-dock-composer-menu-option'
       && n.children.some(c => c.textContent === 'settings.common.refresh')).listeners.click();
     assert.deepEqual(saves.at(-1), { notchRefreshEnabled: true });
@@ -559,7 +620,7 @@ test('app-wired composer preserves account edits while asynchronous settings wri
   global.document = { createElement: (tag) => new Element(tag), activeElement: null };
   try {
     const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-    const factory = app.slice(app.indexOf('function createDockItemsComposer('), app.indexOf('\nconst edgeDockComposer ='));
+    const factory = app.slice(app.indexOf('function createDockItemsComposer('), app.indexOf('\nlet edgeDockComposer,'));
     const saveSource = app.slice(app.indexOf('async function saveSettings('), app.indexOf('\n// The resolved settings of a write'));
     const state = { settings: { edgeDockItems: [{ type: 'limit', provider: 'thirdparty', accountMode: 'specific', accountKey: 'a' }] },
       stats: { limits: { providers: ['a', 'b'].map((accountKey) => ({ provider: 'thirdparty', accountKey, accountName: accountKey })) } } };

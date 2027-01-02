@@ -212,7 +212,6 @@
    *   width: number,
    *   rate: number,
    *   delay: number,
-   *   vis: number
    * }} BeamEdge
    */
 
@@ -356,7 +355,7 @@
       ctx.globalCompositeOperation = dark ? 'lighter' : 'source-over';
       const cycle = timeMs / durationMs;
       for (const edge of edges) {
-        const alpha = edge.vis * edgeAlpha(edge.id);
+        const alpha = edgeAlpha(edge.id);
         if (alpha <= 0.01) continue;
         ctx.globalAlpha = alpha;
         drawEdge(edge, cycle - edge.delay);
@@ -403,9 +402,11 @@
 
     function destroy() {
       destroyed = true;
-      stop(true);
+      stop();
       observer?.disconnect();
       edges = [];
+      // Resetting the size frees the bitmap even while the canvas stays mounted.
+      canvas.width = canvas.height = 0;
     }
 
     return { canvas, update, stop, destroy, draw };

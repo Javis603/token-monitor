@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 298 148" fill="none">
+  <defs>
+    <radialGradient id="glow">
+      <stop stop-color="#55baff" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#2384fa" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="first" x2="0" y2="1">
+      <stop stop-color="#7cceff"/>
+      <stop offset=".22" stop-color="#409ff0" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#2065bb" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="side" x2="0" y2="1">
+      <stop stop-color="#70b7ec"/>
+      <stop offset=".4" stop-color="#3384d2" stop-opacity=".66"/>
+      <stop offset="1" stop-color="#186bb5" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#d6f5ff"/>
+      <stop offset="1" stop-color="#7fcbff" stop-opacity="0"/>
+    </linearGradient>
+    <rect id="tile" width="6" height="6" rx="1.5" fill="#75c5ff"/>
+    <pattern id="heat" width="40" height="32" patternUnits="userSpaceOnUse">
+      <use href="#tile" x="8" opacity=".15"/><use href="#tile" x="24" opacity=".3"/>
+      <use href="#tile" y="8" opacity=".3"/><use href="#tile" x="16" y="8" opacity=".6"/>
+      <use href="#tile" x="32" y="8" opacity=".3"/><use href="#tile" x="8" y="16" opacity=".45"/>
+      <use href="#tile" x="16" y="16" opacity=".15"/><use href="#tile" x="24" y="16" opacity=".26"/>
+      <use href="#tile" y="24" opacity=".56"/><use href="#tile" x="24" y="24" opacity=".2"/>
+      <use href="#tile" x="32" y="24" opacity=".8"/>
+    </pattern>
+    <mask id="fade" mask-type="alpha">
+      <ellipse cx="149" cy="76" rx="155" ry="52" fill="url(#glow)"/>
+    </mask>
+    <path id="spark" d="M0-6Q.5-.5 5 0 .5.5 0 6-.5.5-5 0-.5-.5 0-6" fill="#dcf6ff"/>
+    <g id="bot">
+      <circle r="18" fill="#153454" stroke="currentColor" stroke-width="1.2"/>
+      <circle r="15.5" fill="#224c73"/>
+      <rect x="-11" y="-6" width="22" height="15" rx="5" fill="currentColor"/>
+      <rect x="-8.5" y="-3" width="17" height="9" rx="4" fill="#163556"/>
+    </g>
+    <g id="step">
+      <path d="M-26 0l6-6h38l8 6" fill="#b3ddff" opacity=".65"/>
+      <path d="M-27 50V2Q-27 0-25 0h50q2 0 2 2v48" fill="url(#side)" stroke="url(#edge)"/>
+    </g>
+  </defs>
+  <ellipse cx="149" cy="77" rx="149" ry="75" fill="url(#glow)"/>
+  <rect width="298" height="148" fill="url(#heat)" mask="url(#fade)"/>
+  <path stroke="#a1deff" stroke-width="1.7" stroke-linecap="round" opacity=".68"
+        d="M31 67h0M58 37h0M48 92h0M99 29h0M112 51h0M83 110h0M210 40h0M239 58h0M162 103h0M265 62h0M183 69h0M187 31h0M259 98h0M40 51h0M205 108h0M76 88h0M172 20h0M98 122h0M125 83h0M174 89h0M226 44h0M127 48h0"/>
+  <use href="#spark" transform="translate(106 26) scale(.65)"/>
+  <use href="#spark" x="185" y="37"/>
+  <use href="#spark" transform="translate(50 69) scale(.7)"/>
+  <use href="#spark" transform="translate(244 80) scale(.7)"/>
+  <use href="#spark" transform="translate(216 26) scale(.45)"/>
+  <use href="#step" x="89" y="84"/>
+  <use href="#step" transform="translate(209 94) scale(1 .8)"/>
+  <path d="M120 64l7-6h43l8 6" fill="#cef3ff" opacity=".8"/>
+  <path d="M119 134V66q0-2 2-2h56q2 0 2 2v68" fill="url(#first)" stroke="url(#edge)"/>
+  <g stroke="#deefff" stroke-width="2.7" stroke-linejoin="round">
+    <path d="M84.5 98a4.5 4.5 0 1 1 8.5 2L85 108h9"/>
+    <path d="M205 108c0-5 8-5 8 0q0 3-4 3h-1q5 0 5 4c0 5-8 5-8 0"/>
+    <path stroke="white" stroke-width="4" d="M142 86l8-6v21"/>
+  </g>
+  <use href="#spark" x="121" y="63"/>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(89 58) scale(.85)" color="#9dcaff">
+      <use href="#bot"/>
+      <path d="M-4-6v-4h-3M4-6v-4h3" stroke="currentColor" stroke-width="2"/>
+      <path d="M-4 0v3M4 0v3" stroke="#ecfbff" stroke-width="1.7"/>
+    </g>
+    <g transform="translate(149 35)" color="#c2ebff">
+      <use href="#bot"/>
+      <path d="M-10-4v-6l6 5M10-4v-6l-6 5" stroke="currentColor" fill="currentColor" stroke-width="2"/>
+      <path d="M-5 2l1.5-2L-2 2M2 2l1.5-2L5 2" stroke="#ecfbff" stroke-width="1.7"/>
+    </g>
+    <g transform="translate(209 68) scale(.85)" color="#94defa">
+      <use href="#bot"/>
+      <path d="M-6-5l-2-6M6-5l2-6" stroke="currentColor" stroke-width="4"/>
+      <path d="M-5 1h3M4 0v3" stroke="#ecfbff" stroke-width="1.7"/>
+    </g>
+  </g>
+</svg>

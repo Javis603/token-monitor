@@ -17,9 +17,9 @@ const {
   clampTimerDelayMs, SYNC_MIN_INTERVAL_MS, SYNC_SOURCE_EVENT_MIN_INTERVAL_MS
 } = require('../../src/shared/selfSyncThrottle');
 
+const { scanOutput, recordingScanSpawn: recordingSpawn } = require('../helpers/engineReports');
 const { installSourceEnvGuard } = require('../helpers/sourceEnv');
 const { installInProcessWatchHost } = require('../helpers/watchHost');
-const { withoutWindowedScan } = require('../helpers/tokscaleWithoutWindows');
 
 const collectorPath = require.resolve('../../src/shared/collector');
 
@@ -31,10 +31,13 @@ function freshCollector() {
   const collector = require(collectorPath);
   return {
     ...collector,
+    // These fixtures exercise the serial scanner and count individual periods.
+    collectUsageOnce: options => collector.collectUsageOnce({ runTokscaleWindows: async () => null, ...options }),
     // These tests count usage/self-sync spawns. Catalog scheduling is covered
     // separately, and must not consume their synthetic source-event clocks.
     // Persistence tests opt in so background writes cannot race fixture cleanup.
     startCollector: options => collector.startCollector({
+      runTokscaleWindows: async () => null,
       anchorPersistenceEnabled: false,
       ...options, pricingCatalogTimers: { setTimeout: () => 1, clearTimeout() {} }
     })
@@ -49,22 +52,6 @@ function withTmpHome(prepare) {
   const tmp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'token-monitor-home-'));
   for (const dir of prepare) fs.mkdirSync(path.join(tmp, dir), { recursive: true });
   return tmp;
-}
-
-function recordingSpawn(calls) {
-  return withoutWindowedScan((_bin, args) => {
-    calls.push(args);
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = { end: () => {} };
-    child.kill = () => {};
-    setImmediate(() => {
-      child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
-      child.emit('close', 0);
-    });
-    return child;
-  });
 }
 
 function wslBundleWith(client, tokens) {
@@ -705,7 +692,7 @@ test('Antigravity source events target its umbrella client without watching sync
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -717,7 +704,7 @@ test('Antigravity source events target its umbrella client without watching sync
       child.emit('close', 0);
     });
     return child;
-  });
+  };
 
   // Pinned to a captured instant, not `originalNow() + offset`: the floor is
   // measured from the startup sync, so letting real time leak into the elapsed
@@ -764,13 +751,12 @@ test('Antigravity source events target its umbrella client without watching sync
     assert.equal(ignored(path.join(tmp, sourceRoot, 'builtin', 'keep.txt')), true);
     assert.ok(watchHandler, 'watcher handler captured');
 
-    // The floor is shorter than the idle cadence, not absent: `antigravity sync`
-    // re-fetches over RPC and rewrites every known session artifact on every run,
-    // and the per-turn source file is a SQLite WAL that churns for the whole
-    // turn, so an unrationed sync would spawn one of those per quiet gap.
+    // The floor is shorter than the idle cadence, not absent: a changed encoded
+    // conversation is fetched over RPC after process discovery, and it can change
+    // throughout a turn, so an unrationed sync would spawn one per quiet gap.
     assert.ok(SYNC_SOURCE_EVENT_MIN_INTERVAL_MS < 60 * 1000);
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS - 300;
-    watchHandler('change', path.join(tmp, sourceRoot, 'annotations', 'session-a.pbtxt'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     await waitForCondition(() => updates.length === 2);
     assert.equal(syncCalls, 1, 'a source event inside the floor reuses the fresh cache');
     const targeted = calls[calls.length - 1];
@@ -833,7 +819,7 @@ test('a catch-up that comes due mid-tick keeps its targeted scan scope', async (
   const calls = [];
   let holdNextSpawn = null;
   let heldSpawns = 0;
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -848,7 +834,7 @@ test('a catch-up that comes due mid-tick keeps its targeted scan scope', async (
       child.emit('close', 0);
     });
     return child;
-  });
+  };
 
   const originalNow = Date.now;
   const baseNow = originalNow();
@@ -886,7 +872,7 @@ test('a catch-up that comes due mid-tick keeps its targeted scan scope', async (
     // as the deadline the hold below has to outlive.
     const catchUpDelayMs = 400;
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS - catchUpDelayMs;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     const armedAt = performance.now();
     await waitForCondition(() => updates.length === 2);
     assert.equal(syncCalls, 1);
@@ -991,7 +977,7 @@ test('a manual refresh satisfies a deferred source sync instead of adding one', 
     assert.equal(syncCalls, 1);
 
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS - 300;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     await waitForCondition(() => updates.length === 2);
     assert.equal(syncCalls, 1, 'the source event is deferred, not run');
 
@@ -1087,7 +1073,7 @@ test('a failed forced sync hands the source event back instead of eating it', as
 
     // A source event still inside the floor, so its sync is deferred.
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS - 300;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     await waitForCondition(() => updates.length === 2);
     assert.equal(syncCalls, 1);
 
@@ -1198,7 +1184,7 @@ test('a source event that keeps failing backs off to the idle cadence', async (t
     // the assertion would then pass because nothing could fire, proving nothing.
     t.mock.timers.enable({ apis: ['setTimeout'] });
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS + 1000;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     t.mock.timers.tick(50);
     await waitForCondition(() => syncCalls === 2, 4000);
 
@@ -1295,7 +1281,7 @@ test('an unrelated client event does not bypass a source-sync backoff', async ()
     assert.equal(syncCalls, 1, 'the startup sync succeeded');
 
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS + 1000;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     await waitForCondition(() => syncCalls === 2, 4000);
 
     // Far past the source floor, so only the backoff can hold it back now.
@@ -1368,88 +1354,44 @@ test('a failed sync moves the client off the fast source floor', async () => {
   }
 });
 
-test('a superseded sync attempt cannot rewrite the current backoff', async () => {
-  // stop() cannot cancel a sync already in flight, so a collector rebuilt by a
-  // settings change can have the previous one's attempt land after its own.
-  // Whichever attempt started last owns the flag — otherwise a stale failure
-  // parks a healthy client on the five-minute cadence, and a stale success
-  // clears a backoff the live collector still needs.
-  const home = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-supersede-'));
-  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
-
-  try {
+for (const failed of [false, true]) test(
+  `overlapping forced Antigravity syncs share one ${failed ? 'failed' : 'successful'} attempt and its backoff`,
+  async t => {
+    const homeDir = withTmpHome([path.join('.gemini', 'antigravity')]);
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
     const { collectUsageOnce, selfSyncThrottle } = freshCollector();
-    const sourceSyncFloorMs = (kind) => selfSyncThrottle.sourceFloorMs(kind);
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    let attempts = 0;
+    let scans = 0;
+    let failures = 0;
     const options = {
-      clients: 'antigravity',
-      allTimeSince: '2024-01-01',
-      commandTimeoutMs: 1000,
-      deviceId: 'usage-only',
-      historyEnabled: false,
-      homeDir: home,
-      forceSelfSync: true,
-      runTokscale: async () => ({ entries: [] })
+      clients: 'antigravity', allTimeSince: '2024-01-01', deviceId: 'test',
+      homeDir, historyEnabled: false, forceSelfSync: true,
+      async runAntigravitySync() {
+        attempts++;
+        started.resolve();
+        await finish.promise;
+        if (failed) throw new Error('language server unavailable');
+      },
+      onSelfSyncFailed() { failures++; },
+      async runTokscale() { scans++; return { entries: [] }; }
     };
-
-    // The old attempt is still running when the new one starts and succeeds.
-    let releaseStale = null;
-    const staleStarted = new Promise((resolve) => {
-      const stale = collectUsageOnce({
-        ...options,
-        runAntigravitySync: () => new Promise((_, reject) => {
-          releaseStale = () => reject(new Error('language server went away'));
-          resolve();
-        })
-      });
-      stale.catch(() => {});
-    });
-    await staleStarted;
-
-    await collectUsageOnce({ ...options, runAntigravitySync: async () => {} });
-    assert.equal(sourceSyncFloorMs('antigravity'), SYNC_SOURCE_EVENT_MIN_INTERVAL_MS);
-
-    // Now the old one fails. It must not drag the live client into a backoff.
-    releaseStale();
-    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
-    assert.notEqual(
-      sourceSyncFloorMs('antigravity'),
-      SYNC_MIN_INTERVAL_MS,
-      'the superseded failure was ignored'
-    );
-
-    // And the same in the other direction, which is the more dangerous one: a
-    // stale success must not clear a backoff the live client still needs.
-    let releaseStaleOk = null;
-    const staleOkStarted = new Promise((resolve) => {
-      const staleOk = collectUsageOnce({
-        ...options,
-        runAntigravitySync: () => new Promise((fulfil) => {
-          releaseStaleOk = () => fulfil();
-          resolve();
-        })
-      });
-      staleOk.catch(() => {});
-    });
-    await staleOkStarted;
-
-    await collectUsageOnce({
-      ...options,
-      runAntigravitySync: async () => { throw new Error('language server went away'); }
-    });
-    assert.equal(sourceSyncFloorMs('antigravity'), SYNC_MIN_INTERVAL_MS);
-
-    releaseStaleOk();
-    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(
-      sourceSyncFloorMs('antigravity'),
-      SYNC_MIN_INTERVAL_MS,
-      'the superseded success did not clear the live backoff'
-    );
-  } finally {
-    delete require.cache[collectorPath];
-    fs.rmSync(home, { recursive: true, force: true });
+    const first = collectUsageOnce(options);
+    await started.promise;
+    const second = collectUsageOnce(options);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(scans, 0, 'each scan waits for the checkpoint');
+    finish.resolve();
+    await Promise.all([first, second]);
+    assert.equal(attempts, 1);
+    assert.equal(failures, failed ? 2 : 0, 'each caller can restore its own pending source');
+    assert.equal(selfSyncThrottle.sourceFloorMs('antigravity'),
+      failed ? SYNC_MIN_INTERVAL_MS : SYNC_SOURCE_EVENT_MIN_INTERVAL_MS);
+    await collectUsageOnce(options);
+    assert.equal(attempts, 2, 'a new explicit refresh still bypasses the floor');
   }
-});
+);
 
 test('a misbehaving sync child reports failure exactly once', async () => {
   // A child reports more than once: a SIGTERM'd timeout still emits close, and
@@ -1463,7 +1405,7 @@ test('a misbehaving sync child reports failure exactly once', async () => {
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   let emitAfterError = false;
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -1480,7 +1422,7 @@ test('a misbehaving sync child reports failure exactly once', async () => {
       child.emit('close', 1);
     });
     return child;
-  });
+  };
 
   try {
     const { collectUsageOnce } = freshCollector();
@@ -2938,7 +2880,7 @@ test('a Cursor report with implicit sync blocks logout until the report closes',
   let reportCalls = 0;
   let logoutStarted = false;
 
-  childProcess.spawn = withoutWindowedScan(() => {
+  childProcess.spawn = () => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -2955,7 +2897,7 @@ test('a Cursor report with implicit sync blocks logout until the report closes',
       });
     }
     return child;
-  });
+  };
   cursorAuth.readActiveAccount = () => ({ accessToken: 'token' });
   cursorAuth.runCursorSync = async () => { throw new Error('explicit sync failed'); };
 
@@ -3037,7 +2979,7 @@ test('collectUsageOnce runs the three tokscale scans serially, not concurrently'
   const originalSpawn = childProcess.spawn;
   let active = 0;
   let maxActive = 0;
-  childProcess.spawn = withoutWindowedScan(() => {
+  childProcess.spawn = () => {
     active += 1;
     maxActive = Math.max(maxActive, active);
     const child = new EventEmitter();
@@ -3051,7 +2993,7 @@ test('collectUsageOnce runs the three tokscale scans serially, not concurrently'
       child.emit('close', 0);
     });
     return child;
-  });
+  };
   try {
     const { collectUsageOnce } = freshCollector();
     await collectUsageOnce({
@@ -3109,7 +3051,7 @@ test('a watch event during an in-flight tick re-arms the debounce instead of coa
   const originalSpawn = childProcess.spawn;
   const calls = [];
   let spawnDelayMs = 5;
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -3121,7 +3063,7 @@ test('a watch event during an in-flight tick re-arms the debounce instead of coa
       child.emit('close', 0);
     }, spawnDelayMs);
     return child;
-  });
+  };
 
   let handle = null;
   try {
@@ -3202,7 +3144,7 @@ test('live watch events scan only changed clients and preserve the other client 
   let codexDeleted = false;
   let codexUnattributed = false;
   let codexUnexpectedClient = false;
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const selected = String(args[args.indexOf('--client') + 1] || '').split(',').filter(Boolean);
     const child = new EventEmitter();
@@ -3234,7 +3176,7 @@ test('live watch events scan only changed clients and preserve the other client 
       child.emit('close', 0);
     });
     return child;
-  });
+  };
 
   let handle = null;
   try {
@@ -3549,7 +3491,7 @@ test('collector does not reuse a persisted anchor with a retired Qoder CN databa
   fs.writeFileSync(path.join(tmp, 'collector-anchor.json'), JSON.stringify({
     dateKey: initialCollector.localTodayKey(),
     calendarKey: initialCollector.collectionCalendarKey(),
-    sessionIdentityVersion: 3,
+    sessionIdentityVersion: 4,
     today: emptyPeriod(),
     month: oldQoderCnPeriod,
     allTime: oldQoderCnPeriod,
@@ -3640,8 +3582,8 @@ test('smart collection coalesces watch events into one targeted interval tick', 
 
     // Cursor publishes its offline cache independently of the local startup.
     // Settle both the initial and post-sync cache reads before measuring the
-    // activity batch; each complete Cursor read scans three periods.
-    await waitForCondition(() => calls.filter(args => args[args.indexOf('--client') + 1] === 'cursor').length === 6);
+    // activity batch; each Cursor read requests all periods at once.
+    await waitForCondition(() => calls.filter(args => args[args.indexOf('--client') + 1] === 'cursor' && args.includes('--window')).length === 2);
     await new Promise(resolve => setImmediate(resolve));
     await handle.whenIdle();
     const startupCalls = calls.length;
@@ -3697,7 +3639,7 @@ test('smart collection keeps events received during a scan pending', async (t) =
   const originalSpawn = childProcess.spawn;
   const calls = [];
   let spawnDelayMs = 0;
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -3709,7 +3651,7 @@ test('smart collection keeps events received during a scan pending', async (t) =
       child.emit('close', 0);
     }, spawnDelayMs);
     return child;
-  });
+  };
 
   let handle = null;
   try {
@@ -3776,7 +3718,7 @@ test('smart collection retries a failed activity scan on the next interval', asy
   const originalSpawn = childProcess.spawn;
   const calls = [];
   let failNext = false;
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -3784,12 +3726,12 @@ test('smart collection retries a failed activity scan on the next interval', asy
     child.stdin = { end: () => {} };
     child.kill = () => {};
     setImmediate(() => {
-      if (!failNext) child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
+      if (!failNext) child.stdout.emit('data', scanOutput(args));
       child.emit('close', failNext ? 1 : 0);
       failNext = false;
     });
     return child;
-  });
+  };
   const cursorAuth = require('../../src/shared/providers/cursor/auth');
   const originalRunCursorSync = cursorAuth.runCursorSync;
   cursorAuth.runCursorSync = async () => {};
@@ -3816,7 +3758,7 @@ test('smart collection retries a failed activity scan on the next interval', asy
       onError: (error) => errors.push(error.message)
     });
 
-    await waitForCondition(() => calls.filter(args => args[args.indexOf('--client') + 1] === 'cursor').length === 6);
+    await waitForCondition(() => calls.filter(args => args[args.indexOf('--client') + 1] === 'cursor' && args.includes('--window')).length === 2);
     await new Promise(resolve => setImmediate(resolve));
     await handle.whenIdle();
     const startupCalls = calls.length;
@@ -4428,7 +4370,7 @@ test('live collection retries all clients after a failed targeted watch scan', a
   const originalSpawn = childProcess.spawn;
   const calls = [];
   let failNext = false;
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -4436,12 +4378,12 @@ test('live collection retries all clients after a failed targeted watch scan', a
     child.stdin = { end: () => {} };
     child.kill = () => {};
     setImmediate(() => {
-      if (!failNext) child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
+      if (!failNext) child.stdout.emit('data', scanOutput(args));
       child.emit('close', failNext ? 1 : 0);
       failNext = false;
     });
     return child;
-  });
+  };
 
   let handle = null;
   try {
@@ -4856,7 +4798,7 @@ test('smart collection acknowledges the latest activity revision after tick coal
   // A held scan stays in flight until the test releases it, so the watch event
   // lands mid-tick however slow the runner is.
   let heldScan = null;
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -4869,7 +4811,7 @@ test('smart collection acknowledges the latest activity revision after tick coal
     };
     if (heldScan) heldScan.then(finish); else setTimeout(finish, 0);
     return child;
-  });
+  };
 
   let handle = null;
   try {
@@ -5576,7 +5518,7 @@ test('a watch-event storm faster than the debounce still ticks within the max-wa
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -5588,7 +5530,7 @@ test('a watch-event storm faster than the debounce still ticks within the max-wa
       child.emit('close', 0);
     }, 5);
     return child;
-  });
+  };
 
   let handle = null;
   let storm = null;
@@ -5675,7 +5617,7 @@ test('a single watch event still waits out the debounce and does not fire early'
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = withoutWindowedScan((_bin, args) => {
+  childProcess.spawn = (_bin, args) => {
     calls.push(args);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -5687,7 +5629,7 @@ test('a single watch event still waits out the debounce and does not fire early'
       child.emit('close', 0);
     }, 5);
     return child;
-  });
+  };
 
   let handle = null;
   try {
@@ -5963,3 +5905,29 @@ test('non-senpi watch ticks do not rebuild watchers when senpi is tracked', asyn
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+for (const [timeoutMs, budget] of [[undefined, 25_000], [12_000, 7_000], [4_000, 2_000], [2, 1]]) {
+  test(`Antigravity reserves checkpoint time under a ${timeoutMs ?? 'default'} ms timeout`, async t => {
+    const homeDir = withTmpHome([path.join('.gemini', 'antigravity')]);
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const { createAntigravitySelfSync } = require('../../src/shared/providers/antigravity/selfSync');
+    const { createSelfSyncThrottle } = require('../../src/shared/selfSyncThrottle');
+    const selfSyncThrottle = createSelfSyncThrottle();
+    const { maybeSyncAntigravity } = createAntigravitySelfSync({
+      selfSyncThrottle, tokscaleCommand: () => ({ bin: 'node', prefixArgs: ['bin.js'], env: {} })
+    });
+    const child = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = t.mock.fn(() => true);
+    const spawn = t.mock.method(require('node:child_process'), 'spawn', () => child);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const sync = maybeSyncAntigravity('antigravity', null, homeDir, { timeoutMs });
+    const args = spawn.mock.calls[0].arguments[1];
+    t.mock.timers.tick((timeoutMs ?? 30_000) - 1);
+    child.emit('close', 0);
+    assert.equal(await sync, true);
+    assert.equal(child.kill.mock.callCount(), 0);
+    assert.deepEqual(args, ['bin.js', 'antigravity', 'sync', '--budget-ms', String(budget)]);
+    assert.equal(selfSyncThrottle.syncStatus('antigravity').state, 'ok');
+  });
+}

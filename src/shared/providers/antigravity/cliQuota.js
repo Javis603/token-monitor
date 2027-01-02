@@ -8,7 +8,8 @@ const { execFile } = require('node:child_process');
 const { abortError } = require('../../probeDeadline');
 const { _quotaSummaryWindows } = require('./probe');
 
-/** @typedef {{ env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
+/** @typedef {{version?: Promise<string>, help?: Promise<string>, signal?: AbortSignal}} CliCapabilities */
+/** @typedef {{ capabilities?: CliCapabilities, env?: NodeJS.ProcessEnv, signal?: AbortSignal, now?: () => number, providerRuntimeState?: Map<string, unknown>, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
 
 function parseCliUsage(/** @type {string} */ stdout) {
   const report = JSON.parse(stdout);
@@ -66,39 +67,126 @@ function runAgy(command, args, timeout, deps) {
   });
 }
 
-/** @param {CliDeps} [deps] */
-async function readAntigravityCliQuota(deps = {}) {
-  const env = deps.env || process.env;
+/**
+ * Strip the agent-session credential-store override at the inherited-process
+ * boundary on macOS so explicit per-call `deps.env` overrides stay intact.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {NodeJS.Platform} [platform]
+ * @returns {NodeJS.ProcessEnv}
+ */
+function inheritedCliEnv(env = process.env, platform = process.platform) {
+  if (platform !== 'darwin' || !env.ANTIGRAVITY_AGENT?.trim()
+    || !Object.prototype.hasOwnProperty.call(env, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')) {
+    return env;
+  }
+  const next = { ...env };
+  delete next.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+  return next;
+}
+
+/** @param {CliDeps & { platform?: NodeJS.Platform }} [deps] @param {string} [expectedEmail] */
+async function readAntigravityCliQuota(deps = {}, expectedEmail) {
+  const env = deps.env || inheritedCliEnv(process.env);
   const command = findAgy(env);
   if (!command) return null;
   const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
   const cliDeps = { ...deps, env: childEnv };
-  const version = await runAgy(command, ['--version'], 3000, cliDeps);
+  // Share only executable metadata within a refresh. The lifetime of these
+  // commands belongs to the batch, not the first account that needs them.
+  const capabilities = deps.capabilities ?? { signal: deps.signal };
+  const version = await (capabilities.version ??= runAgy(command, ['--version'], 3000, { ...cliDeps, signal: capabilities.signal }));
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
   if (!match) return null;
   const [major, minor, patch] = match.slice(1).map(Number);
   // Older versions can interpret /usage as a model prompt.
   if (major < 1 || (major === 1 && (minor < 1 || (minor === 1 && patch < 11)))) return null;
-  const usageArgs = major > 1 || minor > 5 || (minor === 5 && patch >= 22)
-    ? ['usage', '--json']
-    : ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull];
+  const supportsUsageSubcommand = major > 1 || minor > 5 || (minor === 5 && patch >= 22);
+  // agy creates the log file's parent directory. On Windows, Node's os.devNull
+  // (\\.\nul) makes that mkdir fail, while NUL has "." as its parent.
+  const logFile = (deps.platform || process.platform) === 'win32' ? 'NUL' : '/dev/null';
+  const usageArgs = supportsUsageSubcommand
+    ? ['--log-file', logFile, 'usage', '--json']
+    : ['-p', '/usage', '--output-format', 'json', '--log-file', logFile];
+  // Saved profiles require file-store isolation and the dedicated usage
+  // command. Serialize status and usage so token renewals cannot race.
+  if (expectedEmail) {
+    if (!supportsUsageSubcommand || await readLoginEmail(command, cliDeps) !== expectedEmail) return null;
+    const reading = parseCliUsage(await runAgy(command, usageArgs, 20_000, cliDeps));
+    // The isolated caller re-reads the actual credential after usage.
+    return reading && { ...reading, accountEmail: expectedEmail };
+  }
   // The usage report has no identity. Ask the same CLI once alongside it.
   // An older or signed-out CLI can still supply device-scoped quota.
   const cancel = new AbortController();
   const signal = deps.signal ? AbortSignal.any([deps.signal, cancel.signal]) : cancel.signal;
-  const [stdout, accountEmail] = await Promise.all([
-    runAgy(command, usageArgs, 20_000, cliDeps),
-    readLoginEmail(command, { ...cliDeps, signal }).catch(() => null)
-  ]).finally(() => cancel.abort());
+  const usage = runAgy(command, usageArgs, 20_000, cliDeps);
+  const status = readLoginEmail(command, { ...cliDeps, signal }).catch(() => null);
+  const [stdout, accountEmail] = await Promise.all([usage, status]).finally(() => {
+    // On usage failure wait for the status process to exit before allowing
+    // a new sign-in to replace the live credential.
+    cancel.abort();
+    return status;
+  });
   deps.signal?.throwIfAborted();
   const reading = parseCliUsage(stdout);
   if (!reading) throw new Error('Antigravity CLI returned no usable quota');
   return accountEmail ? { ...reading, accountEmail } : reading;
 }
 
+const LIVE_BACKOFF_STATE_KEY = 'antigravity.cli-live-backoff';
+const LIVE_BACKOFF_FAILURES = 2;
+const LIVE_BACKOFF_MS = 10 * 60_000;
+
+/**
+ * Reads the login `agy` is using. Every launch can start work of the CLI's own,
+ * such as plugin downloads, so a login that keeps failing is asked less often.
+ * While waiting, this repeats the last outcome, so callers see the same status.
+ * Saved profiles call readAntigravityCliQuota directly and never wait.
+ * @param {CliDeps} [deps]
+ * @returns {ReturnType<typeof readAntigravityCliQuota>}
+ */
+async function readLiveCliQuota(deps = {}) {
+  const state = deps.providerRuntimeState;
+  if (!(state instanceof Map)) return readAntigravityCliQuota(deps);
+  // Looking for the executable launches nothing. Notice a new install at once.
+  if (!findAgy(deps.env || process.env)) {
+    state.delete(LIVE_BACKOFF_STATE_KEY);
+    return null;
+  }
+  const now = deps.now || Date.now;
+  const backoff = /** @type {{failures: number, retryAt: number, error: unknown} | undefined} */ (state.get(LIVE_BACKOFF_STATE_KEY));
+  if (backoff && now() < backoff.retryAt) {
+    if (backoff.error) throw backoff.error;
+    return null;
+  }
+  let error = null;
+  try {
+    const reading = await readAntigravityCliQuota(deps);
+    if (reading) {
+      state.delete(LIVE_BACKOFF_STATE_KEY);
+      return reading;
+    }
+  } catch (cause) {
+    // A superseded refresh or an account change says nothing about the login.
+    if (deps.signal?.aborted) throw cause;
+    error = cause;
+  }
+  const failures = (backoff?.failures ?? 0) + 1;
+  state.set(LIVE_BACKOFF_STATE_KEY, {
+    failures, error, retryAt: failures >= LIVE_BACKOFF_FAILURES ? now() + LIVE_BACKOFF_MS : 0
+  });
+  if (error) throw error;
+  return null;
+}
+
+/** @param {Map<string, unknown>} providerRuntimeState @returns {boolean} Whether the live CLI was failing. */
+function endLiveCliBackoff(providerRuntimeState) {
+  return providerRuntimeState.delete(LIVE_BACKOFF_STATE_KEY);
+}
+
 /** @param {CliDeps} [deps] */
 async function readAntigravityCliEmail(deps = {}) {
-  const env = deps.env || process.env;
+  const env = deps.env || inheritedCliEnv(process.env);
   const command = findAgy(env);
   if (!command) return null;
   const cliDeps = { ...deps, env: deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env };
@@ -108,11 +196,12 @@ async function readAntigravityCliEmail(deps = {}) {
 /** @param {string} command @param {CliDeps} cliDeps */
 async function readLoginEmail(command, cliDeps) {
   // Never start interactive login on builds without the status flag.
-  const help = await runAgy(command, ['help', 'login'], 3000, cliDeps);
+  const capabilities = cliDeps.capabilities ?? { signal: cliDeps.signal };
+  const help = await (capabilities.help ??= runAgy(command, ['help', 'login'], 3000, { ...cliDeps, signal: capabilities.signal }));
   if (!/^\s*--status\b/m.test(help)) return null;
   const status = await runAgy(command, ['login', '--status'], 12000, cliDeps);
   const match = /^Signed in as ([^@\s]+@[^@\s]+) \(Google OAuth\)\.?$/i.exec(status.trim());
   return match && match[1].length <= 254 ? match[1].toLowerCase() : null;
 }
 
-module.exports = { findAgy, readAntigravityCliQuota, readAntigravityCliEmail };
+module.exports = { endLiveCliBackoff, findAgy, inheritedCliEnv, readAntigravityCliQuota, readAntigravityCliEmail, readLiveCliQuota };

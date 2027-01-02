@@ -10,8 +10,8 @@ const { writePrivateJsonAtomic } = require('../../../shared/credentialStore');
 // but only an explicit settings action can start a new authorization.
 /** @param {{home?: string, platform?: string, sqlite?: object, runSubcommand?: Function}} [options] */
 function createCursorKeychain(options = {}) {
-  const available = (options.platform ?? process.platform) === 'darwin';
   const file = auth.consentPath(options);
+  const available = file !== null;
   /** @type {{ controller: AbortController, accountId?: string } | null} */
   let pending = null;
 
@@ -21,14 +21,14 @@ function createCursorKeychain(options = {}) {
 
   /** @param {string} [accountId] Only revoke the linked account on logout. */
   function disable(accountId) {
-    if (!available) return;
+    if (!file) return;
     if (accountId && accountId !== (pending?.accountId ?? auth.keychainConsent(options)?.accountId)) return;
     pending?.controller.abort();
     fs.rmSync(file, { force: true });
   }
 
   async function refresh(explicit = false) {
-    if (!available) return false;
+    if (!file) return false;
     // The lifecycle queue waits for the cancelled subprocess to close.
     if (pending && !(explicit && pending.controller.signal.aborted)) return false;
     const controller = new AbortController();
@@ -47,7 +47,7 @@ function createCursorKeychain(options = {}) {
         const digest = auth.desktopDigest(token);
         if (consent?.digest === digest) return explicit;
 
-        // Consume permission before prompting. Denial, timeout or a crash
+        // Consume permission before import. Failure, timeout or a crash
         // must leave automatic retries off until the user opts in again.
         fs.rmSync(file, { force: true });
         const account = await auth.runCursorDesktopImport({ ...options, signal });

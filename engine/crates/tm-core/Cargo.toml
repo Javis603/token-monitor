@@ -1,0 +1,44 @@
+[package]
+name = "tm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Session parsing, scanning, aggregation and pricing"
+
+[dependencies]
+rayon.workspace = true
+simd-json.workspace = true
+memchr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bincode.workspace = true
+walkdir.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+iana-time-zone.workspace = true
+thiserror.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+dirs.workspace = true
+once_cell.workspace = true
+rusqlite.workspace = true
+zstd.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+libc.workspace = true
+fs2.workspace = true
+leveldb-core = "0.1.2"
+snap = "1"
+flate2 = "1"
+crc32c = "0.6"
+
+[dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }
+tempfile = "3"
+serial_test = "3"
+
+# Exercise the same dual-backend selection even in standalone core tests.
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+reqwest = { workspace = true, features = ["native-tls"] }

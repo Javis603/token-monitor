@@ -1,0 +1,50 @@
+[package]
+name = "tm-sources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Source synchronization and local report preflight"
+
+[dependencies]
+tm-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+fs2.workspace = true
+sha2.workspace = true
+base64.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+reqwest.workspace = true
+futures.workspace = true
+colored.workspace = true
+tracing.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { workspace = true, features = ["io-util", "process"] }
+rusqlite = { workspace = true, features = ["limits"] }
+uuid = { version = "1.0", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cbc.workspace = true
+
+# DPAPI for the explicit Cursor desktop import. tokio and mio already lock 0.61.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+# Only Cursor opts into native TLS. Android uses rustls because vendored
+# OpenSSL for Android lacks CA file loading. Cross builds vendor OpenSSL.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { workspace = true, features = ["native-tls"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+reqwest = { workspace = true, features = ["native-tls-vendored"] }
+
+[dev-dependencies]
+tempfile = "3"
+serial_test = "3"

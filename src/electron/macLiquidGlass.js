@@ -59,7 +59,7 @@ function loadApi() {
     return pathApi;
   }
   cachedApi = {
-    appkit, quartz, objc, glassClass, getBounds,
+    appkit, quartz, objc, glassClass, viewClass: cls('NSView'), getBounds,
     // AppKit exposes only a corner radius publicly. The shape setter is the one
     // the system's own glass uses for arbitrary outlines; probe it rather than
     // assume it, so a macOS that drops it falls back instead of crashing.
@@ -123,7 +123,9 @@ function loadApi() {
   return cachedApi;
 }
 
-function createMacLiquidGlass(win, { shaped = false } = {}) {
+// `systemButtons`: the window shows the system's own buttons, which read the same
+// appearance state as the glass and stay gray only without the override below.
+function createMacLiquidGlass(win, { shaped = false, systemButtons = false } = {}) {
   const api = loadApi();
   if (!api) throw new Error('NSGlassEffectView unavailable');
   if (shaped && !api.supportsPath) throw new Error('NSGlassEffectView cannot take a custom shape');
@@ -135,6 +137,7 @@ function createMacLiquidGlass(win, { shaped = false } = {}) {
   if (!original) throw new Error('Window content view unavailable');
   const bounds = api.getBounds(original);
   let glass = 0;
+  let tintView = 0;
   let shade = 0, shadeMask = 0, lastShade, shadeActive = false;
   let disposed = false;
   const originalForceMainAppearance = api.supportsForceMainAppearance && api.flag(window, '_forceMainAppearance');
@@ -156,12 +159,15 @@ function createMacLiquidGlass(win, { shaped = false } = {}) {
       try {
         if (!windowClosed && !win.isDestroyed()) {
           try { syncGlassAppearance(false); if (shade) api.call(shade, 'removeFromSuperlayer'); }
-          finally { api.call(glass, 'removeFromSuperview'); }
+          finally {
+            if (tintView) api.call(tintView, 'removeFromSuperview');
+            api.call(glass, 'removeFromSuperview');
+          }
         }
       }
       finally {
         try { if (shade) api.call(shade, 'release'); }
-        finally { api.call(glass, 'release'); }
+        finally { if (tintView) api.call(tintView, 'release'); api.call(glass, 'release'); }
       }
     }
   }
@@ -179,10 +185,18 @@ function createMacLiquidGlass(win, { shaped = false } = {}) {
     // keeps its active shadow; unfocused, it matches the default glass.
     // Private, so probed: without it the glass keeps the system behaviour.
     if (api.supportsSubdued) api.put(glass, 'set_subduedState:', 1);
+    if (systemButtons) {
+      tintView = api.get(api.get(api.viewClass, 'alloc'), 'init');
+      api.put(tintView, 'setWantsLayer:', 1);
+      api.setFrame(tintView, bounds);
+      api.put(tintView, 'setAutoresizingMask:', 2 | 16);
+      api.addBelow(original, tintView); // the glass then goes below it
+    }
     api.addBelow(original, glass);
     let lastStyle = 'regular';
     let lastTint = 0;
     let lastTintBackground = '#000000';
+    let lastOverlayTint = Boolean(tintView);
     let lastDark;
     let lastRadius;
     let lastShape;
@@ -209,16 +223,24 @@ function createMacLiquidGlass(win, { shaped = false } = {}) {
         // Regular on the same appearance policy as Clear. A tint of zero leaves
         // Regular on the system appearance policy. Input focus is unaffected.
         // The private override is probed and restored when no longer needed.
-        syncGlassAppearance(nextStyle === 'clear' || tint > 0);
+        // A tint laid over Regular does not fade, so a window with system buttons
+        // needs no override there. Clear turns to a heavy blur without it, so it keeps
+        // the override and its buttons stay colored.
+        const overlayTint = Boolean(tintView) && nextStyle === 'regular';
+        syncGlassAppearance(nextStyle === 'clear' || (tint > 0 && !overlayTint));
         const background = tint > 0 && nextStyle === 'regular' && /^#[0-9a-f]{6}$/i.test(tintBackground)
           ? tintBackground : '#000000';
-        if (tint !== lastTint || background !== lastTintBackground) {
-          api.put(glass, 'setTintColor:', tint > 0 ? api.tintColor(tint, background) : 0);
+        if (tint !== lastTint || background !== lastTintBackground || overlayTint !== lastOverlayTint) {
+          const color = tint > 0 ? api.tintColor(tint, background) : 0;
+          api.put(glass, 'setTintColor:', overlayTint ? 0 : color);
+          if (tintView) api.put(api.get(tintView, 'layer'), 'setBackgroundColor:', overlayTint && color ? api.get(color, 'CGColor') : 0);
           lastTint = tint;
           lastTintBackground = background;
+          lastOverlayTint = overlayTint;
         }
         if (visible !== lastVisible) {
           api.put(glass, 'setHidden:', visible ? 0 : 1);
+          if (tintView) api.put(tintView, 'setHidden:', visible ? 0 : 1);
           if (shade) api.put(shade, 'setHidden:', visible && shadeActive ? 0 : 1);
           lastVisible = visible;
         }
@@ -271,6 +293,7 @@ function createMacLiquidGlass(win, { shaped = false } = {}) {
           lastShape = key; lastShade = shadeKey; shadeActive = Boolean(hardwareShade);
         } else if (radius !== lastRadius) {
           api.number(glass, 'setCornerRadius:', radius);
+          if (tintView) api.number(api.get(tintView, 'layer'), 'setCornerRadius:', radius);
           lastRadius = radius;
         }
         // NSWindow hiding/minimizing suspends presentation of this whole tree.

@@ -57,6 +57,20 @@ function nonBlankEnvPath(name, fallback, env = process.env) {
   return typeof value === 'string' && value.trim() ? value : fallback;
 }
 
+// Match the engine's GeminiHome resolution. Older installations point the
+// override directly at .gemini. Antigravity always uses the raw override.
+function geminiSessionsDir(home, env) {
+  const root = nonBlankEnvPath('GEMINI_CLI_HOME', null, env);
+  const current = path.join(root || home, '.gemini', 'tmp');
+  if (!root) return current;
+  const isDirectory = (dir) => {
+    try { return fs.statSync(dir).isDirectory(); }
+    catch { return false; }
+  };
+  const legacy = path.join(root, 'tmp');
+  return !isDirectory(current) && isDirectory(legacy) ? legacy : current;
+}
+
 function absoluteEnvPath(name, fallback, env = process.env) {
   const value = env[name];
   return typeof value === 'string' && path.isAbsolute(value) ? value : fallback;
@@ -99,9 +113,14 @@ function gooseSessionFiles({ homeDir, platform, env, windowsFolders }) {
 }
 
 function cherryStudioTranscriptRoots({ homeDir, platform = process.platform, env = process.env } = {}) {
-  const home = homeDir || os.homedir();
+  const profile = homeDir || os.homedir();
+  const home = tokscaleHomeDir({ env, platform, homeDir: profile });
+  // PathRoot::AppData follows a redirected Windows HOME, but the profile
+  // itself can have a separate roaming folder (including via an 8.3 alias).
+  const redirected = platform === 'win32' && home !== profile
+    && path.win32.relative(canonicalWatchPath(home), canonicalWatchPath(profile)) !== '';
   const appDataRoot = platform === 'win32'
-    ? nonBlankEnvPath('APPDATA', path.join(home, 'AppData', 'Roaming'), env)
+    ? nonBlankEnvPath('APPDATA', path.join(home, 'AppData', 'Roaming'), redirected ? {} : env)
     : platform === 'darwin'
       ? path.join(home, 'Library', 'Application Support')
       : absoluteEnvPath('XDG_CONFIG_HOME', path.join(home, '.config'), env);
@@ -131,8 +150,8 @@ function xdgDataHome(home, env = process.env) {
 // hides them when they are missing rather than showing them struck through
 // beside a real "Codex wrote nothing here". A configured root is the opposite:
 // the user named that path, so its absence is exactly what they want to see.
-function tokscaleHeadlessRoots(home) {
-  const configured = nonBlankEnvPath('TOKSCALE_HEADLESS_DIR', null);
+function tokscaleHeadlessRoots(home, env) {
+  const configured = nonBlankEnvPath('TOKSCALE_HEADLESS_DIR', null, env);
   if (configured) return [{ dir: configured, optional: false }];
   return [
     { dir: path.join(home, '.config', 'tokscale', 'headless'), optional: true },
@@ -213,12 +232,12 @@ function copilotExporterWatch(home, env = process.env, platform = process.platfo
   return { file, canonicalFile, dir: path.dirname(file), matches, rememberExistingAlias };
 }
 
-function clineCliSessionRoot(home) {
-  const sessionDataDir = nonBlankEnvPath('CLINE_SESSION_DATA_DIR', null);
+function clineCliSessionRoot(home, env) {
+  const sessionDataDir = nonBlankEnvPath('CLINE_SESSION_DATA_DIR', null, env);
   if (sessionDataDir) return sessionDataDir;
-  const dataDir = nonBlankEnvPath('CLINE_DATA_DIR', null);
+  const dataDir = nonBlankEnvPath('CLINE_DATA_DIR', null, env);
   if (dataDir) return path.join(dataDir, 'sessions');
-  const clineDir = nonBlankEnvPath('CLINE_DIR', null);
+  const clineDir = nonBlankEnvPath('CLINE_DIR', null, env);
   if (clineDir) return path.join(clineDir, 'data', 'sessions');
   return path.join(home, '.cline', 'data', 'sessions');
 }
@@ -234,9 +253,12 @@ function clineCliSessionRoot(home) {
 // health record carries the id instead — CLIENT_SOURCE_CHECK_IDS in
 // clientHealth.js is the allowlist every id here must appear in.
 function clientSourceRoots(clientsCsv, options = {}) {
-  const home = options.homeDir || os.homedir();
+  const profile = options.homeDir || os.homedir();
   const platform = options.platform || process.platform;
   const env = options.env || process.env;
+  // tm-core paths::home_dir() prefers an absolute Windows HOME. Keep the
+  // original profile for native folder lookups and profile-only ACP roots.
+  const home = tokscaleHomeDir({ env, platform, homeDir: profile });
   const enabled = new Set(String(clientsCsv || '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean));
   const byClient = {};
   const add = (client, ...roots) => {
@@ -250,61 +272,58 @@ function clientSourceRoots(clientsCsv, options = {}) {
       }));
     }
   };
-  const claudeRoots = claudeSessionRoots({ homeDir: home });
+  const claudeRoots = claudeSessionRoots({ homeDir: home, env });
   add('claude', ['claude-projects', claudeRoots.projects], ['claude-transcripts', claudeRoots.transcripts],
-    ...simpleHostSourceRoots('claude', tokscaleHomeDir({ env, platform, homeDir: home }))
+    ...simpleHostSourceRoots('claude', home)
       .map(([id, dir]) => [id, dir, null, true]));
-  const codexHome = nonBlankEnvPath('CODEX_HOME', path.join(home, '.codex'));
+  const codexHome = nonBlankEnvPath('CODEX_HOME', path.join(home, '.codex'), env);
   add(
     'codex',
     ['codex-sessions', path.join(codexHome, 'sessions')],
     ['codex-sessions', path.join(codexHome, 'archived_sessions')],
-    ...tokscaleHeadlessRoots(home).map(({ dir, optional }) => ['codex-sessions', path.join(dir, 'codex'), null, optional])
+    ...tokscaleHeadlessRoots(home, env).map(({ dir, optional }) => ['codex-sessions', path.join(dir, 'codex'), null, optional])
   );
-  const hermesHome = resolveHermesHome({ env: process.env, homeDir: home });
-  add('hermes', ['hermes-home', hermesHome], ...hermesProfileWatchDirs(hermesHome).map((dir) => ['hermes-profile', dir]));
-  // Within the default OpenCode data root, Tokscale reads the direct
-  // opencode*.db family and the legacy storage/message/*/*.json source. The
-  // watcher prunes the rest of this broad app data root below.
-  //
-  // Only the roots tokscale declares as `PathRoot::XdgData` go through this —
-  // opencode, zed, kilo, micode and muse (clients.rs), plus the CodeBuddy extension
-  // logs it resolves via `dirs::data_local_dir()`. Kiro's CLI database is
-  // deliberately NOT one of them: tokscale spells it as a home-relative literal
-  // (`{home}/.local/share/kiro-cli/data.sqlite3`, scanner.rs), so following XDG
-  // there would watch a directory it never reads. The split is upstream's, not
-  // an oversight — check clients.rs before adding or removing a root here.
-  // The XDG fallback hangs off Tokscale's *effective* home, not the Win32
-  // profile. A normal scan passes no --home, so the CLI hands the scanner
-  // `paths::home_dir()`, and on Windows that returns an absolute native $HOME
-  // in preference to the user profile (paths.rs home_dir()). Deriving the
-  // fallback from os.homedir() instead pointed the watcher and the health check
-  // at the profile while the scan read the $HOME tree, so Amp could show
-  // `detected` next to usage collected from another directory.
-  const tokscaleHome = tokscaleHomeDir({ env, platform, homeDir: home });
-  add('jcode', ['jcode-sessions', path.join(nonBlankEnvPath('JCODE_HOME', path.join(tokscaleHome, '.jcode'), env), 'sessions')]);
+  if (enabled.has('hermes')) {
+    // scanner.rs hermes_home_candidates reads every default store, including
+    // profiles in a second home. An explicit HERMES_HOME scopes the scan.
+    const homes = new Set([resolveHermesHome({ env, homeDir: home, platform })]);
+    if (!nonBlankEnvPath('HERMES_HOME', null, env)) {
+      homes.add(path.join(home, '.hermes'));
+      if (platform === 'win32' && env.LOCALAPPDATA) homes.add(path.join(env.LOCALAPPDATA, 'hermes'));
+      homes.add(path.join(home, 'AppData', 'Local', 'hermes'));
+    }
+    add('hermes', ...[...homes].flatMap((dir, index) => [
+      ['hermes-home', dir, null, index > 0],
+      ...hermesProfileWatchDirs(dir).map((profileDir) => ['hermes-profile', profileDir])
+    ]));
+  }
+  add('jcode', ['jcode-sessions', path.join(nonBlankEnvPath('JCODE_HOME', path.join(home, '.jcode'), env), 'sessions')]);
   if (enabled.has('prime-agent')) {
-    const [sessions, artifacts] = primeAgentSessionRoots({ homeDir: tokscaleHome, env });
+    const [sessions, artifacts] = primeAgentSessionRoots({ homeDir: home, env });
     add('prime-agent', ['prime-agent-sessions', sessions], ['prime-agent-artifacts', artifacts]);
   }
-  const xdgHome = xdgDataHome(tokscaleHome, env);
-  add('junie', ...simpleHostSourceRoots('junie', tokscaleHome));
-  add('opencodereview', ...simpleHostSourceRoots('opencodereview', tokscaleHome));
-  add('raven', ['raven-telemetry', path.join(nonBlankEnvPath('RAVEN_HOME', path.join(tokscaleHome, '.raven'), env), 'telemetry')]);
-  add('augment', ...simpleHostSourceRoots('augment', tokscaleHome));
+  // Only PathRoot::XdgData and platform data lookups follow XDG_DATA_HOME.
+  // Kiro's CLI database, for example, uses a literal .local/share path.
+  const xdgHome = xdgDataHome(home, env);
+  add('junie', ...simpleHostSourceRoots('junie', home));
+  add('opencodereview', ...simpleHostSourceRoots('opencodereview', home));
+  add('raven', ['raven-telemetry', path.join(nonBlankEnvPath('RAVEN_HOME', path.join(home, '.raven'), env), 'telemetry')]);
+  add('augment', ...simpleHostSourceRoots('augment', home));
   const gooseFiles = enabled.has('goose')
-    ? gooseSessionFiles({ homeDir: home, platform, env, windowsFolders: options.windowsFolders }) : [];
+    ? gooseSessionFiles({ homeDir: profile, platform, env, windowsFolders: options.windowsFolders }) : [];
   add('goose', ...gooseFiles.map((file) => ['goose-db', path.dirname(file), file]));
-  add('mistral', ['mistral-sessions', path.join(nonBlankEnvPath('VIBE_HOME', path.join(tokscaleHome, '.vibe'), env), 'logs', 'session')]);
+  add('mistral', ['mistral-sessions', path.join(nonBlankEnvPath('VIBE_HOME', path.join(home, '.vibe'), env), 'logs', 'session')]);
   const orcaOpenCodeDirs = enabled.has('opencode')
-    ? discoverOrcaOpenCodeDataDirs({ ...options, homeDir: home, env, platform })
+    ? discoverOrcaOpenCodeDataDirs({ ...options, homeDir: profile, env, platform })
     : [];
   add(
     'opencode',
     ['opencode-data', path.join(xdgHome, 'opencode')],
     ...orcaOpenCodeDirs.map((dir) => ['opencode-data', dir, null, true])
   );
-  add('openclaw', ['openclaw-agents', path.join(home, '.openclaw', 'agents')]);
+  // The legacy stores also contain live transcripts and agent databases.
+  add('openclaw', ...['.openclaw', '.clawdbot', '.moltbot', '.moldbot'].map((name, index) =>
+    ['openclaw-agents', path.join(home, name, 'agents'), null, index > 0]));
   // The sync cache is config-derived; legacy local threads stay XDG-data
   // derived. Token Monitor reads both, but only watches the legacy source.
   add('amp',
@@ -321,17 +340,16 @@ function clientSourceRoots(clientsCsv, options = {}) {
   add('cursor', ['tokscale-cursor-cache', cursorCacheDir({ env, platform, homeDir: home })]);
   add('antigravity',
     ['tokscale-antigravity-cache', path.join(tokscaleConfigRoot, 'antigravity-cache')],
-    ['antigravity-extension-data', path.join(home, '.gemini', 'antigravity', 'conversations')]);
+    ['antigravity-extension-data', path.join(profile, '.gemini', 'antigravity', 'conversations')]);
   if (byClient.antigravity) {
-    for (const dir of additionalAntigravityExtensionDirs({ ...options, homeDir: home, env, platform })) {
+    for (const dir of additionalAntigravityExtensionDirs({ ...options, homeDir: profile, env, platform })) {
       byClient.antigravity.push({ id: 'antigravity-extension-data', dir, optional: true });
     }
-    const dirs = options.antigravityAcpPaths ?? discoverAntigravityAcpPaths({ ...options, homeDir: home, env, platform });
+    const dirs = options.antigravityAcpPaths ?? discoverAntigravityAcpPaths({ ...options, homeDir: profile, env, platform });
     byClient.antigravity.push(...dirs.map(dir => ({ id: ANTIGRAVITY_ACP_SOURCE_ID, dir, optional: true })));
   }
   // Antigravity keeps its own roots under this home; do not watch `.gemini` itself.
-  const geminiHome = nonBlankEnvPath('GEMINI_CLI_HOME', path.join(tokscaleHome, '.gemini'), env);
-  add('gemini', ['gemini-sessions', path.join(geminiHome, 'tmp')]);
+  if (enabled.has('gemini')) add('gemini', ['gemini-sessions', geminiSessionsDir(home, env)]);
   // A whitespace-only KIMI_CODE_HOME counts as unset, matching tokscale: it
   // joins `sessions` onto the raw value, so a blank export would resolve to the
   // root-level /sessions and hide the real one.
@@ -344,7 +362,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ...kimiWorkRoots.map((root) => ['kimi-code-sessions', root, null, true])
   );
   add('qwen', ...simpleHostSourceRoots('qwen', home));
-  const grokHome = nonBlankEnvPath('GROK_HOME', path.join(tokscaleHome, '.grok'), env);
+  const grokHome = nonBlankEnvPath('GROK_HOME', path.join(home, '.grok'), env);
   add(
     'grok',
     ['grok-sessions', path.join(grokHome, 'sessions')],
@@ -363,7 +381,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
       : []),
     path.join(home, 'AppData', 'Roaming', 'Code', 'User', 'workspaceStorage')
   ];
-  const copilotHome = nonBlankEnvPath('COPILOT_HOME', path.join(tokscaleHome, '.copilot'), env);
+  const copilotHome = nonBlankEnvPath('COPILOT_HOME', path.join(home, '.copilot'), env);
   const copilotOtelRoot = path.join(copilotHome, 'otel');
   const copilotRoots = [
     ['copilot-otel', copilotOtelRoot],
@@ -382,11 +400,18 @@ function clientSourceRoots(clientsCsv, options = {}) {
   const exporter = copilotExporterWatch(home, env, platform);
   if (exporter) copilotRoots.push(['copilot-otel-exporter', exporter.dir, exporter.file]);
   add('copilot', ...copilotRoots);
-  // Pi and Oh My Pi are two products with two fixed roots. Oh My Pi reads
-  // PI_CODING_AGENT_DIR too, but so does Pi — which is exactly why Tokscale
-  // keeps its root fixed and ignores that variable for `omp`; mirror that here
-  // rather than inventing an env override the scan does not honor.
-  add('pi', ...simpleHostSourceRoots('pi', home));
+  // Pi and Oh My Pi have separate, fixed transcript roots. Pi Roam
+  // additionally scans all three profile layouts, including copied homes.
+  if (enabled.has('pi')) {
+    const roam = new Set([
+      path.join(home, 'Library', 'Application Support', 'Pi', 'pis'),
+      path.join(home, 'AppData', 'Local', 'Pi', 'pis'),
+      path.join(xdgHome, 'pi', 'pis')
+    ]);
+    if (platform === 'win32' && env.LOCALAPPDATA) roam.add(path.join(env.LOCALAPPDATA, 'Pi', 'pis'));
+    add('pi', ...simpleHostSourceRoots('pi', home),
+      ...[...roam].map(dir => ['pi-sessions', dir, null, true]));
+  }
   add('omp', ...simpleHostSourceRoots('omp', home));
   if (enabled.has('senpi')) add('senpi', ...(options.senpiSources || senpiWatchSources({ ...options, homeDir: home, env, platform })).roots);
   // Zed: tokscale reads the XdgData root on every platform AND the native macOS
@@ -399,19 +424,23 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ['zed-threads', path.join(home, 'Library', 'Application Support', 'Zed', 'threads')],
     ['zed-threads', path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Zed', 'threads')]
   );
-  // Kilo joins the CLI's XDG database with every extension task root the
-  // scanner reads. Native macOS/Windows roots are home-relative on all hosts;
-  // only Windows additionally follows an APPDATA override.
-  const kiloTaskSuffix = path.join('Code', 'User', 'globalStorage', 'kilocode.kilo-code', 'tasks');
+  // scanner.rs additional_vscode_task_roots keeps the home-relative
+  // Roaming tree even when Windows also supplies a separate APPDATA.
+  const vscodeTaskRoots = (id, extension) => {
+    const suffix = path.join('User', 'globalStorage', extension, 'tasks');
+    const dirs = new Set([
+      path.join(home, '.config', 'Code', suffix),
+      path.join(home, '.vscode-server', 'data', suffix),
+      path.join(home, 'Library', 'Application Support', 'Code', suffix),
+      path.join(home, 'AppData', 'Roaming', 'Code', suffix)
+    ]);
+    if (platform === 'win32' && env.APPDATA) dirs.add(path.join(env.APPDATA, 'Code', suffix));
+    return [...dirs].map(dir => [id, dir]);
+  };
   add(
     'kilo',
     ['kilo-db', path.join(xdgHome, 'kilo'), path.join(xdgHome, 'kilo', 'kilo.db')],
-    ['kilocode-tasks', path.join(tokscaleHome, '.config', kiloTaskSuffix)],
-    ['kilocode-tasks', path.join(tokscaleHome, '.vscode-server', 'data', 'User', 'globalStorage', 'kilocode.kilo-code', 'tasks')],
-    ['kilocode-tasks', path.join(tokscaleHome, 'Library', 'Application Support', kiloTaskSuffix)],
-    ['kilocode-tasks', path.join(tokscaleHome, 'AppData', 'Roaming', kiloTaskSuffix)],
-    ...(platform === 'win32' && env.APPDATA
-      ? [['kilocode-tasks', path.join(env.APPDATA, kiloTaskSuffix)]] : [])
+    ...vscodeTaskRoots('kilocode-tasks', 'kilocode.kilo-code')
   );
   add('commandcode', ...simpleHostSourceRoots('commandcode', home));
   // MiMo: tokscale 4.8.0 unions the XDG data dir with orca's hook-sandbox
@@ -482,7 +511,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   // whole home with its config and credentials.
   add('proma', ...['.proma', '.proma-dev'].flatMap((base) => (
     ['agent-sessions', path.join('sdk-config', 'sessions'), path.join('sdk-config', 'projects')]
-      .map((dir) => ['proma-sessions', path.join(tokscaleHome, base, dir)])
+      .map((dir) => ['proma-sessions', path.join(home, base, dir)])
   )));
   if (enabled.has('catpaw')) {
     const catpaw = catpawDataSources({ ...options, platform, env });
@@ -491,19 +520,19 @@ function clientSourceRoots(clientsCsv, options = {}) {
       ...catpaw.dbPaths.map((file) => ['catpaw-db', path.dirname(file), file])
     );
   }
-  add('qoder', ['qoder-projects', path.join(nonBlankEnvPath('QODER_CONFIG_DIR', path.join(tokscaleHome, '.qoder'), env), 'projects')]);
+  add('qoder', ['qoder-projects', path.join(nonBlankEnvPath('QODER_CONFIG_DIR', path.join(home, '.qoder'), env), 'projects')]);
   const qoderCnConfig = String(env.QODERCN_CONFIG_DIR || '').trim();
   const qoderCnProjects = String(env.TOKEN_MONITOR_QODER_CN_PROJECTS_PATH || '').trim();
   add('qodercn', ['qodercn-projects', qoderCnProjects ? path.resolve(qoderCnProjects)
-    : qoderCnConfig ? path.resolve(qoderCnConfig, 'projects') : path.join(tokscaleHome, '.qoder-cn', 'projects')]);
+    : qoderCnConfig ? path.resolve(qoderCnConfig, 'projects') : path.join(home, '.qoder-cn', 'projects')]);
   // MiniMax Code — upstream reads only captured `tokscale headless mcode exec`
   // streams; the fork adds the CLI and desktop runtime store from tokscale's
   // effective home (providers/mcode/paths.js). Only the default `.minimax`
   // store is expected; `.mavis`, profiles and captures are optional.
   add(
     'mcode',
-    ...mcodeSessionDirs({ env, homeDir: tokscaleHome }).map((dir, index) => [MCODE_SOURCE_CHECK_ID, dir, null, index > 0]),
-    ...tokscaleHeadlessRoots(home).map(({ dir, optional }) => [MCODE_SOURCE_CHECK_ID, path.join(dir, 'mcode'), null, optional])
+    ...mcodeSessionDirs({ env, homeDir: home }).map((dir, index) => [MCODE_SOURCE_CHECK_ID, dir, null, index > 0]),
+    ...tokscaleHeadlessRoots(home, env).map(({ dir, optional }) => [MCODE_SOURCE_CHECK_ID, path.join(dir, 'mcode'), null, optional])
   );
   add('reasonix', [
     REASONIX_SOURCE_CHECK_ID,
@@ -513,7 +542,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   // `<dshHome>/sessions/` (default `~/.dsh`, overridable via `DSH_HOME`).
   add('dsh', [
     DSH_SOURCE_CHECK_ID,
-    resolveDshSessionsDir({ env: process.env, homeDir: home, platform: process.platform })
+    resolveDshSessionsDir({ env, homeDir: home, platform })
   ]);
   // Kiro (AWS): tokscale reads home-relative roots — the sessions tree used by
   // both CLI and IDE, the Kiro IDE globalStorage root (native macOS / Linux /
@@ -537,7 +566,6 @@ function clientSourceRoots(clientsCsv, options = {}) {
   //     a lowercase install on these filesystems). Same reason zed lists one case.
   // Usage counting is unaffected either way: full scans run tokscale, which reads
   // every root; the watch list only governs refresh latency + the presence dot.
-  // (APPDATA || home AppData\Roaming mirrors how cline resolves the Windows root.)
   add(
     'kiro',
     ['kiro-sessions', path.join(home, '.kiro', 'sessions')],
@@ -550,11 +578,8 @@ function clientSourceRoots(clientsCsv, options = {}) {
   );
   add(
     'cline',
-    ['cline-tasks', path.join(home, '.config', 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks')],
-    ['cline-tasks', path.join(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks')],
-    ['cline-tasks', path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks')],
-    ['cline-tasks', path.join(home, '.vscode-server', 'data', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks')],
-    ['cline-cli-sessions', clineCliSessionRoot(home)]
+    ...vscodeTaskRoots('cline-tasks', 'saoudrizwan.claude-dev'),
+    ['cline-cli-sessions', clineCliSessionRoot(home, env)]
   );
   // Cherry Studio (Electron desktop) writes standard Claude Code transcripts
   // under its per-user app-data directory: %APPDATA%\CherryStudio\.claude\
@@ -569,11 +594,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
   // `<appdata>/CherryStudio/Data/Agents/.claude/projects`; the legacy root
   // keeps the pre-V2 snapshot. Both are watched; tokscale dedupes same-named
   // sessions (V2 copy wins, legacy fills in sessions V2 lacks).
-  const cherryRoots = cherryStudioTranscriptRoots({
-    homeDir: home,
-    platform: options.platform || process.platform,
-    env: options.env || process.env
-  });
+  const cherryRoots = cherryStudioTranscriptRoots({ homeDir: profile, platform, env });
   const cherryDataDir = path.resolve(cherryRoots[1][1], '..', '..', 'Data');
   add(
     'cherrystudio',
@@ -588,8 +609,8 @@ function clientSourceRoots(clientsCsv, options = {}) {
   const unslothHome = nonBlankEnvPath('UNSLOTH_STUDIO_HOME', path.join(home, '.unsloth', 'studio'), env);
   add('unsloth', ['unsloth-db', unslothHome, path.join(unslothHome, 'studio.db')]);
   const devinRoots = {
-    cli: devinCliDbDirs({ homeDir: tokscaleHome, platform, env }),
-    desktop: devinDesktopAcpDirs({ homeDir: tokscaleHome, platform, env })
+    cli: devinCliDbDirs({ homeDir: home, platform, env }),
+    desktop: devinDesktopAcpDirs({ homeDir: home, platform, env })
   };
   add(
     'devin',
@@ -612,8 +633,9 @@ function clientSourceRoots(clientsCsv, options = {}) {
 
 // The Antigravity CLI's parse-local directory is watched and checked as a
 // source; unlike the IDE cache, it is written by agy rather than our self-sync.
-function antigravityCliDataDir({ homeDir = os.homedir(), env = process.env, useEnvRoot = true } = {}) {
-  const geminiHome = nonBlankEnvPath('GEMINI_CLI_HOME', path.join(homeDir, '.gemini'), useEnvRoot ? env : {});
+function antigravityCliDataDir({ homeDir = os.homedir(), env = process.env, platform = process.platform, useEnvRoot = true } = {}) {
+  const home = useEnvRoot ? tokscaleHomeDir({ homeDir, env, platform }) : homeDir;
+  const geminiHome = nonBlankEnvPath('GEMINI_CLI_HOME', path.join(home, '.gemini'), useEnvRoot ? env : {});
   return path.join(geminiHome, 'antigravity-cli', 'conversations');
 }
 

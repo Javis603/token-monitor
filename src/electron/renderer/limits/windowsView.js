@@ -151,6 +151,7 @@
     const document = deps.document || globalThis.document;
     const windowOwners = ownerRegistry.createOwners({
       accountIdentity,
+      antigravityAccounts: deps.antigravityAccounts,
       codexAccounts,
       compactTokenThreshold,
       creditsAmount,
@@ -683,13 +684,12 @@
     const display = creditsWindow.creditsDisplay;
     const explicitDisplay = display === 'percent' || display === 'balance';
     const total = creditsWindow.limit;
-    const percentDisplay = display === 'percent' && creditsWindow.showMeter !== false
-      && Number.isFinite(total) && total > 0 && amount >= 0 && amount <= total;
-    const remainingPercent = percentDisplay ? amount / total * 100 : null;
+    const remainingPercent = creditsMeterPercent(provider, creditsWindow, { respectDisplay: true });
+    const percentDisplay = explicitDisplay && remainingPercent !== null;
     const displayWindow = explicitDisplay
       ? { ...creditsWindow, showMeter: percentDisplay, remainingPercent,
         usedPercent: percentDisplay ? 100 - remainingPercent : null }
-      : { ...creditsWindow, remainingPercent: creditsMeterPercent(provider, creditsWindow) };
+      : { ...creditsWindow, remainingPercent };
     const currency = creditsCurrency(provider, creditsWindow);
     const detailAmount = settings()?.showLimitUsed ? total - amount : amount;
     const balanceNode = limitWindowNode(
@@ -1094,14 +1094,13 @@
       title.textContent = titleText;
     }
     const provenance = presentationApi.limitProviderProvenance(provider, provenanceContext());
-    // The ✓ marks the account THIS device's Codex is signed into
-    // (state.codexActiveAccount, derived locally by codexActiveAccountFromStats).
+    // The ✓ marks the provider account signed in on THIS device.
     // It only disambiguates rows in the multi-account group, so it's gated on
-    // showActiveBadge. Never re-derive "live" from the row being rendered — in
+    // showActiveBadge. That account never offers a switch, badge or not. Never re-derive "live" from the row being rendered — in
     // sync mode that row can be a remote device's record for a different account,
     // which would move the ✓ onto the wrong one.
     const controlOptions = windowOwners[id]?.accountControlOptions?.(provider, options) || { active: false, switchAccount: null };
-    const control = accountControl.render({
+    const control = (controlOptions.control || accountControl).render({
       titleNode: title,
       ...controlOptions,
       // Who the switch would move this device to, named by the caller that knows

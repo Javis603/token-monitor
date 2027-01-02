@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { failHubReplacement } = require('../helpers/hubReplacement');
 const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -594,22 +595,15 @@ test('back-to-back writes each get their own concurrency token', () => {
   }
 });
 
-test('a subscription write that cannot reach disk does not take effect in memory', async () => {
+test('a subscription write that cannot reach disk does not take effect in memory', async (t) => {
   const dataFile = tempDataFile();
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
   try {
     const record = (id) => ({ id, provider: 'codex', startDate: '2026-05-31', currency: 'USD' });
     const written = hub.setSubscriptions([record('a')], '');
 
-    // A directory where the temp file belongs makes the atomic write fail. If
-    // memory moved anyway, this process would serve a record the file does not
-    // have and a restart would silently revert it.
-    fs.mkdirSync(`${dataFile}.tmp`, { recursive: true });
-    try {
-      assert.throws(() => hub.setSubscriptions([record('a'), record('b')], written.updatedAt));
-    } finally {
-      fs.rmSync(`${dataFile}.tmp`, { recursive: true, force: true });
-    }
+    failHubReplacement(t, dataFile);
+    assert.throws(() => hub.setSubscriptions([record('a'), record('b')], written.updatedAt), /synthetic replacement failure/);
     assert.deepEqual(hub.getSubscriptions().subscriptions.map((entry) => entry.id), ['a']);
     assert.equal(hub.getSubscriptions().updatedAt, written.updatedAt);
     // And the file still agrees, so a restart lands on the same list.

@@ -89,13 +89,7 @@ test('documented client CSV follows the canonical catalog order', () => {
   );
 });
 
-// "default tracked clients are supported by tokscale or a native adapter" —
-// this contract lives in scripts/verify-vendored-tokscale-clients.js instead
-// of here. It has to run against the real vendored tokscale binary
-// (vendor-tokscale.yml), not the plain npm-installed one: a client can be
-// merged upstream and pinned into the vendor build well before it's in a
-// tagged npm release (dsh, cherrystudio), so checking the npm binary here
-// would just be testing an executable packaged releases don't ship.
+// tests/engine/parity.test.js verifies every effective client against tm-engine.
 
 test('clientsCsvForSetting preserves explicit empty tracked-tool selection', () => {
   assert.equal(clientsCsvForSetting(''), '');

@@ -64,7 +64,7 @@ test('renderer sleeps between pulses instead of repainting an empty canvas', asy
     requestFrame: (cb) => { requested += 1; pending = cb; return requested; },
     cancelFrame: () => { pending = null; }
   });
-  const edge = { id: 'a', p1: { x: 0, y: 0 }, p2: { x: 120, y: 0 }, color: '#4db6c7', rate: 0, delay: 0, vis: 1 };
+  const edge = { id: 'a', p1: { x: 0, y: 0 }, p2: { x: 120, y: 0 }, color: '#4db6c7', rate: 0, delay: 0 };
   renderer.update([edge], { width: 200, height: 40, durationMs: 1000, dark: true, dpr: 1 });
 
   time = 100; // pulse in flight: keep requesting frames
@@ -77,6 +77,7 @@ test('renderer sleeps between pulses instead of repainting an empty canvas', asy
   await new Promise((resolve) => setTimeout(resolve, 650));
   assert.equal(requested, 3);
   renderer.destroy();
+  assert.deepEqual([canvas.width, canvas.height], [0, 0], 'a hidden Live Flow holds no bitmap');
 });
 
 test('updating edges during an idle-gap sleep cancels the stale timer and wakes immediately', () => {
@@ -94,7 +95,7 @@ test('updating edges during an idle-gap sleep cancels the stale timer and wakes 
     requestFrame: (cb) => { requested += 1; pending = cb; return requested; },
     cancelFrame: () => { pending = null; }
   });
-  const edge = { id: 'a', p1: { x: 0, y: 0 }, p2: { x: 120, y: 0 }, color: '#4db6c7', width: 1.5, rate: 0, delay: 0, vis: 1 };
+  const edge = { id: 'a', p1: { x: 0, y: 0 }, p2: { x: 120, y: 0 }, color: '#4db6c7', width: 1.5, rate: 0, delay: 0 };
   renderer.update([edge], { width: 200, height: 40, durationMs: 1000, dark: true, dpr: 1 });
   assert.equal(requested, 1);
 
@@ -138,7 +139,7 @@ test('a multi-tool link draws one gradient pulse every cycle instead of alternat
     requestFrame: () => 1,
     cancelFrame: () => {}
   });
-  const edge = { id: 'a', p1: { x: 0, y: 0 }, p2: { x: 120, y: 0 }, color: '#ff0000', colors: ['#ff0000', '#0000ff'], width: 1.5, rate: 0, delay: 0, vis: 1 };
+  const edge = { id: 'a', p1: { x: 0, y: 0 }, p2: { x: 120, y: 0 }, color: '#ff0000', colors: ['#ff0000', '#0000ff'], width: 1.5, rate: 0, delay: 0 };
   renderer.update([edge], { width: 200, height: 40, durationMs: 1000, dark: true, dpr: 1 });
   /** @param {string} color */
   const rgb = (color) => color.match(/\d+/g).slice(0, 3).map(Number);

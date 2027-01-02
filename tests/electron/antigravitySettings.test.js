@@ -16,7 +16,7 @@ function readAccountOwnersAndMain() {
 const root = path.join(__dirname, '..', '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
-test('Antigravity settings manage quota accounts without exposing a local account switch', () => {
+test('Antigravity settings manage linked quota accounts and expose CLI account switching separately', () => {
   const html = read('src/electron/renderer/index.html');
   const app = read('src/electron/renderer/limits/providerOwners/antigravity.js') + '\n' + read('src/electron/renderer/app.js');
   const preload = read('src/electron/preload.js');
@@ -33,6 +33,9 @@ test('Antigravity settings manage quota accounts without exposing a local accoun
   assert.match(html, /id="antigravityAccountList" class="managed-account-list"/);
   assert.doesNotMatch(html, /id="antigravityAccountEmpty"/);
   assert.match(html, /id="antigravityAddAccountButton"/);
+  assert.doesNotMatch(html, /antigravitySaveCliAccount|cliAccountHelp/);
+  assert.match(preload, /antigravity:addCliAccount/);
+  assert.match(preload, /antigravity:cancelCliLogin/);
   assert.match(html, /id="antigravityCancelLoginButton"/);
   assert.doesNotMatch(html, /settings\.antigravity\.(?:description|localAccountNote)/);
   assert.match(app, /function renderAntigravityStatus\(\)/);
@@ -48,14 +51,15 @@ test('Antigravity settings manage quota accounts without exposing a local accoun
   assert.equal(require('../../src/electron/renderer/providers/volcengine/windows')({}).groupCountKey, 'settings.volcengine.nPlans');
   assert.match(antigravityRenderer, /TokenMonitorLegacyAccountList\.create/);
   assert.match(antigravityRenderer, /accountList\.update\(accounts, host\.localProviderStatuses\('antigravity'\)\)/);
-  assert.match(antigravityRenderer, /remove: account => window\.tokenMonitor\.antigravity\.removeAccount\(account\.id\)/);
+  assert.match(antigravityRenderer, /window\.tokenMonitor\.antigravity\.removeAccount\(account\.id\)/);
   const panel = read('src/electron/renderer/limits/accountSlotsPanel.js');
   assert.match(panel, /let confirmingRemove = false/);
   assert.match(panel, /if \(!confirmingRemove\)/);
   assert.match(antigravitySetup, /refreshStats\(\{ force: true \}\)\.catch\(\(\) => \{\}\)/);
   assert.doesNotMatch(antigravitySetup, /await refreshStats\(\{ force: true \}\);/);
   assert.doesNotMatch(antigravityRenderer, /managed-account-remove-label/);
-  assert.doesNotMatch(app, /antigravitySystemSwitch|switchAntigravityAccount/);
+  assert.match(app, /window\.tokenMonitor\.antigravity\.switchCliAccount\(id\)/);
+  assert.match(preload, /switchCliAccount: \(id\) => ipcRenderer\.invoke\('antigravity:switchCliAccount', id\)/);
   assert.match(preload, /addAccount: \(\) => ipcRenderer\.invoke\('antigravity:addAccount'\)/);
   assert.match(preload, /cancelLogin: \(\) => ipcRenderer\.invoke\('antigravity:cancelLogin'\)/);
 });
@@ -227,12 +231,15 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
   vm.runInNewContext(`${settingsDef}\n${connectionDef}\nthis.LIMIT_PROVIDER_SETTINGS = LIMIT_PROVIDER_SETTINGS;\nthis.limitProviderConnectionDetail = limitProviderConnectionDetail;`, context);
   assert.equal(context.LIMIT_PROVIDER_SETTINGS.antigravity, undefined);
 
-  // Initial unset card defaults to CLI only inside the Connection card with no duplicate description.
+  // Initial unset card defaults to CLI (Recommended) inside the Connection card with no duplicate description.
   renderCurrent();
   const initialSelect = byId.get('antigravityQuotaSourceSelect');
   assert.ok(initialSelect);
   assert.equal(initialSelect.value, 'cli');
   assert.deepEqual(initialSelect.children.map(o => o.value), ['cli', 'auto', 'oauth']);
+  assert.deepEqual(initialSelect.children.map(o => o.textContent), [
+    'CLI (Recommended)', 'Hybrid (RPC & OAuth)', 'Linked accounts only (OAuth)'
+  ]);
   assert.deepEqual(initialSelect.children.map(o => o.dataset.selectDescription), [
     'settings.limits.antigravityQuotaSource.cliDesc',
     'settings.limits.antigravityQuotaSource.autoDesc',
@@ -241,7 +248,7 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
   assert.equal(findNodes(renderedPanel, node => node.className === 'settings-item-desc').length, 0);
   assert.equal(byId.get('antigravityQuotaSourceConfirmButton'), undefined);
 
-  // CLI -> Auto does not save yet; opens inline confirmation and Cancel reverts cleanly.
+  // CLI -> Hybrid does not save yet; opens inline confirmation and Cancel reverts cleanly.
   initialSelect.value = 'auto';
   initialSelect.listeners.change();
   assert.equal(saved.length, 0);
@@ -270,13 +277,13 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
   assert.equal(state.antigravityQuotaSourcePending, '');
   assert.equal(byId.get('antigravityQuotaSourceSelect').value, 'oauth');
 
-  // OAuth -> Auto saves immediately without confirmation.
+  // OAuth -> Hybrid saves immediately without confirmation.
   byId.get('antigravityQuotaSourceSelect').value = 'auto';
   byId.get('antigravityQuotaSourceSelect').listeners.change();
   await new Promise(setImmediate);
   assert.deepEqual(saved.at(-1), { antigravityQuotaSource: 'auto' });
 
-  // Auto -> OAuth requires confirmation before persisting, and live source updates
+  // Hybrid -> OAuth requires confirmation before persisting, and live source updates
   // keep the selector and confirmation notice intact while swapping only the badge list.
   byId.get('antigravityQuotaSourceSelect').value = 'oauth';
   byId.get('antigravityQuotaSourceSelect').listeners.change();
@@ -295,7 +302,7 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
   assert.equal(findNodes(renderedPanel, node => node.id === 'antigravityQuotaSourceSelect')[0], selectBefore);
   assert.equal(context.limitProviderConnectionDetail('antigravity', antigravitySources, localReadings, renderedPanel), renderedPanel);
 
-  // Auto -> CLI saves immediately without confirmation and clears pending confirmation.
+  // Hybrid -> CLI saves immediately without confirmation and clears pending confirmation.
   selectBefore.value = 'cli';
   selectBefore.listeners.change();
   await new Promise(setImmediate);
@@ -304,6 +311,27 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
   assert.equal(byId.get('antigravityQuotaSourceConfirmButton'), undefined);
   assert.equal(byId.get('antigravityQuotaSourceSelect').value, 'cli');
   assert.equal(findNodes(renderedPanel, node => node.className === 'settings-item-desc').length, 0);
+});
+
+test('Antigravity quota source names match their confirmations in every locale', () => {
+  const { MESSAGES } = require('../../src/electron/renderer/i18n');
+  const expected = {
+    en: ['CLI (Recommended)', 'Hybrid (RPC & OAuth)', 'Linked accounts only (OAuth)'],
+    'zh-TW': ['CLI（推薦）', '混合模式（RPC／OAuth）', '只用已連結帳戶（OAuth）'],
+    'zh-CN': ['CLI（推荐）', '混合模式（RPC / OAuth）', '仅使用已关联账号（OAuth）'],
+    ko: ['CLI (권장)', '하이브리드 (RPC 및 OAuth)', '연결된 계정만 사용 (OAuth)'],
+    ja: ['CLI（推奨）', 'ハイブリッド（RPC / OAuth）', '連携済みアカウントのみ（OAuth）'],
+    es: ['CLI (recomendado)', 'Híbrido (RPC y OAuth)', 'Solo cuentas vinculadas (OAuth)'],
+    'pt-BR': ['CLI (recomendado)', 'Híbrido (RPC e OAuth)', 'Apenas contas vinculadas (OAuth)']
+  };
+  assert.deepEqual(Object.keys(MESSAGES).sort(), Object.keys(expected).sort());
+  for (const [locale, labels] of Object.entries(expected)) {
+    const message = key => MESSAGES[locale][`settings.limits.antigravityQuotaSource.${key}`];
+    assert.deepEqual(['cli', 'auto', 'oauth'].map(message), labels, locale);
+    // The confirmation has to name the mode the user just picked.
+    assert.ok(message('confirmAuto').includes(labels[1]), `${locale}: confirmAuto`);
+    assert.ok(message('confirmOauth').includes(labels[2]), `${locale}: confirmOauth`);
+  }
 });
 
 test('leaving Antigravity disarms confirmation and reselecting the same mode restores it', async () => {

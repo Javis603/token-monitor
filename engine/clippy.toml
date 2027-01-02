@@ -1,0 +1,6 @@
+# Cursor uses native TLS except on Android. Other clients explicitly use rustls.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "use tm_core::http::client() so the TLS backend is explicit (#1250)" },
+    { path = "reqwest::Client::builder", reason = "use tm_core::http::client_builder() so the TLS backend is explicit (#1250)" },
+    { path = "reqwest::ClientBuilder::new", reason = "use tm_core::http::client_builder() so the TLS backend is explicit (#1250)" },
+]

@@ -1,10 +1,5 @@
 'use strict';
 
-// A full tick asks tokscale for Today, Month and All Time in one windowed scan
-// (`--window NAME:SINCE:UNTIL`, vendored fork) instead of three serial scans
-// that each pay the same full load. Binaries without the flag keep the serial
-// scans, and that answer is remembered per binary.
-
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -74,8 +69,7 @@ function child({ code = 0, stdout = '', stderr = '' }) {
   return proc;
 }
 
-// What a pre-`--window` build prints. clap's usage line names `--client`, which
-// must not read as an unknown-client rejection.
+// An older override can reject --window while naming --client in its usage line.
 const OLD_BINARY_REJECTION = "error: unexpected argument '--window' found\n\n"
   + 'Usage: tokscale --json --client <CLIENTS>\n\n'
   + "For more information, try '--help'.\n";
@@ -101,8 +95,6 @@ async function withSpawn(handler, run) {
     delete require.cache[collectorPath];
   }
 }
-
-const scanCalls = (calls) => calls.filter((args) => !args.includes('--help'));
 
 test('a full tick reads every period from one windowed scan in the captured calendar', async () => {
   const requests = [];
@@ -137,7 +129,7 @@ test('a windowed result missing a window fails the tick instead of publishing th
   }
 });
 
-test('a binary without windowed mode keeps the serial scans', async () => {
+test('an injected scanner without windowed mode keeps the serial scans', async () => {
   const flags = [];
   const { collectUsageOnce } = freshCollector();
   const result = await collectUsageOnce(baseOptions({
@@ -169,51 +161,52 @@ test('an All Time start that is not a calendar day keeps the serial scans', asyn
   }
 });
 
-test('the windowed binary is spawned once with the production grouping', () => withSpawn(
+test('a full scan requests workspace grouping only when Projects is enabled', () => withSpawn(
   () => ({ stdout: JSON.stringify(WINDOWED) }),
   async (calls, { collectUsageOnce }) => {
     assertPeriods(await collectUsageOnce(baseOptions()));
-    const scans = scanCalls(calls);
-    assert.equal(scans.length, 1);
-    // Before `--client`, so an older binary reports the unknown flag rather
-    // than a fork-only client it can only accept once the rest parses.
-    const client = scans[0].indexOf('--client');
-    assert.deepEqual(scans[0].slice(client - WINDOW_FLAGS.length, client), WINDOW_FLAGS);
-    assert.equal(scans[0][scans[0].indexOf('--group-by') + 1], 'client,workspace,session,model');
-    assert.ok(!scans[0].includes('--today'));
+    assertPeriods(await collectUsageOnce(baseOptions({ projectsEnabled: false })));
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls.map(args => args[args.indexOf('--group-by') + 1]), [
+      'client,workspace,session,model', 'client,session,model'
+    ]);
+    for (const args of calls) {
+      const client = args.indexOf('--client');
+      assert.deepEqual(args.slice(client - WINDOW_FLAGS.length, client), WINDOW_FLAGS);
+      assert.ok(!args.includes('--today'));
+    }
   }
 ));
 
-// clap reports the first argument it cannot parse. The pinned fork accepts a
-// fork-only client such as qodercn only when the rest of the command line
-// parses, so an unknown flag placed after `--client` surfaces as a bad client.
-function olderBinary(args) {
-  const window = args.indexOf('--window');
-  if (window < 0) return { stdout: JSON.stringify(serialReport(args)) };
-  const client = args.indexOf('--client');
-  if (client < window && args[client + 1].split(',').includes('qodercn')) {
-    return { code: 2, stderr: "error: invalid value 'qodercn' for '--client <CLIENTS>'\n" };
-  }
-  return { code: 2, stderr: OLD_BINARY_REJECTION };
-}
+test('only an override can request serial scans by rejecting --window', async t => {
+  const resolver = require('../../src/shared/engine/resolver');
+  const selected = { source: 'cache', path: 'tm-engine' };
+  t.mock.method(resolver, 'resolvePlatformBinary', () => selected);
+  const options = baseOptions({ clients: 'claude,qodercn' });
+  const rejectWindow = args => args.includes('--window')
+    ? { code: 2, stderr: OLD_BINARY_REJECTION }
+    : { stdout: JSON.stringify(serialReport(args)) };
 
-test('a binary that rejects --window falls back without a capability probe and is remembered', () => withSpawn(
-  olderBinary,
-  async (calls, { collectUsageOnce }) => {
-    assertPeriods(await collectUsageOnce(baseOptions({ clients: 'claude,qodercn' })));
-    assertPeriods(await collectUsageOnce(baseOptions({ clients: 'claude,qodercn' })));
-    assert.ok(!calls.some((args) => args.includes('--help')), 'no --client capability probe');
-    const windowed = calls.filter((args) => args.includes('--window'));
-    assert.equal(windowed.length, 1, 'the rejection is cached per binary');
-    assert.equal(scanCalls(calls).length, 1 + 3 + 3);
-  }
-));
+  await withSpawn(rejectWindow, async (calls, { collectUsageOnce }) => {
+    await assert.rejects(collectUsageOnce(options), { tokscaleExitCode: 2, tokscaleStderr: OLD_BINARY_REJECTION });
+    assert.equal(calls.length, 1);
+  });
+
+  selected.source = 'override';
+  await withSpawn(rejectWindow, async (calls, { collectUsageOnce }) => {
+    assertPeriods(await collectUsageOnce(options));
+    assertPeriods(await collectUsageOnce(options));
+    assert.equal(calls.filter(args => args.includes('--window')).length, 1);
+    assert.equal(calls.length, 1 + 3 + 3);
+    assert.ok(calls.every(args => args[args.indexOf('--client') + 1] === 'claude,qodercn'));
+  });
+});
 
 test('a windowed report in another shape fails the tick', () => withSpawn(
   () => ({ stdout: JSON.stringify(report(1)) }),
   async (calls, { collectUsageOnce }) => {
     await assert.rejects(collectUsageOnce(baseOptions()), /unsupported shape/);
-    assert.equal(scanCalls(calls).length, 1);
+    assert.equal(calls.length, 1);
   }
 ));
 
@@ -247,7 +240,7 @@ test('the offline Cursor scan keeps native ranges when only the extra sync day i
       await runtime.refreshClient('cursor');
       await runtime.whenIdle();
       assert.deepEqual(errors, []);
-      const scans = scanCalls(calls).filter(args => args.includes('--window'));
+      const scans = calls.filter(args => args.includes('--window'));
       assert.ok(scans.length > 0);
       for (const args of scans) {
         assert.ok(args.includes('--offline'));
@@ -262,4 +255,48 @@ test('the offline Cursor scan keeps native ranges when only the extra sync day i
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });
+});
+
+function wslHomes(options) {
+  return require('../../src/shared/wslUsage').collectWslUsage(options, {
+    platform: 'win32',
+    exec: cmd => cmd === 'reg' ? 'Lxss' : 'Ubuntu\n',
+    readdirSync: dir => dir.endsWith('\\home') ? ['alice', 'bob'] : [],
+    existsSync: file => file.includes('\\home\\') && file.endsWith('\\.claude\\projects')
+  });
+}
+
+test('WSL parses each home once with only the three accounting windows and the captured calendar', async () => {
+  await withSpawn(args => ({ stdout: JSON.stringify(args.includes('--home') ? WINDOWED : {
+    schemaVersion: 1, windows: { today: report(0), month: report(0), allTime: report(0) }
+  }) }), async (calls, { collectUsageOnce }) => {
+    const result = await collectUsageOnce(baseOptions({
+      wslScanEnabled: true, collectWslUsage: wslHomes, nativeRangesEnabled: true, projectsEnabled: false
+    }));
+    const homes = calls.filter(args => args.includes('--home'));
+    assert.equal(homes.length, 2);
+    assert.deepEqual(homes.map(args => args[args.indexOf('--home') + 1]),
+      ['\\\\wsl$\\Ubuntu\\home\\alice', '\\\\wsl$\\Ubuntu\\home\\bob']);
+    for (const args of homes) {
+      assert.deepEqual(args.slice(args.indexOf('--window'), args.indexOf('--client')), WINDOW_FLAGS);
+      assert.equal(args[args.indexOf('--bucket-timezone') + 1], result.periodWindows.timeZone);
+      assert.equal(args[args.indexOf('--group-by') + 1], 'client,session,model');
+    }
+    assert.deepEqual([result.today.totalTokens, result.month.totalTokens, result.allTime.totalTokens], [2, 40, 600]);
+  });
+});
+
+test('only unsupported WSL windows fall back to serial ranges, malformed homes are skipped atomically', async () => {
+  const serial = [], logged = [];
+  const result = await freshCollector().collectUsageOnce(baseOptions({
+    wslScanEnabled: true, collectWslUsage: wslHomes, logger: line => logged.push(line),
+    runTokscaleWindows: async ({ flags = [] }) => !flags.length ? WINDOWED.windows
+      : flags.at(-1).endsWith('alice') ? null : { today: report(100), month: report(200) },
+    runTokscale: async ({ flags }) => { serial.push(flags); return serialReport(flags); }
+  }));
+  assert.equal(serial.length, 3);
+  assert.ok(serial.every(flags => flags.at(-1).endsWith('alice')));
+  assert.deepEqual(serial.map(flags => flags[0]), ['--today', '--month', '--since']);
+  assert.ok(logged.some(line => line.includes('missing the allTime window')));
+  assert.deepEqual([result.today.totalTokens, result.month.totalTokens, result.allTime.totalTokens], [2, 40, 600]);
 });

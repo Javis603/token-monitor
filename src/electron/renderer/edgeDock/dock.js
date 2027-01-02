@@ -30,7 +30,7 @@ const limitWindowsViewApi = window.TokenMonitorLimitWindowsView;
 const subscriptionDisplayApi = window.TokenMonitorSubscriptionDisplay;
 const subscriptionTextApi = window.TokenMonitorSubscriptionText;
 const { limitFillPercent, limitModeSuffix } = window.TokenMonitorLimitDisplayMode;
-const codexAccountControlApi = window.TokenMonitorCodexAccountControl;
+const accountControlApi = window.TokenMonitorAccountControl;
 const { activateOnPress } = window.TokenMonitorPressActivation;
 const { clientColors, limitProviderBrandColor, modelColor, modelVendorFor } = window.TokenMonitorUsageCharts;
 const { UNATTRIBUTED_KEY } = window.TokenMonitorUsageAttributionRows;
@@ -62,7 +62,8 @@ const BREAKDOWN_VISIBLE_ROWS = 6;
 
 const root = document.getElementById('edgeDockRoot');
 const query = new URLSearchParams(window.location.search);
-const surface = query.get('surface') || 'rail';
+// The stage is a second rail page, on screen while the rail is between edges.
+const surface = query.get('surface') === 'stage' ? 'rail' : query.get('surface') || 'rail';
 const reducedMotionMedia = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const tokenNumberAnimationApi = window.TokenMonitorTokenNumberAnimation;
 const railNumberRollApi = window.TokenMonitorEdgeDockRailNumberRoll;
@@ -73,7 +74,8 @@ const state = {
   payload: null,
   locale: 'en',
   appearanceKey: '',
-  breakdownMode: 'tools'
+  breakdownMode: 'tools',
+  fleetLayout: 'compact'
 };
 const maskSupport = new Map();
 
@@ -179,22 +181,27 @@ function pluginCard(cell) {
   return card;
 }
 
-const codexAccountControl = codexAccountControlApi.createCodexAccountControl({
-  document,
-  requestAnimationFrame,
-  translate: t,
-  switchAccount: (accountId) => bridge.switchCodexAccount(accountId),
-  requestRender: () => {
-    if (surface === 'bubble' && state.payload?.cell) renderBubble(state.payload);
-    if (surface === 'notch' && state.payload) notchRenderer.render(state.payload);
-  },
-  onSwitchFailure: (message) => {
-    console.log(`[edge-dock] codex account switch failed: ${message}`);
-  },
-  onPostSwitchError: (error) => {
-    console.log(`[edge-dock] codex post-switch update failed: ${error?.message || error}`);
-  }
-});
+function createDockAccountControl(provider, label) {
+  return accountControlApi.createAccountControl({
+    providerLabel: label,
+    document,
+    requestAnimationFrame,
+    translate: t,
+    switchAccount: (accountId) => bridge.switchAccount(provider, accountId),
+    requestRender: () => {
+      if (surface === 'bubble' && state.payload?.cell) renderBubble(state.payload);
+      if (surface === 'notch' && state.payload) notchRenderer.render(state.payload);
+    },
+    onSwitchFailure: (message) => {
+      console.log(`[edge-dock] ${provider} account switch failed: ${message}`);
+    },
+    onPostSwitchError: (error) => {
+      console.log(`[edge-dock] ${provider} post-switch update failed: ${error?.message || error}`);
+    }
+  });
+}
+const codexAccountControl = createDockAccountControl('codex', 'Codex');
+const antigravityAccountControl = createDockAccountControl('antigravity', 'Antigravity CLI');
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -398,19 +405,19 @@ function displaySeverity(remainingPercent) {
   return 'ok';
 }
 
-// The Codex account the card can switch to, resolved from the cell projection
+// The account the card can switch to, resolved from the cell projection
 // rather than from settings: the dock renderer has none. The shared row asks
 // about the collector record, so the projection is looked up by it.
 const accountSummaries = new WeakMap();
 let cardForecast = null;
 
-const codexAccounts = {
+const projectedAccounts = {
   matchesActive: (provider) => accountSummaries.get(provider)?.active === true,
   switchTarget: (provider) => {
     const id = String(accountSummaries.get(provider)?.switchAccountId || '');
     return id ? { id } : null;
   },
-  canSwitchSystemAccount: () => typeof bridge.switchCodexAccount === 'function'
+  canSwitchSystemAccount: () => typeof bridge.switchAccount === 'function'
 };
 
 // The card's quota rows are the Limits page's quota rows: the same builder,
@@ -553,6 +560,279 @@ function historyRow(card, key) {
   return [...card.querySelectorAll('[data-limit-history]')].find(row => row.dataset.limitHistory === key);
 }
 
+// In-card transitions (view switches like Tools/Models or Compact/Detailed, and
+// session subagent family expand/collapse) follow the card's own spring, crossfade
+// and disclosure rhythm rather than snapping the frame or popping rows in place.
+const VIEW_BODY_SELECTOR = '.edge-dock-clients, system-meter';
+const VIEW_FADE = { duration: 160, easing: 'ease-in-out', fill: 'both' };
+
+const cardInnerMotion = surface === 'bubble' ? (() => {
+  const familyMotions = new Set();
+  let viewMotion = null;
+  let anchored = false;
+  let pendingAnimate = false;
+
+  const familyByKey = (card, key) => [...card.querySelectorAll('details.edge-dock-session-family[data-key]')]
+    .find(node => node.dataset.key === key);
+  const liveFamilyBody = (family) => [...family.children]
+    .find(child => child.classList?.contains('edge-dock-sessions') && child.getAttribute('aria-hidden') !== 'true');
+
+  function clearView() {
+    const motion = viewMotion;
+    viewMotion = null;
+    if (!motion) return;
+    motion.incoming?.cancel();
+    motion.outgoing?.cancel();
+    motion.ghost?.remove();
+  }
+
+  function clearFamilies() {
+    for (const motion of familyMotions) {
+      motion.animation.cancel();
+      if (motion.ghost) {
+        motion.node.remove();
+        if (motion.family) {
+          delete motion.family.dataset.folding;
+          if (!expandedSessionGroups.has(sessionGroupExpansionKey(motion.key))) motion.family.open = false;
+        }
+      }
+    }
+    familyMotions.clear();
+  }
+
+  function clear() {
+    clearView();
+    clearFamilies();
+  }
+
+  function reset() {
+    clear();
+    anchored = false;
+    pendingAnimate = false;
+  }
+
+  function settledDelta(card) {
+    let delta = 0;
+    for (const motion of familyMotions) {
+      if (motion.node.isConnected && card.contains(motion.node)) {
+        delta += motion.to - motion.node.getBoundingClientRect().height;
+      }
+    }
+    return delta;
+  }
+
+  function animateFamilyHeight(node, from, to, { ghostKey, family } = {}) {
+    const ghost = ghostKey !== undefined;
+    if (!node?.animate) {
+      if (ghost) {
+        node?.remove();
+        if (family) {
+          delete family.dataset.folding;
+          if (!expandedSessionGroups.has(sessionGroupExpansionKey(ghostKey))) family.open = false;
+        }
+      }
+      return;
+    }
+    const frames = [{ height: `${from}px`, opacity: from > 0 ? 1 : 0 }, { height: `${to}px`, opacity: to > 0 ? 1 : 0 }];
+    const motion = {
+      node, to, ghost, key: ghostKey, family,
+      animation: node.animate(frames, ghost ? { ...HISTORY_MOTION, fill: 'forwards' } : HISTORY_MOTION)
+    };
+    familyMotions.add(motion);
+    const finish = () => {
+      if (!familyMotions.delete(motion)) return;
+      if (ghost) {
+        node.remove();
+        if (motion.family) {
+          delete motion.family.dataset.folding;
+          if (!expandedSessionGroups.has(sessionGroupExpansionKey(ghostKey))) motion.family.open = false;
+        }
+      }
+      const card = contentLayer.querySelector('.edge-dock-card');
+      if (!card || state.payload?.cell?.id !== card.dataset.cellId) return;
+      overflowText.refresh();
+      if (state.payload.cell.kind === 'provider') reserveAccountHeight(card, state.payload.maxCardHeight);
+      bubbleLayout.prepare({ card, payload: state.payload });
+    };
+    motion.animation.finished.then(finish, () => {});
+  }
+
+  function cloneViewGhost(previous, outgoingBody) {
+    const cardRect = previous.getBoundingClientRect();
+    const bodyRect = outgoingBody.getBoundingClientRect();
+    const scrollTargets = [outgoingBody, ...outgoingBody.querySelectorAll('.sm-fleet, .edge-dock-accounts')];
+    const scrollTops = scrollTargets.map(node => node.scrollTop || 0);
+    const ghost = outgoingBody.cloneNode(true);
+    ghost.inert = true;
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.removeAttribute('id');
+    ghost.removeAttribute('data-dom-island');
+    ghost.removeAttribute('data-dom-kind');
+    for (const node of ghost.querySelectorAll('[id]')) node.removeAttribute('id');
+    Object.assign(ghost.style, {
+      position: 'absolute',
+      top: `${bodyRect.top - cardRect.top + (previous.scrollTop || 0)}px`,
+      left: `${bodyRect.left - cardRect.left + (previous.scrollLeft || 0)}px`,
+      width: `${bodyRect.width}px`,
+      height: `${bodyRect.height}px`,
+      margin: '0',
+      pointerEvents: 'none'
+    });
+    return { ghost, scrollTops };
+  }
+
+  function capture(previous, nextCard, { sameCard, viewSwitched, platform }) {
+    if (!sameCard) {
+      reset();
+      return null;
+    }
+    if (viewSwitched) {
+      pendingAnimate = true;
+      const outgoingBody = previous.querySelector(VIEW_BODY_SELECTOR);
+      const outgoingOpacity = outgoingBody && typeof getComputedStyle === 'function'
+        ? getComputedStyle(outgoingBody).opacity || '1' : '1';
+      clearView();
+      clearFamilies();
+      const view = !prefersReducedMotion() && outgoingBody
+        ? { opacity: outgoingOpacity, ...(platform === 'win32' ? { ghost: null, scrollTops: [] } : cloneViewGhost(previous, outgoingBody)) }
+        : null;
+      return { view, previousOpen: new Set(), collapsing: [], interruptedFrom: new Map() };
+    }
+    const nextFamilies = [...nextCard.querySelectorAll('details.edge-dock-session-family[data-key]')];
+    const nextKeys = new Set(nextFamilies.map(node => node.dataset.key));
+    const nextOpen = new Set(nextFamilies.filter(node => node.open && liveFamilyBody(node)).map(node => node.dataset.key));
+    const previousOpen = new Set();
+    const collapsing = [];
+    const interruptedFrom = new Map();
+    for (const family of previous.querySelectorAll('details.edge-dock-session-family[data-key]')) {
+      const key = family.dataset.key;
+      const live = liveFamilyBody(family);
+      if (live) {
+        previousOpen.add(key);
+        if (!nextOpen.has(key)) {
+          const height = live.getBoundingClientRect().height;
+          for (const motion of [...familyMotions]) {
+            if (!motion.ghost && motion.node === live) {
+              motion.animation.cancel();
+              familyMotions.delete(motion);
+            }
+          }
+          if (nextKeys.has(key)) {
+            pendingAnimate = true;
+            if (!prefersReducedMotion() && height > 0) {
+              const ghost = live.cloneNode(true);
+              ghost.inert = true;
+              ghost.setAttribute('aria-hidden', 'true');
+              for (const node of ghost.querySelectorAll('[id]')) node.removeAttribute('id');
+              collapsing.push({ key, ghost, height });
+            }
+          }
+        }
+      } else if (nextOpen.has(key)) {
+        for (const motion of [...familyMotions]) {
+          if (motion.ghost && motion.key === key) {
+            interruptedFrom.set(key, motion.node.getBoundingClientRect().height);
+            motion.animation.cancel();
+            motion.node.remove();
+            familyMotions.delete(motion);
+          }
+        }
+      }
+    }
+    for (const motion of [...familyMotions]) {
+      if (motion.ghost && !nextKeys.has(motion.key)) {
+        motion.animation.cancel();
+        motion.node.remove();
+        familyMotions.delete(motion);
+      }
+    }
+    return { view: null, previousOpen, collapsing, interruptedFrom };
+  }
+
+  function keepGhosts(card, captured) {
+    if (viewMotion?.ghost && viewMotion.ghost.parentNode !== card) card.append(viewMotion.ghost);
+    for (const motion of [...familyMotions]) {
+      if (!motion.ghost) continue;
+      const family = familyByKey(card, motion.key);
+      if (!family) {
+        motion.animation.cancel();
+        motion.node.remove();
+        familyMotions.delete(motion);
+        continue;
+      }
+      motion.family = family;
+      family.dataset.folding = 'true';
+      family.open = true;
+      if (motion.node.parentNode !== family) family.append(motion.node);
+    }
+    if (!captured) return;
+    for (const item of captured.collapsing) {
+      const family = familyByKey(card, item.key);
+      if (!family) continue;
+      family.dataset.folding = 'true';
+      family.open = true;
+      family.append(item.ghost);
+      animateFamilyHeight(item.ghost, item.height, 0, { ghostKey: item.key, family });
+    }
+  }
+
+  function play(card, captured) {
+    if (!captured) return;
+    if (captured.view) {
+      if (card.scrollTop > 0) card.scrollTop = 0;
+      const incoming = card.querySelector(VIEW_BODY_SELECTOR);
+      if (incoming?.animate && !prefersReducedMotion()) {
+        const { opacity, ghost, scrollTops } = captured.view;
+        const incomingAnim = incoming.animate([{ opacity: 0 }, { opacity: 1 }], VIEW_FADE);
+        const motion = { incoming: incomingAnim, outgoing: null, ghost, card };
+        if (ghost) {
+          card.append(ghost);
+          const targets = [ghost, ...ghost.querySelectorAll('.sm-fleet, .edge-dock-accounts')];
+          targets.forEach((node, index) => { if (scrollTops[index]) node.scrollTop = scrollTops[index]; });
+          motion.outgoing = ghost.animate([{ opacity }, { opacity: 0 }], VIEW_FADE);
+          motion.outgoing.finished.then(() => { if (viewMotion === motion) ghost.remove(); }, () => {});
+        }
+        viewMotion = motion;
+        incomingAnim.finished.then(() => {
+          if (viewMotion !== motion) return;
+          motion.ghost?.remove();
+          viewMotion = null;
+        }, () => {});
+      }
+      return;
+    }
+    for (const family of card.querySelectorAll('details.edge-dock-session-family[data-key]')) {
+      const key = family.dataset.key;
+      const live = liveFamilyBody(family);
+      if (!live || captured.previousOpen.has(key)) continue;
+      pendingAnimate = true;
+      delete family.dataset.folding;
+      if (card.parentNode === contentLayer && !prefersReducedMotion()) {
+        const to = live.getBoundingClientRect().height;
+        const from = captured.interruptedFrom.get(key) ?? 0;
+        if (to > 0 && Math.abs(to - from) > 0.5) animateFamilyHeight(live, from, to, { family });
+      }
+    }
+  }
+
+  function placement(cellId, height, payload, historyExpanded) {
+    const sizeChanged = payload.placed?.cellId === cellId && payload.placed.height !== height;
+    if (pendingAnimate && sizeChanged) anchored = true;
+    const shouldAnchor = historyExpanded || anchored;
+    const placed = payload.placed?.cellId === cellId && payload.placed.height === height
+      && (payload.placed.historyAnchor !== undefined) === shouldAnchor;
+    if (placed) {
+      pendingAnimate = false;
+      return { placed: true, anchored: shouldAnchor, animating: false };
+    }
+    const animating = (dockHistory ? historyMotions.size > 0 : false) || familyMotions.size > 0 || pendingAnimate;
+    pendingAnimate = false;
+    return { placed: false, anchored: shouldAnchor, animating };
+  }
+
+  return { clear, reset, settledDelta, capture, keepGhosts, play, placement };
+})() : null;
+
 const dockHistory = surface === 'bubble' && bridge.readLimitHistory ? {
   key: provider => LIMIT_PROVIDER_IDS.includes(provider.provider)
     ? window.TokenMonitorLimitsHistoryIdentity.historyRowKey(provider) : null,
@@ -677,7 +957,8 @@ function createCardWindowsView(cell = () => state.payload?.cell, forecast = () =
     limitWindowText: limitWindowTextApi.limitWindowText,
     accountIdentity: accountIdentityApi,
     accountControl: codexAccountControl,
-    codexAccounts,
+    codexAccounts: projectedAccounts,
+    antigravityAccounts: { control: antigravityAccountControl, ...projectedAccounts },
     // Probed off the stylesheet the dock borrows, so the card can never disagree
     // with the page about which providers have a mark.
     pluginMark: id => { const module = pluginQuotaMetadata(id); return module ? pluginViewsApi.navigationIcon(document, module, 12) : null; },
@@ -731,6 +1012,10 @@ bridge.onLimitProbes?.((probes) => {
   limitProbes = Array.isArray(probes) ? probes : [];
   limitWindowsView.syncLimitRefreshButtons();
 });
+
+// ---- Edges --------------------------------------------------------------------
+
+const isHorizontal = (side) => side === 'top' || side === 'bottom';
 
 // ---- Silhouette -------------------------------------------------------------
 
@@ -1070,6 +1355,7 @@ function cacheHitDetail(cell) {
 }
 
 function statLabel(metric) {
+  if (metric.startsWith('sys')) return window.SystemMonitor.label(metric);
   if (metric === 'liveRate') return t('edgeDock.stat.liveRate');
   if (metric === presentation.SESSIONS_METRIC) return t('edgeDock.sessions');
   return t(`edgeDock.period.${metric}`);
@@ -1149,8 +1435,14 @@ function runningMarksNode(cell, now = Date.now()) {
 // per period rather than separate token and cost items, since the two are read
 // together. Usage has no quota to measure against, so it gets text, not a ring.
 function statCellNode(cell, rollSnapshot) {
-  const node = el('div', 'edge-dock-cell edge-dock-cell-stat');
+  const node = el('div', 'edge-dock-cell');
   node.dataset.metric = cell.metric;
+  if (cell.metric.startsWith('sys')) {
+    if (cell.metric === 'sysFleet') node.classList.add('edge-dock-cell-stat');
+    node.append(window.SystemMonitor.meter('rail', cell.metric, ringNode));
+    return node;
+  }
+  node.classList.add('edge-dock-cell-stat');
   node.append(el('span', 'edge-dock-stat-label', statShortLabel(cell)));
   if (cell.metric === 'liveRate') {
     node.classList.toggle('is-idle', cell.idle === true);
@@ -1514,16 +1806,19 @@ const RING_FIGURE_MS = 280;
 // that shows the reveal.
 function sweepRingsIn() {
   if (prefersReducedMotion() || !railNode) return () => {};
-  const half = root.clientHeight / 2 || 1;
+  const horizontal = isHorizontal(root.dataset.side);
+  const half = (horizontal ? root.clientWidth : root.clientHeight) / 2 || 1;
   const runs = [];
   const hold = (animation, delay) => {
     animation.pause();
     runs.push({ animation, delay });
   };
-  for (const cell of railNode.querySelectorAll('.edge-dock-cell[data-ring-motion-key]')) {
+  for (const cell of railNode.querySelectorAll('.edge-dock-cell[data-ring-motion-key], system-meter[mode=rail][data-ring-remaining]')) {
     const circle = cell.querySelector('.edge-dock-ring-fill');
     const remaining = Number(cell.dataset.ringRemaining);
-    const distance = Math.abs(cell.offsetTop + cell.offsetHeight / 2 - half);
+    const slot = cell.closest('.edge-dock-cell');
+    const middle = horizontal ? slot.offsetLeft + slot.offsetWidth / 2 : slot.offsetTop + slot.offsetHeight / 2;
+    const distance = Math.abs(middle - half);
     const delay = RING_SWEEP_DELAY_MS + Math.min(1, distance / half) * RING_SWEEP_SPREAD_MS;
     // An empty ring has no arc to draw, but its figure still arrives with the wave.
     if (circle?.animate && remaining > 0) hold(circle.animate([
@@ -1559,6 +1854,81 @@ root.addEventListener('animationend', (event) => {
   if (event.animationName === 'edge-dock-rail-in') root.classList.remove('is-revealing');
 });
 
+// A compact ring is drawn at this share of a full one (dock.css), which the sizes
+// the main process sends for a rail between edges already include.
+const COMPACT_RING_SCALE = 34 / 42;
+
+// Cells are placed on the main process's layout so hover hit-testing and what is
+// painted can never drift apart. Between edges each has a centre and a size of
+// its own instead of a slot.
+function placeCell(node, index, { shape, cellLayout, side, zoom = 1 }) {
+  const { style } = node;
+  const pose = shape?.cells?.[index];
+  for (const property of ['top', 'height', 'left', 'width', 'transform']) style[property] = '';
+  for (const part of ['caption', 'figure']) style.setProperty(`--edge-dock-${part}`, pose ? String(Math.round(pose[part] * 100) / 100) : '');
+  if (pose) {
+    const scale = pose.scale / zoom / (cellLayout?.compact ? COMPACT_RING_SCALE : 1);
+    style.transform = `translate(${pose.x / zoom}px, ${pose.y / zoom}px) translate(-50%, -50%) scale(${scale})`;
+  } else if (cellLayout) {
+    const [start, size] = isHorizontal(side) ? ['left', 'width'] : ['top', 'height'];
+    style[start] = `${cellLayout.tops[index]}px`;
+    style[size] = `${cellLayout.heights[index]}px`;
+  }
+}
+
+function placeCells(payload) {
+  if (!railNode) return;
+  railNode.classList.toggle('is-staged', Boolean(payload.shape?.cells));
+  [...railNode.children].forEach((node, index) => placeCell(node, index, payload));
+}
+
+// Cell centres in window pixels, wherever the rail is.
+function cellCentres({ shape, cellLayout, side, zoom = 1 }) {
+  if (shape?.cells) return shape.cells;
+  return (cellLayout?.tops || []).map((top, index) => {
+    const along = (top + cellLayout.heights[index] / 2) * zoom;
+    return isHorizontal(side) ? { x: along, y: shape.height / 2 } : { x: shape.width / 2, y: along };
+  });
+}
+
+// A rail let go after rounding a corner that turned its order over: every cell
+// leaves toward the place it reads in order and arrives there. Travelling the
+// whole way would pile them all up in the middle.
+const REORDER_MS = 280;
+const REORDER_SHIFT = 10;
+let railOrder = null;
+let shownRail = null;
+
+function restoreReadingOrder(payload) {
+  if (prefersReducedMotion() || !shownRail?.shape || !payload.shape) return;
+  const zoom = payload.zoom || 1;
+  const before = cellCentres(shownRail);
+  const after = cellCentres(payload);
+  [...railNode.children].forEach((node, index) => {
+    if (!before[index] || !after[index]) return;
+    const x = (before[index].x - after[index].x) / zoom;
+    const y = (before[index].y - after[index].y) / zoom;
+    const distance = Math.hypot(x, y);
+    if (distance < 1) return;
+    const step = Math.min(0.5, REORDER_SHIFT / distance);
+    const at = (share, opacity, offset) => ({ transform: `translate(${x * share}px, ${y * share}px)`, opacity, offset });
+    node.animate([
+      { ...at(1, 1, 0), easing: 'ease-in' }, at(1 - step, 0, 0.4),
+      { ...at(step, 0, 0.4), easing: 'cubic-bezier(0.33, 1, 0.68, 1)' }, at(0, 1, 1)
+    ], { duration: REORDER_MS });
+  });
+}
+
+// The rail and the stage take turns showing the same cells, so their spinners turn
+// on the wall clock: the one taking over is where the other had got to.
+const SPIN_MS = 1400;
+
+function alignSpinners() {
+  for (const spinner of railNode.querySelectorAll('[data-running="yes"] .edge-dock-ring-spinner')) {
+    for (const animation of spinner.getAnimations?.() || []) animation.startTime = -(performance.timeOrigin % SPIN_MS);
+  }
+}
+
 function renderRail(payload) {
   root.dataset.side = payload.side;
   root.classList.toggle('is-always', payload.always === true);
@@ -1578,6 +1948,7 @@ function renderRail(payload) {
   }
   const layout = payload.cellLayout || null;
   railNode.classList.toggle('is-compact', layout?.compact === true);
+  railNode.classList.toggle('is-staged', Boolean(payload.shape?.cells));
   const retainedPlugins = new Map([...railNode.children].filter(node => node.dataset.pluginRef).map(node => [node.dataset.cellId, node]));
   const ringSnapshot = captureRingResetMotion();
   const rollSnapshot = railNumberRoll.capture(railNode);
@@ -1587,12 +1958,7 @@ function renderRail(payload) {
     node.dataset.cellId = cell.id;
     node.dataset.key = cell.id;
     node.dataset.index = String(index);
-    // Cells are placed on the main process's layout so hover hit-testing and
-    // what is painted can never drift apart.
-    if (layout) {
-      node.style.top = `${layout.tops[index]}px`;
-      node.style.height = `${layout.heights[index]}px`;
-    }
+    placeCell(node, index, payload);
     node.classList.toggle('is-focused', payload.focusCellId === cell.id);
     if (cell.kind !== 'plugin' && pluginContent?.hasTarget(`edgeDock.rail.${cell.kind}.content`)) {
       const native = el('div', 'plugin-native-content'); native.append(...node.childNodes); node.append(native);
@@ -1600,6 +1966,10 @@ function renderRail(payload) {
     nodes.push(node);
   });
   const retained = cardDom.reconcileChildren(railNode, nodes);
+  if (railOrder !== null && payload.reorder !== railOrder) restoreReadingOrder(payload);
+  railOrder = payload.reorder;
+  shownRail = payload;
+  alignSpinners();
   const targets = [];
   (payload.cells || []).forEach((cell, index) => {
     if (cell.kind === 'plugin') return;
@@ -1982,7 +2352,7 @@ function sessionsContainer(sessions, options = {}) {
       row.setAttribute('role', 'button');
       row.setAttribute('aria-expanded', String(family.open));
       family.addEventListener('toggle', () => {
-        if (!family.isConnected || family.open === expandedSessionGroups.has(expansionKey)) return;
+        if (!family.isConnected || family.dataset.folding === 'true' || family.open === expandedSessionGroups.has(expansionKey)) return;
         row.setAttribute('aria-expanded', String(family.open));
         if (family.open) expandedSessionGroups.add(expansionKey);
         else expandedSessionGroups.delete(expansionKey);
@@ -2078,8 +2448,45 @@ function appendLiveRate(card, cell) {
   });
 }
 
+function cardViewSwitcher(stateKey, label, choices) {
+  const switcher = el('div', 'edge-dock-breakdown-switch');
+  switcher.setAttribute('role', 'group');
+  switcher.setAttribute('aria-label', label);
+  for (const [value, text] of choices) {
+    const active = state[stateKey] === value;
+    const option = el('button', 'edge-dock-breakdown-option', text);
+    option.type = 'button';
+    option.classList.toggle('is-active', active);
+    option.setAttribute('aria-pressed', String(active));
+    // A repaint between press and release could replace the button.
+    activateOnPress(option, () => {
+      if (state[stateKey] === value) return;
+      state[stateKey] = value;
+      renderBubble(state.payload);
+    });
+    switcher.append(option);
+  }
+  return switcher;
+}
+
 function statCard(cell) {
   const card = el('section', 'edge-dock-card');
+  if (cell.metric.startsWith('sys')) {
+    if (cell.metric === 'sysFleet') {
+      card.dataset.viewMode = state.fleetLayout;
+      const head = el('header', 'edge-dock-card-head is-breakdown');
+      const title = el('span', 'sm-title');
+      title.append(window.SystemMonitor.icon('sysFleet'), el('span', '', t('system.fleet')));
+      head.append(title, cardViewSwitcher('fleetLayout', t('edgeDock.fleetLayout'), [
+        ['compact', t('edgeDock.fleetLayout.compact')],
+        ['detailed', t('edgeDock.fleetLayout.detailed')]
+      ]));
+      card.append(head, window.SystemMonitor.meter('bubble', 'sysFleet', undefined, state.fleetLayout));
+      return card;
+    }
+    card.append(window.SystemMonitor.meter('bubble', cell.metric));
+    return card;
+  }
   if (cell.metric === 'liveRate') {
     appendLiveRate(card, cell);
     return card;
@@ -2160,26 +2567,12 @@ function statCard(cell) {
     return card;
   }
   const breakdownMode = state.breakdownMode === 'models' ? 'models' : 'tools';
-  card.dataset.breakdownMode = breakdownMode;
+  card.dataset.viewMode = breakdownMode;
   head.classList.add('is-breakdown');
-  const switcher = el('div', 'edge-dock-breakdown-switch');
-  switcher.setAttribute('role', 'group');
-  switcher.setAttribute('aria-label', `${t('home.tools')} / ${t('home.models')}`);
-  for (const mode of ['tools', 'models']) {
-    const button = el('button', 'edge-dock-breakdown-option', t(`home.${mode}`));
-    button.type = 'button';
-    button.classList.toggle('is-active', breakdownMode === mode);
-    button.setAttribute('aria-pressed', String(breakdownMode === mode));
-    // Press-activated for the same reason as the live-rate figure: a repaint
-    // between press and release replaces the button and would swallow the click.
-    activateOnPress(button, () => {
-      if (state.breakdownMode === mode) return;
-      state.breakdownMode = mode;
-      renderBubble(state.payload);
-    });
-    switcher.append(button);
-  }
-  head.append(switcher);
+  head.append(cardViewSwitcher('breakdownMode', `${t('home.tools')} / ${t('home.models')}`, [
+    ['tools', t('home.tools')],
+    ['models', t('home.models')]
+  ]));
 
   // Both breakdowns keep the widget's list rhythm: mark, name, tokens and share,
   // followed by the same meter. The model view borrows the main renderer's vendor
@@ -2200,6 +2593,7 @@ function statCard(cell) {
       color: readableColor(clientColors[client.client] || clientColors.default)
     }));
   const list = el('div', 'edge-dock-accounts edge-dock-clients');
+  list.dataset.domKind = breakdownMode;
   const top = rows[0]?.tokens || 1;
   const sum = cell.totalTokens || rows.reduce((value, row) => value + row.tokens, 0) || 1;
   for (const entry of rows) {
@@ -2305,7 +2699,17 @@ if (surface === 'bubble') root.append(stagingLayer);
 const cardSwitch = window.TokenMonitorCardSwitch.createCardSwitch({ contentLayer, scrollSelector: CARD_SCROLL_SELECTOR,
   enabled: () => surface === 'bubble', reducedMotion: prefersReducedMotion });
 function clearCardSwitch() { cardSwitch.cancel(); }
-function captureCardSwitch(previous, sameCard, opening) { return cardSwitch.capture(previous, sameCard, opening); }
+function captureCardSwitch(previous, sameCard, opening, card) {
+  const { side, platform } = state.payload || {};
+  // On Windows the clone and its scroll restore force layout while the card
+  // springs, which stalls frames; there only the incoming reading may move.
+  const light = platform === 'win32';
+  // Along a top or bottom rail a reading goes the way the pointer went, from one cell
+  // to the next. Beside a rail the readings change over in place.
+  if (side !== 'top' && side !== 'bottom') return light ? null : cardSwitch.capture(previous, sameCard, opening);
+  const direction = Math.sign(Number(card.dataset.cellIndex) - Number(previous?.dataset.cellIndex)) || 0;
+  return cardSwitch.capture(previous, sameCard, opening, { direction, light });
+}
 function animateCardSwitch(card, motion) { cardSwitch.play(card, motion); }
 
 const cardDom = window.TokenMonitorDomReconcile.create({ nodesFor: node => pluginContent?.nodesFor(node) || [] });
@@ -2313,13 +2717,11 @@ const pendingResetSnapshots = new WeakMap();
 function commitCard(card, cellId) {
   const previous = contentLayer.querySelector('.edge-dock-card');
   const sameCard = previous?.dataset.cellId === cellId
-    && previous?.dataset.breakdownMode === card.dataset.breakdownMode;
+    && previous?.dataset.viewMode === card.dataset.viewMode;
   // The native window stays visible at zero opacity between hovers, so page
   // visibility cannot distinguish a new opening from a continuous switch.
   const opening = previous?.dataset.reveal !== card.dataset.reveal;
-  // On Windows the clone and its scroll restore force layout while the card
-  // springs, which stalls frames; the incoming reading replaces it directly.
-  const switchMotion = state.payload?.platform === 'win32' ? null : captureCardSwitch(previous, sameCard, opening);
+  const switchMotion = captureCardSwitch(previous, sameCard, opening, card);
   const resetSnapshot = pendingResetSnapshots.get(card);
   pendingResetSnapshots.delete(card);
   if (previous !== card) contentLayer.replaceChildren(card);
@@ -2405,7 +2807,8 @@ function fitCardTotal(card, scale = 1) {
 const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
   measure({ card, payload }) {
     const limit = payload.maxCardHeight || Infinity;
-    const delta = dockHistory ? settledHistoryDelta(card) : 0;
+    const delta = (dockHistory ? settledHistoryDelta(card) : 0)
+      + (typeof cardInnerMotion === 'object' && cardInnerMotion ? cardInnerMotion.settledDelta(card) : 0);
     let height = card.getBoundingClientRect().height;
     // A capped card can still be full after a fold. Measure its natural extent
     // before subtracting the outgoing history, then reapply the work-area cap.
@@ -2424,14 +2827,20 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     if (!(height > 0)) return;
     const cellId = payload.cell.id;
     const historyExpanded = card.dataset.historyExpanded === 'true';
-    const placed = payload.placed?.cellId === cellId && payload.placed.height === height
-      && (payload.placed.historyAnchor !== undefined) === historyExpanded;
-    if (commit && placed) commitCard(card, cellId);
-    else if (!placed) {
+    const next = typeof cardInnerMotion === 'object' && cardInnerMotion
+      ? cardInnerMotion.placement(cellId, height, payload, historyExpanded)
+      : {
+        placed: payload.placed?.cellId === cellId && payload.placed.height === height
+          && (payload.placed.historyAnchor !== undefined) === historyExpanded,
+        anchored: historyExpanded,
+        animating: historyExpanded && historyMotions.size > 0
+      };
+    if (commit && next.placed) commitCard(card, cellId);
+    else if (!next.placed) {
       // Main re-places the card on this size, so a pending paint report for the
       // reading it replaces must not reveal the new placement.
       cardPaintReport += 1;
-      bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
+      bridge.reportBubbleSize(cellId, height, next.anchored, next.animating);
     }
   }
 });
@@ -2445,6 +2854,7 @@ function renderBubble(payload) {
     detachedSpendTooltip?.sync(null);
     clearCardSwitch();
     if (dockHistory) clearHistoryMotions();
+    if (typeof cardInnerMotion === 'object' && cardInnerMotion) cardInnerMotion.reset();
     bubbleLayout.cancel();
     if (observedResizableCard) bubbleSizeObserver?.unobserve(observedResizableCard);
     observedResizableCard = null;
@@ -2464,6 +2874,7 @@ function renderBubble(payload) {
   const retained = cell.kind === 'plugin' && contentLayer.querySelector('.edge-dock-card-plugin:not([aria-hidden="true"])');
   if (retained && retained.dataset.pluginRef === cell.ref && retained.dataset.cellId === cell.id) {
     retained.dataset.reveal = String(payload.reveal);
+    retained.dataset.cellIndex = String(payload.cellIndex);
     retained.style.visibility = '';
     retained.style.transform = contentTransform;
     const view = pluginHost?.state('edgeDock', cell.ref);
@@ -2475,6 +2886,7 @@ function renderBubble(payload) {
   let card = cell.kind === 'stat' ? statCard(cell) : cell.kind === 'plugin' ? pluginCard(cell) : providerCard(cell);
   card.dataset.cellId = cell.id;
   card.dataset.reveal = String(payload.reveal);
+  card.dataset.cellIndex = String(payload.cellIndex);
   card.style.transform = contentTransform;
   pluginContent?.retain(cell.kind === 'plugin' ? [] : [`edgeDock.${cell.kind}.content`]);
   if (cell.kind !== 'plugin' && pluginContent?.hasTarget(`edgeDock.${cell.kind}.content`)) {
@@ -2501,13 +2913,15 @@ function renderBubble(payload) {
   }
   const resetSnapshot = cardResetAnimator.capture(previous || contentLayer);
   const sameCard = previous?.dataset.cellId === card.dataset.cellId
-    && previous?.dataset.breakdownMode === card.dataset.breakdownMode
     && previous?.dataset.reveal === card.dataset.reveal;
-  if (dockHistory && !sameCard) clearHistoryMotions();
+  const viewSwitched = sameCard && previous?.dataset.viewMode !== card.dataset.viewMode;
+  if (dockHistory && (!sameCard || viewSwitched)) clearHistoryMotions();
+  const innerTransition = typeof cardInnerMotion === 'object' && cardInnerMotion
+    ? cardInnerMotion.capture(previous, card, { sameCard, viewSwitched, platform: payload.platform }) : null;
   // A section leaving its row (collapsed, or another account selected) folds
   // away as a static copy while the live view moves on.
-  const outgoingHost = dockHistory && sameCard ? previous.querySelector('.edge-dock-history[data-dom-island]') : null;
-  const openingKey = dockHistory && sameCard && !outgoingHost ? inlineHistory?.data.key : null;
+  const outgoingHost = dockHistory && sameCard && !viewSwitched ? previous.querySelector('.edge-dock-history[data-dom-island]') : null;
+  const openingKey = dockHistory && sameCard && !viewSwitched && !outgoingHost ? inlineHistory?.data.key : null;
   const previousRow = openingKey && historyRow(previous, openingKey);
   const previousTop = previousRow && previousRow.getBoundingClientRect().top - previous.getBoundingClientRect().top;
   const outgoingKey = outgoingHost?.parentNode.dataset.limitHistory;
@@ -2533,6 +2947,7 @@ function renderBubble(payload) {
       animateHistoryHeight(outgoing.ghost, outgoing.height, 0, { ghostKey: outgoing.key });
     }
   }
+  if (typeof cardInnerMotion === 'object' && cardInnerMotion) cardInnerMotion.keepGhosts(card, innerTransition);
   // A retained card is already visible; do not lose its activity signal if a
   // size acknowledgement renders the same reading again before commitCard.
   if (card.parentNode === contentLayer) animateSessionActivity(card);
@@ -2544,6 +2959,7 @@ function renderBubble(payload) {
   if (card.parentNode !== contentLayer) stagingLayer.replaceChildren(card);
   fitCardTotal(card);
   clampBreakdownList(card);
+  if (typeof cardInnerMotion === 'object' && cardInnerMotion) cardInnerMotion.play(card, innerTransition);
   const historyHost = dockHistory && card.querySelector('.edge-dock-history[data-dom-island]');
   if (historyHost) {
     if (!inlineHistoryView) {
@@ -2563,7 +2979,7 @@ function renderBubble(payload) {
       animateHistoryHeight(historyHost, 0, historyHost.getBoundingClientRect().height);
     }
   } else if (dockHistory) inlineHistoryView = paintedHistory = null;
-  const resizable = cell.kind === 'plugin' || card.dataset.historyExpanded === 'true' ? card : null;
+  const resizable = cell.kind === 'plugin' || cell.metric?.startsWith('sys') || card.dataset.historyExpanded === 'true' ? card : null;
   if (observedResizableCard !== resizable) {
     if (observedResizableCard) bubbleSizeObserver?.unobserve(observedResizableCard);
     observedResizableCard = resizable;
@@ -2590,6 +3006,7 @@ window.addEventListener('pagehide', () => {
   cardFrames.cancel();
   bubbleLayout.cancel();
   clearCardSwitch();
+  cardInnerMotion?.reset();
   bubbleSizeObserver?.disconnect();
 }, { once: true });
 
@@ -2606,8 +3023,25 @@ const notchRenderer = surface === 'notch'
 
 // ---- Wiring ---------------------------------------------------------------
 
+let pendingSystemRender;
 function render(payload) {
   if (!payload || payload.surface !== surface) return;
+  pendingSystemRender = null;
+  if (!window.SystemMonitor?.active && (payload.cell?.metric?.startsWith('sys') ||
+      payload.cells?.some(cell => cell.metric?.startsWith('sys')))) {
+    pendingSystemRender = payload;
+    void import('../systemMonitor/load.mjs').then(() => {
+      if (pendingSystemRender !== payload) return;
+      pendingSystemRender = null;
+      window.SystemMonitor.start();
+      window.SystemMonitor.visibility(root.classList.contains('is-surface-hidden'));
+      render(payload);
+    });
+    return;
+  }
+  if (payload.reveal !== state.payload?.reveal || payload.cell?.id !== state.payload?.cell?.id) {
+    cardInnerMotion?.reset();
+  }
   if (payload.reveal !== state.payload?.reveal || payload.cell?.id !== state.payload?.cell?.id
       || payload.appearance?.limitsHistoryOpenMode !== state.payload?.appearance?.limitsHistoryOpenMode) {
     inlineHistory = pendingHistory = null;
@@ -2628,7 +3062,7 @@ function render(payload) {
 
 // Account switching still owns its asynchronous native-control gesture.
 function deferBubbleRender() {
-  return codexAccountControl.deferRender(contentLayer);
+  return [codexAccountControl, antigravityAccountControl].some((control) => control.deferRender(contentLayer));
 }
 
 bridge.onRender(render);
@@ -2656,7 +3090,106 @@ if (dockHistory) {
 if (detachedSpendTooltip) root.addEventListener('scroll', () => {
   if (detachedSpendReading?.payload) detachedSpendTooltip.close();
 }, true);
-bridge.onShapeFrame?.(({ shape, side }) => {
+if (surface === 'bubble') contentLayer.addEventListener('click', (event) => {
+  const summary = event.target?.closest?.('details.edge-dock-session-family > summary');
+  if (!summary) return;
+  const family = summary.parentElement;
+  const key = family?.dataset.key;
+  if (!key || !family.open) return;
+  // Closing a native <details> hides its children before `toggle` fires; intercept
+  // closing clicks so the folding copy can collapse smoothly inside the card.
+  const expansionKey = sessionGroupExpansionKey(key);
+  event.preventDefault();
+  if (expandedSessionGroups.has(expansionKey)) {
+    expandedSessionGroups.delete(expansionKey);
+    summary.setAttribute('aria-expanded', 'false');
+  } else {
+    expandedSessionGroups.add(expansionKey);
+    summary.setAttribute('aria-expanded', 'true');
+  }
+  if (state.payload?.cell) renderBubble(state.payload);
+});
+// Another window's turn to show the rail comes once this one has painted it, at the
+// size it was given. Windows can withhold animation frames from a transparent window,
+// so a timer bounds each.
+const FRAME_WAIT_MS = 50;
+const RESIZE_WAIT_MS = 250;
+// Main has stopped waiting by then, so an answer without frames goes out before.
+const PAINT_WAIT_MS = 500;
+const ANSWER_BY_MS = 450;
+// Windows puts the first picture at a new size on screen a few frames after the page has
+// painted it. Until then the window still holds the last one, cut to its new size. Frames
+// and not a time: none come while the pictures before them are held up.
+const PAINTED_FRAMES = query.get('platform') === 'win32' ? 6 : 2;
+
+function nextFrame(callback) {
+  let done = false;
+  const once = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    callback();
+  };
+  const timer = setTimeout(once, FRAME_WAIT_MS);
+  requestAnimationFrame(once);
+}
+
+// One timer for all of them: only frames that did come are counted.
+function afterFrames(count, waited, callback) {
+  let left = count;
+  const finish = () => {
+    left = 0;
+    clearTimeout(timer);
+    callback();
+  };
+  // However late it starts, there is time for the frames of a page that does get them.
+  const timer = setTimeout(finish, Math.min(count * FRAME_WAIT_MS, Math.max(count * 20, ANSWER_BY_MS - waited)));
+  const frame = () => {
+    if (left === 0) return;
+    left -= 1;
+    if (left === 0) finish();
+    else requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+let paintRequest = 0;
+bridge.onPaintRequest?.(({ token, width, height }) => {
+  paintRequest = token;
+  const asked = performance.now();
+  const check = () => {
+    const waited = performance.now() - asked;
+    if (paintRequest !== token || waited >= PAINT_WAIT_MS) return;
+    const sized = Math.abs(window.innerWidth - width) <= 1.5 && Math.abs(window.innerHeight - height) <= 1.5;
+    // A size may round differently and never match, but without its cells there is nothing to show.
+    if (!pendingSystemRender && (sized || waited >= RESIZE_WAIT_MS)) {
+      afterFrames(PAINTED_FRAMES, waited, () => bridge.windowPainted(token));
+    } else nextFrame(check);
+  };
+  check();
+});
+
+// Main sets the native outline to go with what is on screen: the frame painted last,
+// and the one being painted now. One more report follows the last frame.
+let stageFrame = 0;
+let stageFrameShown = 0;
+let reportingFrames = false;
+
+function reportStageFrame(frame) {
+  stageFrame = frame;
+  if (reportingFrames) return;
+  reportingFrames = true;
+  const report = () => {
+    const settled = stageFrameShown === stageFrame;
+    bridge.stageFrame(stageFrameShown || stageFrame, stageFrame);
+    stageFrameShown = stageFrame;
+    if (settled) reportingFrames = false;
+    else nextFrame(report);
+  };
+  nextFrame(report);
+}
+
+bridge.onShapeFrame?.(({ shape, side, frame }) => {
   if ((surface !== 'rail' && surface !== 'bubble') || !state.payload) return;
   // Geometry can arrive before the next reading. A timer repaint in between
   // must keep the current reading's destination until its full payload arrives.
@@ -2665,6 +3198,11 @@ bridge.onShapeFrame?.(({ shape, side }) => {
   state.payload = { ...state.payload, shape: nextShape, side };
   root.dataset.side = side;
   updateShape(state.payload);
+  if (surface === 'rail') {
+    placeCells(state.payload);
+    shownRail = state.payload;
+  }
+  if (frame !== undefined) reportStageFrame(frame);
 });
 // A repaint that no push triggers, because two readings here move on a clock
 // rather than on data: a session stops being running when its window expires
@@ -2778,6 +3316,7 @@ function scheduleSelfRepaint() {
 bridge.onVisibility?.((payload) => {
   const hidden = payload?.hidden === true;
   root.classList.toggle('is-surface-hidden', hidden);
+  globalThis.SystemMonitor?.visibility(hidden);
   if (surface === 'notch') return;
   if (!hidden) repaintSelf();
   scheduleSelfRepaint();

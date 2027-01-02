@@ -8,21 +8,35 @@ const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 const { stageCli } = require('../../scripts/pack-cli');
 
-test('Agent and Hub share an executable CLI without checkout files or desktop lifecycle scripts', t => {
+test('Agent and Hub share an executable CLI without checkout files or desktop lifecycle scripts', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agent-package-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const stage = path.join(dir, 'package');
   stageCli(stage);
   const manifest = JSON.parse(fs.readFileSync(path.join(stage, 'package.json'), 'utf8'));
   assert.equal(manifest.version, require('../../package.json').version);
-  assert.equal(manifest.dependencies.tokscale, require('../../scripts/vendor/tokscale.json').baseVersion);
+  assert.equal(manifest.dependencies.tokscale, undefined);
+  assert.deepEqual(require(path.join(stage, 'scripts/engine/pin.json')), {
+    engineHash: require('../../scripts/engine/identity').engineHash(),
+    targets: require('../../scripts/engine/targets').TARGETS
+  });
+  for (const file of ['engine/THIRD_PARTY_NOTICES.md', 'engine/licenses', 'scripts/engine/manifest-public.pem']) {
+    assert.ok(fs.existsSync(path.join(stage, file)));
+  }
+  const cacheDir = path.join(dir, 'absent');
+  const { ensureEngine } = require(path.join(stage, 'scripts/engine/ensure'));
+  for (const target of require('../../scripts/engine/targets').TARGETS) {
+    const status = await ensureEngine({ checkOnly: true, cacheDir, target, override: '' });
+    assert.equal(status.source, 'missing');
+    assert.equal(fs.existsSync(cacheDir), false);
+  }
   for (const name of ['ink', 'react', '@clack/prompts']) {
     assert.ok(manifest.dependencies[name]);
     assert.equal(require('../../package.json').dependencies[name], undefined);
   }
   assert.equal(manifest.scripts, undefined);
   assert.equal(manifest.dependencies.electron, undefined);
-  assert.deepEqual(fs.readdirSync(stage).sort(), ['LICENSE', 'README.md', 'package.json', 'scripts', 'src']);
+  assert.deepEqual(fs.readdirSync(stage).sort(), ['LICENSE', 'README.md', 'engine', 'package.json', 'scripts', 'src']);
   assert.deepEqual(fs.readdirSync(path.join(stage, 'src')).sort(), ['agent', 'hub', 'shared']);
   assert.equal(manifest.name, 'token-monitor-cli');
   assert.equal(manifest.bin.tm, manifest.bin['token-monitor-cli']);

@@ -342,6 +342,7 @@ test('opening Settings dismisses focused Home trend details before refreshing th
   assert.equal(tooltip.dataset.visible, 'true');
   context.els.settingsPanel = new Element();
   context.els.shell = new Element();
+  context.mountSettings = () => {};
   context.syncPluginLimitsDemand = () => {};
   context.syncSettingsForm = () => assert.equal(tooltip.dataset.visible, 'false');
   context.ensureServiceStatusTicker = () => {};

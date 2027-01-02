@@ -51,6 +51,11 @@ jobs:
           test "$("$prefix/bin/tm" --version)" = "$version"
           "$prefix/bin/token-monitor-cli" hub --help
           "$prefix/bin/tm" update --help
+          export TOKEN_MONITOR_SHARED_DIR="$RUNNER_TEMP/engine-smoke"
+          engine="$prefix/lib/node_modules/token-monitor-cli/scripts/engine/ensure.js"
+          node "$engine"
+          node "$engine" --check-only
+          "$prefix/bin/tm" agent --once --dry-run --clients=claude --limits=false --history=false > /dev/null
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: cli-npm

@@ -126,7 +126,7 @@ test('release workflow uses the package Electron version on every platform', () 
   assert.equal(rootPackage.devDependencies.electron, '45.8.2');
   assert.match(
     rootPackage.scripts['dist:linux'],
-    /^npm run ensure:tokscale -- --platform=linux-x64 && electron-builder --config scripts\/electron-builder\.config\.js --linux --x64 --publish never$/
+    /^npm run ensure:engine -- --stage --platform=linux-x64 && electron-builder --config scripts\/electron-builder\.config\.js --linux --x64 --publish never$/
   );
   assert.equal(resolveElectronVersionOverride({}), undefined);
   assert.equal(

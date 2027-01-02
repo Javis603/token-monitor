@@ -12,5 +12,12 @@
   "license": "MIT",
   "devDependencies": {
     "wrangler": "^4.173.1"
+  },
+  "dependencies": {
+    "@expo-google-fonts/inter": "^0.4.3",
+    "@resvg/resvg-wasm": "^2.6.2"
+  },
+  "overrides": {
+    "ws@8.23.1": "8.23.4"
   }
 }

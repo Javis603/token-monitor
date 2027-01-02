@@ -2,7 +2,10 @@
    <a href="./README.md">EN</a> | <a href="./README.zh-CN.md">简</a> | <a href="./README.zh-TW.md">繁</a> | <strong>KO</strong> | <a href="./README.ja.md">JA</a> | <a href="./README.pt-BR.md">PT</a>
 </p>
 <div align="center">
-    <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/app-dark.png">
+      <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    </picture>
     <h1>Token Monitor</h1>
 </div>
 
@@ -31,7 +34,7 @@
 
 ## Token Monitor란?
 
-Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 59개 이상의 AI 코딩 도구의 실시간 토큰 사용량과 AI 도구 한도를 보여 주는 데스크톱 앱입니다. 여러 기기 간 실시간 동기화, 사용 추세 기록, 도구·기기·모델·세션·프로젝트별 분류 보기를 지원합니다. 메인 창, MacBook 노치, 메뉴 막대나 시스템 트레이, 화면 가장자리, 플로팅 버블, 네이티브 macOS 위젯 등 시선이 닿는 곳 어디서나 확인할 수 있습니다.
+Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 60개 이상의 AI 코딩 도구의 실시간 토큰 사용량과 AI 도구 한도를 보여 주는 데스크톱 앱입니다. 여러 기기 간 실시간 동기화, 사용 추세 기록, 도구·기기·모델·세션·프로젝트별 분류 보기를 지원합니다. 메인 창, MacBook 노치, 메뉴 막대나 시스템 트레이, 화면 가장자리, 플로팅 버블, 네이티브 macOS 위젯 등 시선이 닿는 곳 어디서나 확인할 수 있습니다.
 
 ## 지원 도구
 
@@ -96,6 +99,7 @@ Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 59개 이상의 AI
     <img src=".github/assets/tools-icon/manus.png" width="40" alt="Manus" title="Manus" />
     <img src=".github/assets/tools-icon/hark.png" width="40" alt="Hark" title="Hark" />
     <img src=".github/assets/tools-icon/opendesign.png" width="40" alt="OpenDesign" title="OpenDesign" />
+    <img src=".github/assets/tools-icon/vercel.png" width="40" alt="Vercel AI Gateway" title="Vercel AI Gateway" />
     <img src=".github/assets/tools-icon/thirdparty.gif" width="40" alt="서드파티 API" title="서드파티 API" />
 </p>
 
@@ -119,7 +123,7 @@ Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 59개 이상의 AI
 
 <table>
 <tr>
-<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="한도 및 한도 기록"><br><sub><b>한도 &amp; 한도 기록</b> — 여러 계정을 나란히 표시, 호버로 현재 주기 추세와 최근 14일 기록 확인, Codex 원클릭 전환</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="한도 및 한도 기록"><br><sub><b>한도 &amp; 한도 기록</b> — 여러 계정을 나란히 표시, 호버로 현재 주기 추세와 최근 14일 기록 확인, Codex 및 Antigravity CLI 원클릭 전환</sub></td>
 <td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="세션 보기"><br><sub><b>세션</b> — 검색, 토큰순 정렬, 도구 필터, 프롬프트별 토큰과 사용 도구 분해</sub></td>
 </tr>
 </table>
@@ -197,17 +201,19 @@ brew install --cask token-monitor
 
 ### 한도·추세·내보내기
 
-- **AI 도구 한도 감지** — Claude Code, Codex, Cursor, OpenRouter, 서드파티 API, GLM, Kimi 등 36개 이상 공급자의 session/daily/weekly/billing/credits, 여러 OpenRouter/서드파티 프로필, 잔액형 계정(Claude 크레딧, DeepSeek 선불 잔액과 사용 내역, 서드파티 잔액)
-- **여러 계정과 Codex 전환** — 한 공급자에서 여러 계정을 추적하고 각각의 한도를 표시. 추적 중인 Codex 계정은 재인증 없이 로컬 계정으로 한 번에 전환 가능
+- **AI 도구 한도 감지** — Claude Code, Codex, Cursor, OpenRouter, 서드파티 API, GLM, Kimi 등 37개 이상 공급자의 session/daily/weekly/billing/credits, 여러 OpenRouter/서드파티 프로필, 잔액형 계정(Claude 크레딧, DeepSeek 선불 잔액과 사용 내역, 서드파티 잔액)
+- **여러 계정과 로컬 전환** — 한 공급자에서 여러 계정을 추적하고 각각의 한도를 표시. 추적 중인 Codex 또는 Antigravity CLI 계정은 재인증 없이 로컬 계정으로 한 번에 전환 가능
 - **한도 기록** — 한도 보기나 가장자리 도크에서 계정에 마우스를 올리거나 클릭하면 현재 주기의 추세와 최근 14일간 측정된 사용량을 표시. 기록은 로컬에만 저장되며 업로드하지 않음
 - **네트워크 프록시** — 설정 → 일반에서 지정한 프록시로 AI 도구 한도, 계정 요청, 데스크톱 Hub 동기화 요청을 보냄
 - **Codex 초기화 예측** — 선택적으로 켜는 서드파티 초기화 예측. 예상 초기화 시각, 초기화 유형(Regular 또는 Banked), 마지막 초기화 시각을 표시
 - **삭제된 세션 사용량 유지** — 많은 도구가 오래된 세션을 정리합니다(Claude Code는 기본적으로 30일 후 트랜스크립트 삭제). 켜면 Token Monitor가 관측한 일별 도구/모델 사용량을 로컬에 보관해, 원본 파일이 사라져도 히트맵과 추세를 유지합니다(아래 [세션 데이터 보존 기간](#세션-데이터-보존-기간) 참고)
-- **사용 추세 & 대시보드** — 3개 탭(**개요**·**추세**·**구독**) 전용 대시보드. Live Neural Flow, 인터랙티브 3D 활동 스카이라인, 2D 히트맵, 연속 일수, 기기 전체 도구/모델별 누적 기록(막대·K선)을 제공
+- **사용 추세 & 대시보드** — Live Neural Flow, 인터랙티브 3D 활동 스카이라인, 2D 히트맵, 연속 일수, 기기 전체 도구/모델별 누적 기록(막대·K선)을 제공
 - **사용량 기간** — 오늘, **어제**, 이번 주, 최근 7일, 최근 30일, 이번 달, 전체로 전환 가능
 - **상태 보기** (선택) — 공식 공급자 상태 페이지 수동/주기 확인
 - **데이터 내보내기** — 도구 무관 CSV + JSON으로 수동 내보내기 또는 폴더 자동 기록 (스프레드시트, Obsidian, Grafana, 스크립트용); [docs/export.md](docs/export.md) 참고
 - **구독 관리** — 위젯 **구독** 보기, 홈 모듈, **대시보드 → 구독** 탭에서 정기 요금제·충전·사용자 지정 서비스를 관리. 갱신 타임라인, 결제 캘린더, API 가치 및 회수 배수 지원
+- **연간 회고** — 한 해의 사용량과 자주 쓴 도구 및 모델을 애니메이션으로 돌아보고 공유용 PNG 카드를 저장할 수 있습니다
+- **[커뮤니티 순위표](https://javis-ai.com/token-monitor/leaderboard/)** — 커뮤니티 회원들의 토큰 사용량과 비용을 비교하고 각 회원의 사용 추이와 자주 쓰는 도구 및 모델을 확인할 수 있습니다
 
 ### 멀티 디바이스와 배포
 
@@ -303,6 +309,7 @@ Token Monitor는 **토큰 사용량**, **계정 한도**, **세션 상세**를 �
 | <img src=".github/assets/tools-icon/manus.png" width="28" alt="Manus" /> | Manus | Manus 크레딧(월간 + 일일/정기 리프레시 + 잔액); 데스크톱 세션(macOS/Windows) 또는 수동 웹 세션(모든 OS) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/hark.png" width="28" alt="Hark" /> | Hark | Hark Pro의 일간·월간 토큰 풀; macOS 데스크톱 세션 또는 붙여넣은 세션 쿠키 | — | ✅ | — |
 | <img src=".github/assets/tools-icon/opendesign.png" width="28" alt="OpenDesign" /> | OpenDesign | 현재 워크스페이스의 5시간 / 주간 구독 한도; 수동 Cookie | — | ✅ | — |
+| <img src=".github/assets/tools-icon/vercel.png" width="28" alt="Vercel AI Gateway" /> | Vercel AI Gateway | Vercel AI Gateway API 키(/v1/credits로 Gateway 잔액, Token Pass 월간 한도와 5시간 한도 제공) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/thirdparty.gif" width="28" alt="서드파티 API" /> | 서드파티 API | New API / Sub2API 호환 계정 프리셋(호환 One API 포크 포함), New API 키 프리셋, 사용자 지정 잔액 엔드포인트 | — | ✅ | — |
 
 <details>
@@ -348,7 +355,7 @@ Token Monitor는 **토큰 사용량**, **계정 한도**, **세션 상세**를 �
 | 네이티브 실행 중／입력 대기 상태 | Claude Code, Codex, Antigravity | T3 Code의 Antigravity ACP는 실행 중과 유휴 상태만 표시합니다. |
 | 부모 세션／하위 에이전트 그룹화 | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent; 부모 세션 연결을 검증할 수 있는 T3 Code 세션 | Claude Code의 그룹화는 T3 Code를 통해 제공합니다. |
 | 동일 대화의 이어진 기록 그룹화 | Codex; 검증된 스레드 연결이 있는 T3 Code 세션 | — |
-| 로컬 계정 전환 | Codex | Token Monitor에 추가한 계정으로 전환합니다. |
+| 로컬 계정 전환 | Codex, Antigravity CLI | Token Monitor에 추가한 계정으로 전환합니다. |
 | 한도 초기화 시간／카운트다운 | 초기화 시간을 제공하는 소스. 예: Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | 사용 가능한 한도 초기화권 | Claude Code, Codex | 남은 횟수와 만료 시간을 표시하며 조회 전용입니다. |
 | 한도 초기화 예측 | Codex | 선택 사항인 codex-resets.com의 서드파티 예측입니다. |
@@ -503,7 +510,7 @@ Token Monitor 설정은 두 곳에 있으며, 일상 사용에는 앞의 것만 
 
 ## 프라이버시
 
-Token Monitor는 사용 로그를 로컬에서 처리하며 프로젝트 관리자에게 분석 또는 원격 측정 데이터를 보내지 않습니다. 네트워크 접근은 문서화되었거나 사용자가 활성화한 기능에만 사용됩니다. 업데이트, 제공자 연동, Discord Rich Presence, 선택적 다중 기기 동기화 및 원하는 사람만 참여하는 커뮤니티 순위표에서 사용하는 데이터는 [개인정보 처리방침](docs/privacy.md)을 참고하세요.
+Token Monitor는 사용 로그를 로컬에서 처리하며 프로젝트 관리자에게 분석 또는 원격 측정 데이터를 보내지 않습니다. 네트워크 접근은 문서화되었거나 사용자가 활성화한 기능에만 사용됩니다. 업데이트, 제공자 연동, Discord Rich Presence, 선택적 다중 기기 동기화 및 커뮤니티 순위표에서 사용하는 데이터는 [개인정보 처리방침](docs/privacy.md)을 참고하세요.
 
 ## Star 기록
 

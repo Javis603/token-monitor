@@ -36,6 +36,7 @@ const { isDshSessionLogName } = require('./providers/dsh/sessionFiles');
 const { SELF_SYNC_KINDS } = require('./selfSyncThrottle');
 const { FSEVENTS_LIMIT_CODE } = require('./macFileWatcher');
 const { WINDOWS_WATCH_FAILED } = require('./winFileWatcher');
+const { LINUX_WATCH_FAILED } = require('./linuxFileWatcher');
 
 // A volume root already ends with the platform separator ("/" or "D:\"), so
 // appending another one would build a prefix no descendant can match.
@@ -79,8 +80,8 @@ function clientWatchCandidates(clientsCsv, options = {}) {
 const SELF_SYNCED_CLIENTS = new Set(SELF_SYNC_KINDS);
 
 // Native activity sources that request a self-sync, keyed by client. Cursor's
-// desktop database is a signal to fetch cloud usage, while Antigravity's native
-// sessions are inputs to its sync. Both caches written by us stay unwatched;
+// desktop database is a signal to fetch cloud usage, while Antigravity's encoded
+// conversations are inputs to its sync. Both caches written by us stay unwatched;
 // only external source changes earn the short source-event floor.
 //
 // The parse-local antigravity-cli dir is deliberately not in here even though it
@@ -373,12 +374,12 @@ const GROK_UNIFIED_LOG_FILE = 'unified.jsonl';
 // chokidar allocates watches for them.
 const CODEBUDDY_EXTENSION_SOURCE_DIRS = new Set(['CodeBuddyIDE', 'VSCode']);
 // Which parts of an Antigravity IDE home are worth an event. Not "what tokscale
-// parses" — tokscale gets the token data over RPC from the running language
-// server or from `conversations/*.db`, and falls back to the transcript under
-// `brain/<id>/` only for a conversation neither of those covers.
+// parses": tokscale reads `conversations/*.db`, asks the running language
+// server about a conversation it cannot read there, and falls back to the
+// transcript under `brain/<id>/` only for one neither of those covers.
 // These are the paths the IDE touches while a turn is in progress, so they are
-// what tells us the synced cache went stale. Everything else — runtime dirs and
-// summary mirrors like `agyhub_summaries_proto.pb` — stays pruned; session
+// what tells us a scan is due. Everything else (runtime dirs and
+// summary mirrors like `agyhub_summaries_proto.pb`) stays pruned; session
 // metadata watches `conversation_summaries.db(-wal)` without RPC self-sync.
 const ANTIGRAVITY_SOURCE_DIRS = new Set(['annotations', 'brain', 'conversations']);
 // `brain/` is watched one level deep only. Its children are per-session working
@@ -834,7 +835,18 @@ function watchPolicyEntries(clientsCsv, options = {}) {
     directChildOnly(name => /^usage-\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)));
   bound('augment', sourceRoots('augment', 'augment-sessions'), recursiveSourceFiles(name => name.endsWith('.json')));
   bound('omp', sourceRoots('omp', 'omp-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
-  bound('pi', sourceRoots('pi', 'pi-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
+  bound('pi', withBasename('pi', 'sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
+  // Follow scanner.rs::discover_pi_roam_stores. Migration copies and the
+  // credential store under <pi>/server must stay outside the worker tree.
+  bound('pi', withBasename('pi', 'pis'), (parts, resolved) => {
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(parts[0])) return true;
+    if (parts.length === 1) return false;
+    if (parts[1] !== 'workers' || parts.length > 4) return true;
+    if (parts.length === 4 && !/^store\.sqlite(?:-wal)?$/.test(parts[3])) return true;
+    // A worker or store link can lead back to the server database.
+    try { return fs.lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink() ?? false; }
+    catch { return true; }
+  });
   bound('goose', candidates.goose || [], directChildOnly((name) => GOOSE_DB_WATCH_PATTERN.test(name)));
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
   bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-wal$/, ''))));
@@ -959,7 +971,7 @@ function watchIgnoreMatcher(clientsCsv, options = {}) {
     }
     list.push(policy);
   }
-  return (target) => {
+  return (target, stats) => {
     const resolved = path.resolve(target);
     // A watch root is a source in its own right — a Hermes profile dir inside
     // the Hermes home, the parent of a database created later — so it survives
@@ -974,7 +986,7 @@ function watchIgnoreMatcher(clientsCsv, options = {}) {
           contained = true;
           const parts = path.relative(cursor, resolved).split(path.sep);
           for (let i = 0; i < policies.length; i += 1) {
-            if (!policies[i](parts, resolved)) return false;
+            if (!policies[i](parts, resolved, stats)) return false;
           }
         }
         const parent = path.dirname(cursor);
@@ -1038,7 +1050,7 @@ function resolveWatchUsePolling(preferred, env = process.env) {
 // override still does.
 // macOS can also refuse a directory stream with descriptors to spare; that keeps
 // its own code so the two are told apart in diagnostics.
-const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', FSEVENTS_LIMIT_CODE, WINDOWS_WATCH_FAILED]);
+const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', FSEVENTS_LIMIT_CODE, WINDOWS_WATCH_FAILED, LINUX_WATCH_FAILED]);
 
 // Polling needs no descriptors, but it holds a stat watcher per path and stats
 // every one of them each interval, so its cost grows with the tree rather than
@@ -1274,18 +1286,22 @@ function watcherOptions(usePolling, ignored) {
 // MiniMax Code rewrites runtime-state.sqlite-shm on every read-only metadata scan of a watched data directory (measured on darwin with the pinned 4.23 scanner, first and repeat scans).
 // Cherry Studio, CatPaw and Goose also rewrite their wal-index on repeated read-only WAL scans.
 // Cursor's read-only desktop credential/title queries change state.vscdb-shm too.
+// A cold Pi Roam scan creates store.sqlite-shm and an empty WAL on a closed WAL store.
 const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = new Set([
   'antigravity', 'catpaw', 'cherrystudio', 'copilot', 'cursor', 'devin', 'goose',
-  'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'qoder', 'unsloth', 'zcode', 'zed'
+  'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'pi', 'qoder', 'unsloth', 'zcode', 'zed'
 ]);
 const SQLITE_SIDECAR_PATTERN = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/;
-const pruneSqliteShm = (parts, resolved) => {
+const pruneSqliteShm = (parts, resolved, stats) => {
   if (SQLITE_SIDECAR_PATTERN.exec(parts[parts.length - 1] || '')?.[1] !== 'shm') return false;
+  if (stats && typeof stats.isDirectory === 'function' && !stats.isSymbolicLink?.()) {
+    return !stats.isDirectory();
+  }
   try { return !fs.statSync(resolved, { throwIfNoEntry: false })?.isDirectory(); }
   catch (_) { return true; }
 };
 const withSqliteShmPruned = (client, policy) => SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.has(client)
-  ? (parts, resolved) => policy(parts, resolved) || pruneSqliteShm(parts, resolved)
+  ? (parts, resolved, stats) => policy(parts, resolved, stats) || pruneSqliteShm(parts, resolved, stats)
   : policy;
 
 function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = null, emptyAntigravityWals = null) {

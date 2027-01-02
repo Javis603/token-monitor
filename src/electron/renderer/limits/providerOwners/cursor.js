@@ -58,7 +58,7 @@ function renderCursorStatus() {
   document.getElementById('cursorKeychainRow')?.classList.toggle('hidden', !showKeychain);
   if (input) {
     if (!keychainBusy) input.checked = enabled;
-    // Discovery may itself be waiting for Keychain. Keep revocation reachable.
+    // Discovery may itself be waiting for an import. Keep revocation reachable.
     input.disabled = keychainBusy || (state.cursorAccount.busy && !input.checked);
   }
   const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
@@ -106,7 +106,7 @@ async function refreshCursorStatus({ force = false, discover = false } = {}) {
   state.cursorAccount = { ...state.cursorAccount, error: '', busy: true };
   renderCursorStatus();
   try {
-    // The first discovery can wait on a Keychain prompt before any account
+    // The first discovery can wait on an import before any account
     // status exists. Show the local opt-out before starting that request.
     if (discover && !state.cursorAccount.status) {
       const enabled = await window.tokenMonitor.cursor.isKeychainEnabled();
@@ -208,10 +208,14 @@ async function startBrowserLogin() {
   setCursorManualExpanded(false);
   await refreshStats({ force: true });
 }
-function setup() {
+function start() {
   window.tokenMonitor.cursor.onAccounts(() => {
     if (!keychainBusy) void refreshCursorStatus({ force: true });
   });
+  // Discovery also lets the main process pick up the desktop login for Limits.
+  void refreshCursorStatus({ discover: true });
+}
+function setup() {
   const keychain = /** @type {HTMLInputElement | null} */ (document.getElementById('cursorKeychainInput'));
   keychain?.addEventListener('change', async () => {
     const enabled = keychain.checked;
@@ -277,10 +281,6 @@ function setup() {
     if (unchanged) setCursorManualExpanded(false);
     await refreshStats({ force: true });
   }));
-
-  refreshCursorStatus({ discover: true });
-
-
 }
- return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, onTrackToggle, setup };
+ return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, onTrackToggle, start, setup };
 });

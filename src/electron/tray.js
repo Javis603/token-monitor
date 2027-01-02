@@ -10,7 +10,7 @@ const {
   trayShowsTitle
 } = require('../shared/trayText');
 const { codexAccountDisplayLabel } = require('./renderer/accountIdentity');
-const { EDGE_DOCK_MODES, normalizeEdgeDockMode } = require('./edgeDock/geometry');
+const { EDGE_DOCK_MODES, normalizeEdgeDockMode, normalizeEdgeDockSide } = require('./edgeDock/geometry');
 const { normalizeNotchHoverAction } = require('./notch/preferences.mts');
 const { translate: translateMessage } = require('./renderer/i18n');
 
@@ -188,12 +188,32 @@ function trimTrayIconPadding(img) {
   return img.crop(bounds);
 }
 
-// The whole path from a renderer-composed bitmap to the one the shell draws, so
-// the Windows-only trim travels with the resize it belongs to instead of living
-// at the IPC boundary.
-function prepareTrayIconForPlatform(img, { platform = process.platform, scaleFactor, square = false } = {}) {
-  const source = platform === 'win32' ? trimTrayIconPadding(img) : img;
-  return resizeTrayIconForPlatform(source, { platform, scaleFactor, square });
+// When a wide HICON is dragged out of overflow, Windows 11 can keep its
+// fit scale for subsequent square images. Keep the outer bitmap square
+// across mode switches, centering the ink without stretching it.
+function fitWindowsTrayIcon(img, scaleFactor, nativeImage) {
+  const { width, height } = img.getSize();
+  const size = windowsTrayIconHeight(scaleFactor ?? primaryDisplayScaleFactor());
+  if (width === height) return img.resize({ height: size, quality: 'best' });
+
+  const ratio = size / Math.max(width, height);
+  const w = Math.max(1, Math.round(width * ratio));
+  const h = Math.max(1, Math.round(height * ratio));
+  const pixels = img.resize({ width: w, height: h, quality: 'best' }).toBitmap();
+  const tile = Buffer.alloc(size * size * 4);
+  const x = Math.floor((size - w) / 2);
+  const y = Math.floor((size - h) / 2);
+  for (let row = 0; row < h; row += 1) {
+    pixels.copy(tile, ((row + y) * size + x) * 4, row * w * 4, (row + 1) * w * 4);
+  }
+  return nativeImage.createFromBitmap(tile, { width: size, height: size });
+}
+
+function prepareTrayIconForPlatform(img, { platform = process.platform, scaleFactor, square = false, nativeImage } = {}) {
+  if (platform === 'win32') {
+    return fitWindowsTrayIcon(trimTrayIconPadding(img), scaleFactor, nativeImage || require('electron').nativeImage);
+  }
+  return resizeTrayIconForPlatform(img, { platform, scaleFactor, square });
 }
 
 function buildTrayIcon(options = {}) {
@@ -300,38 +320,43 @@ function buildTrayMenuTemplate(options = {}) {
     const translated = typeof options.translate === 'function' ? options.translate(key, params) : '';
     return translated && translated !== key ? translated : translateMessage('en', key, params);
   };
-  const codexAccounts = Array.isArray(state.codexAccounts) ? state.codexAccounts : [];
-  const codexItem = codexAccounts.length >= 2 ? (() => {
+  // One radio submenu per provider whose local login can be switched.
+  const accountItem = (provider, list, activeId, switching, onSwitch) => {
+    const accounts = Array.isArray(list) ? list : [];
+    if (accounts.length < 2) return [];
     const labelFor = (account, index) => {
-      return codexAccountDisplayLabel(account, codexAccounts, {
+      return codexAccountDisplayLabel(account, accounts, {
         maskEmail: state.maskAccountEmails,
         personalWorkspaceLabel: t('settings.codex.personalWorkspace')
-      }) || t('trayMenu.codexAccountFallback', { number: index + 1 });
+      }) || t('trayMenu.accountFallback', { number: index + 1 });
     };
-    const activeIndex = codexAccounts.findIndex((account) => account.id === state.activeCodexAccountId);
-    const label = activeIndex >= 0
-      ? t('trayMenu.codexAccountCurrent', { account: labelFor(codexAccounts[activeIndex], activeIndex) })
-      : t('trayMenu.codexAccount');
-    return {
-      label,
-      submenu: codexAccounts.map((account, index) => ({
+    const activeIndex = accounts.findIndex((account) => account.id === activeId);
+    return [{
+      label: activeIndex >= 0
+        ? `${provider} · ${labelFor(accounts[activeIndex], activeIndex)}`
+        : t('trayMenu.account', { provider }),
+      submenu: accounts.map((account, index) => ({
         label: labelFor(account, index),
         type: 'radio',
-        checked: account.id === state.activeCodexAccountId,
-        enabled: !state.codexSwitching,
+        checked: account.id === activeId,
+        enabled: !switching,
         click: () => {
-          if (account.id !== state.activeCodexAccountId) callback('onSwitchCodexAccount')(account.id);
+          if (account.id !== activeId) onSwitch(account.id);
         }
       }))
-    };
-  })() : null;
+    }];
+  };
+  const accountItems = [
+    ...accountItem('Codex', state.codexAccounts, state.activeCodexAccountId, state.codexSwitching, callback('onSwitchCodexAccount')),
+    ...accountItem('Antigravity CLI', state.antigravityAccounts, state.activeAntigravityAccountId, state.antigravitySwitching, callback('onSwitchAntigravityAccount'))
+  ];
   // Edge dock quick controls. Offered only where the dock itself is supported;
   // mode and edge stay usable while the dock is off so it opens the way the
   // user wants when switched on.
   const edgeDockItem = state.edgeDockSupported ? (() => {
     const setDock = callback('onSetEdgeDock');
     const mode = normalizeEdgeDockMode(state.edgeDockMode);
-    const side = state.edgeDockSide === 'left' ? 'left' : 'right';
+    const side = normalizeEdgeDockSide(state.edgeDockSide);
     return {
       label: t('trayMenu.edgeDock'),
       submenu: [
@@ -349,7 +374,7 @@ function buildTrayMenuTemplate(options = {}) {
           click: () => setDock({ edgeDockMode: value })
         })),
         { type: 'separator' },
-        ...[['left', 'settings.edgeDockSide.left'], ['right', 'settings.edgeDockSide.right']].map(([value, labelKey]) => ({
+        ...['left', 'right', 'top', 'bottom'].map((value) => [value, `settings.edgeDockSide.${value}`]).map(([value, labelKey]) => ({
           label: t(labelKey),
           type: 'radio',
           checked: side === value,
@@ -400,7 +425,7 @@ function buildTrayMenuTemplate(options = {}) {
       click: callback('onOpenDashboard')
     },
     ...(state.recapYear ? [{ label: t('trayMenu.recap', { year: state.recapYear }), click: callback('onOpenRecap') }] : []),
-    ...(codexItem ? [codexItem] : []),
+    ...accountItems,
     { type: 'separator' },
     {
       label: t('trayMenu.trayDisplay'),
@@ -475,6 +500,7 @@ function createTray({
   onSetEdgeDock,
   onSetNotch,
   onSwitchCodexAccount,
+  onSwitchAntigravityAccount,
   onToggle,
   getWindowVisible,
   onMouseDown,
@@ -519,6 +545,7 @@ function createTray({
     },
     onSetNotch,
     onSwitchCodexAccount,
+    onSwitchAntigravityAccount,
     translate: translateMenu
   }));
 

@@ -160,7 +160,7 @@ test('a block is measured after the change it opens with, and folds the gap it l
     previousElementSibling: null,
     nextElementSibling: below,
     getBoundingClientRect: () => ({ height }),
-    animate: (frames) => { calls.push(frames); return { cancel() {} }; }
+    animate: (frames, timing) => { calls.push({ frames, timing }); return { cancel() {} }; }
   });
   below.getClientRects = () => [{}];
   subscriptionUi.reveal(block, true);
@@ -169,11 +169,16 @@ test('a block is measured after the change it opens with, and folds the gap it l
   height = 56;
   assert.equal(calls.length, 0);
   await Promise.resolve();
-  const [closed, open] = calls[0];
+  const [closed, open] = calls[0].frames;
+  assert.equal(calls[0].timing.duration, 250);
   assert.equal(open.height, '56px');
   // Leading its group, it takes the gap below it away as it closes.
   assert.equal(closed.marginTop, '0px');
   assert.equal(closed.marginBottom, '-8px');
+  const { GLIDE } = require('../../src/electron/renderer/dashboard/heightMotion');
+  subscriptionUi.reveal(block, false, { timing: GLIDE });
+  await Promise.resolve();
+  assert.deepEqual(calls[1].timing, { ...GLIDE, fill: 'forwards' });
 });
 
 test('the sheet resizes to where the blocks easing inside it will end', () => {
@@ -247,7 +252,7 @@ test('the Dashboard tab replays its entry, and the calendar eases what a press c
   // Only what changed moves: the list when its content changed, the card's height
   // instead of a jump, and never a pop on the picked day.
   assert.match(view, /if \(previous\.list !== listKey\) \{/);
-  assert.match(view, /card\.animate\(\[\{ height: `\$\{fromHeight\}px` \}, \{ height: `\$\{toHeight\}px` \}\]/);
+  assert.match(view, /settle\?\.\(view\.calendarCardEl\)/);
   assert.doesNotMatch(view, /is-selected'\)\?\.animate|scale\(0\.9\)/);
   // Any redraw hands the keyboard back to the control it was on, found again by identity.
   assert.match(view, /const focus = focusedControl\(container\);/);

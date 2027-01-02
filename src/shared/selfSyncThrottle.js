@@ -26,11 +26,10 @@ const {
 // Re-running these syncs on every ordinary tick is pure overhead, so they keep
 // their own slow cadence rather than the collector's.
 const SYNC_MIN_INTERVAL_MS = 5 * 60 * 1000;
-// A watch event on an Antigravity conversation source can make the cache stale,
+// A write to an encoded Antigravity conversation makes its cached export stale,
 // so waiting out the idle cadence would delay live updates. The shorter floor
-// still matters because `tokscale antigravity sync` discovers processes, probes
-// their listening ports, and fetches sessions over RPC when it cannot reuse a
-// verified export. The source SQLite WAL can change throughout a turn.
+// still matters because `tokscale antigravity sync` then discovers processes,
+// probes their listening ports, and fetches the conversation over RPC.
 const SYNC_SOURCE_EVENT_MIN_INTERVAL_MS = 10 * 1000;
 
 // What a failed sync is allowed to say about itself. A stable code rather than
@@ -93,7 +92,7 @@ function createSelfSyncThrottle(options = {}) {
   // machine: splitting them into parallel maps made adding cancellation state
   // depend on every method updating the same growing list of containers.
   const states = Object.fromEntries(SELF_SYNC_KINDS.map((kind) => [kind, {
-    // Rate-limit state. `lastSyncAt` is moved by claim(), not completion. A
+    // Rate-limit state. A claim reserves the allowance immediately. A
     // failure selects the longer floor everywhere so another client's event
     // cannot bypass the failed client's backoff.
     lastSyncAt: 0,
@@ -141,6 +140,9 @@ function createSelfSyncThrottle(options = {}) {
   // claim — a stamp from a clock that no longer exists is not something to wait
   // out.
   function msUntilDue(kind, minIntervalMs) {
+    // Leave source events queued while the writer is busy. Its checkpoint
+    // may only cover sessions read before those events arrived.
+    if (kind === 'antigravity' && states[kind].pendingAttemptSeq) return minIntervalMs;
     const elapsed = now() - states[kind].lastSyncAt;
     if (elapsed < 0) return 0;
     return Math.max(0, minIntervalMs - elapsed);
@@ -161,6 +163,9 @@ function createSelfSyncThrottle(options = {}) {
     const state = states[kind];
     if (attempt !== state.attemptSeq || state.pendingAttemptSeq !== attempt) return;
     state.pendingAttemptSeq = 0;
+    // A budgeted desktop import can outlast the entire source floor.
+    // Count the next interval from the checkpoint, including failure backoff.
+    if (kind === 'antigravity') state.lastSyncAt = now();
     state.hasCompletedAttempt = true;
     state.lastSyncFailed = failed;
     if (!failed) {
@@ -246,7 +251,8 @@ function createSelfSyncThrottle(options = {}) {
 // one decides which sync may skip ahead of the idle cadence. An antigravity-cli
 // write lands in the first and not the second.
 //
-//   throttle — the shared rate limiter above; every deadline is read from it
+//   throttle — the shared rate limiter above
+//   msUntilEligible — additional delay for a source in Today recovery
 //   retryMs  — how long to wait when the deadline lands mid-tick
 //   isBusy   — whether a tick is in flight right now
 //   onDue    — run a targeted catch-up tick for these clients
@@ -273,6 +279,12 @@ function createSourceSyncQueue(options = {}) {
     pending.add(kind);
   }
 
+  // Queued or active recovery has no known deadline. Keep the request
+  // pending without a timer until the collector signals a new deadline.
+  function waitMs(kind) {
+    return Math.max(throttle.msUntilDue(kind, throttle.sourceFloorMs(kind)), options.msUntilEligible?.(kind) ?? 0);
+  }
+
   // Drains only the clients whose floor has elapsed. One left behind arms a
   // catch-up for the moment it clears: a source event is a statement that the
   // cache is stale, and that stays true whether or not another event follows, so
@@ -288,7 +300,7 @@ function createSourceSyncQueue(options = {}) {
       // backed-off client here while minIntervalForTick still refuses to sync
       // it — consuming the pending event for a sync that never runs, and losing
       // the change until the fallback interval.
-      if (throttle.msUntilDue(kind, throttle.sourceFloorMs(kind)) === 0) due.push(kind);
+      if (waitMs(kind) === 0) due.push(kind);
     }
     for (const kind of due) pending.delete(kind);
     rearm();
@@ -305,11 +317,8 @@ function createSourceSyncQueue(options = {}) {
       catchUpTimer = null;
     }
     if (stopped || pending.size === 0) return;
-    let soonestWaitMs = null;
-    for (const kind of pending) {
-      const waitMs = throttle.msUntilDue(kind, throttle.sourceFloorMs(kind));
-      soonestWaitMs = soonestWaitMs === null ? waitMs : Math.min(soonestWaitMs, waitMs);
-    }
+    const soonestWaitMs = Math.min(...Array.from(pending, waitMs));
+    if (soonestWaitMs === Infinity) return;
     catchUpTimer = setTimer(() => {
       catchUpTimer = null;
       if (stopped) return;
@@ -382,6 +391,9 @@ function createSourceSyncQueue(options = {}) {
       if (stopped) return;
       record(kind);
       rearm();
+    },
+    recheck(kind) {
+      if (pending.has(kind)) rearm();
     },
     takeDue,
     acknowledge,

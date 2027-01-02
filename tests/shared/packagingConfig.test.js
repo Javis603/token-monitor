@@ -37,8 +37,8 @@ test('packaging config uses ULFO DMG format, targeted asarUnpack, and no @xhaype
   assert.equal(packageJson.dependencies['@xhayper/discord-rpc'], undefined);
 
   const unpack = packageJson.build.asarUnpack;
-  assert.ok(unpack.includes('node_modules/@tokscale/**/*'));
-  assert.ok(unpack.includes('node_modules/tokscale/**/*'));
+  assert.ok(!unpack.some(pattern => pattern.includes('tokscale')));
+  assert.ok(packageJson.build.extraResources.some(entry => entry.from === 'build/engine/${os}-${arch}' && entry.to === 'engine'));
   assert.ok(unpack.includes('node_modules/@koromix/koffi-*/**/*.node'));
   assert.ok(!unpack.includes('node_modules/koffi/**/*'), 'koffi JS/source directory should not be unpacked wholesale');
 });

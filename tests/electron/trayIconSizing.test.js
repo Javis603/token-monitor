@@ -45,6 +45,7 @@ function fakeTrayImage(width, height, bitmap) {
       crops.push(bounds);
       return {
         cropped: bounds,
+        getSize: () => bounds,
         resize(opts) { resizes.push(opts); return { resized: opts, source: 'cropped' }; }
       };
     },
@@ -128,6 +129,55 @@ test('tray:setIcons does not force-square the generated tray icons', () => {
   assert.notEqual(callEnd, -1, 'resizeTrayIconForPlatform call terminates with });');
   const callText = main.slice(callStart, callEnd + '});'.length);
   assert.doesNotMatch(callText, /square/, 'tray:setIcons must keep generated icons aspect-preserving (no square:true)');
+});
+
+test('Windows rebuilds cached tray images from the original artwork when primary DPI changes', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const screen = new (require('node:events').EventEmitter)();
+  let scaleFactor = 1;
+  screen.getPrimaryDisplay = () => ({ scaleFactor });
+  const paints = [];
+  let setIcons;
+  const context = {
+    process: { platform: 'win32' }, screen, settings: {},
+    ipcMain: { handle: (_, handler) => { setIcons = handler; } },
+    nativeImage: { createFromDataURL: () => ({ isEmpty: () => false, height: 44 }) },
+    shouldUseTemplateTrayIcon: () => false,
+    buildTrayIcon: () => ({ height: windowsTrayIconHeight(scaleFactor) }),
+    prepareTrayIconForPlatform(image, options) {
+      assert.equal(image.height, 44, 'never resample an already resized icon');
+      return { height: windowsTrayIconHeight(options.scaleFactor) };
+    },
+    updateTrayDisplay: () => paints.push(context.getDefaultTrayIcon().height)
+  };
+  const section = (start, end) => main.slice(main.indexOf(start), main.indexOf(end, main.indexOf(start)));
+  vm.runInNewContext([
+    section('const providerTrayIcons =', 'const windowShortcutRegistration'),
+    section('let defaultTrayIcon =', 'let embeddedHub ='),
+    section("  ipcMain.handle('tray:setIcons'", "  ipcMain.handle('usage:fullScan'"),
+    'globalThis.icons = providerTrayIcons;'
+  ].join('\n'), context);
+  const ready = main.slice(main.indexOf('app.whenReady().then('));
+  vm.runInNewContext(ready.slice(ready.indexOf('ensureSettingsLoaded();') + 'ensureSettingsLoaded();'.length,
+    ready.indexOf('const onboardingDecision')), context);
+  const png = 'data:image/png;base64,mark';
+  setIcons(null, { custom: png, codex: png });
+  screen.emit('display-metrics-changed', {}, { scaleFactor: 2 }, ['scaleFactor']);
+  assert.deepEqual(paints, [16], 'ignore a secondary display change');
+  scaleFactor = 2;
+  screen.emit('display-added');
+  assert.deepEqual(paints, [16, 32]);
+  assert.equal(context.icons.custom.height, 32);
+  assert.equal(context.icons.codex.height, 32);
+  setIcons(null, { custom: null });
+  scaleFactor = 1.25;
+  screen.emit('display-metrics-changed', {}, screen.getPrimaryDisplay(), ['scaleFactor']);
+  assert.equal(context.icons.custom, undefined);
+  assert.equal(context.icons.codex.height, 20);
+  scaleFactor = 1;
+  screen.emit('display-removed');
+  assert.equal(context.icons.codex.height, 16);
+  assert.deepEqual(paints, [16, 32, 32, 20, 16]);
 });
 
 test('macOS reuses the rendered PNG only while its template mode is unchanged', () => {
@@ -251,6 +301,25 @@ test('trimTrayIconPadding crops a padded tray bitmap and leaves a full-bleed one
   assert.deepEqual(blank.crops, []);
 });
 
+test('Windows fits rectangular artwork inside a square before Explorer can cache its aspect', () => {
+  for (const [width, height, scaleFactor, expected] of [
+    [169, 34, 1, { x: 0, y: 6, width: 16, height: 3 }],
+    [10, 40, 1.5, { x: 9, y: 0, width: 6, height: 24 }],
+    [1000, 2, 1.25, { x: 0, y: 9, width: 20, height: 1 }]
+  ]) {
+    const size = windowsTrayIconHeight(scaleFactor);
+    const img = {
+      getSize: () => ({ width, height }),
+      toBitmap: () => Buffer.alloc(width * height * 4, 255),
+      resize: opts => ({ toBitmap: () => Buffer.alloc(opts.width * opts.height * 4, 255) })
+    };
+    const nativeImage = { createFromBitmap: (bitmap, options) => ({ bitmap, options }) };
+    const tile = prepareTrayIconForPlatform(img, { platform: 'win32', scaleFactor, nativeImage });
+    assert.deepEqual(tile.options, { width: size, height: size });
+    assert.deepEqual(trayIconOpaqueBounds(tile.bitmap, size, size), expected);
+  }
+});
+
 test('prepareTrayIconForPlatform trims before resizing on Windows only', () => {
   const padded = () => fakeTrayImage(44, 44, bitmapWithOpaqueRect(44, 44, { x: 5, y: 5, width: 34, height: 34 }));
 
@@ -298,9 +367,24 @@ test('Windows leaves the window icon to the executable that already carries an I
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   assert.doesNotMatch(main, /\n\s*icon: APP_ICON_PATH,/, 'no window names the icon directly');
   assert.match(main, /function appWindowIcon\(\) \{[\s\S]*?return app\.isPackaged \? \{\} : \{ icon: WINDOWS_APP_ICON_PATH \};[\s\S]*?\}/);
-  // app.dock.setIcon is darwin-only and keeps the macOS-grid artwork, but it
-  // loads the 1024px icon, so accessory mode (Dock hidden) must not touch it.
-  const policy = main.slice(main.indexOf('function applyMacActivationPolicy'), main.indexOf('function applyMacSpaceBehavior'));
-  assert.match(policy, /mode === 'accessory'\) \{\s*app\.dock\.hide\(\);\s*return;/);
-  assert.match(policy, /if \(!macDockIconApplied\) \{\s*app\.dock\.setIcon\(APP_ICON_PATH\);/);
+});
+
+test('macOS leaves the Dock tile to the packaged bundle icon', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const source = main.slice(main.indexOf('let macDockIconApplied'), main.indexOf('function applyMacSpaceBehavior'));
+  assert.equal(require('../../package.json').build.mac.icon, 'assets/icon.png');
+  for (const isPackaged of [true, false]) {
+    const calls = [];
+    const context = {
+      process: { platform: 'darwin' }, settings: {}, mainWindow: null, APP_ICON_PATH: 'assets/icon.png',
+      macActivationPolicyMode: (_, { mainWindowVisible }) => mainWindowVisible ? 'regular' : 'accessory',
+      app: { isPackaged, dock: {
+        show: () => calls.push('show'), hide: () => calls.push('hide'), setIcon: icon => calls.push(icon)
+      } }
+    };
+    vm.runInNewContext(source, context);
+    for (const mainWindowVisible of [false, true, false, true]) context.applyMacActivationPolicy({ mainWindowVisible });
+    assert.deepEqual(calls, isPackaged ? ['hide', 'show', 'hide', 'show']
+      : ['hide', 'show', 'assets/icon.png', 'hide', 'show']);
+  }
 });

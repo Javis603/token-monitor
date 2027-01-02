@@ -2,7 +2,10 @@
    <a href="./README.md">EN</a> | <a href="./README.zh-CN.md">简</a> | <strong>繁</strong> | <a href="./README.ko.md">KO</a> | <a href="./README.ja.md">JA</a> | <a href="./README.pt-BR.md">PT</a>
 </p>
 <div align="center">
-    <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/app-dark.png">
+      <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    </picture>
     <h1>Token Monitor</h1>
 </div>
 
@@ -31,7 +34,7 @@
 
 ## 什麼是 Token Monitor？
 
-一款桌面應用程式，即時顯示 Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio 等 59+ 種 AI 編程工具的 Token 用量與 AI 工具額度，具備即時多裝置同步與歷史使用趨勢功能，並支援依工具、裝置、模型、會話或專案分項顯示。它會出現在你目光所及之處：主視窗、MacBook 瀏海、選單列或系統匣、螢幕邊緣、懸浮小窗，以及原生 macOS 小工具。
+一款桌面應用程式，即時顯示 Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio 等 60+ 種 AI 編程工具的 Token 用量與 AI 工具額度，具備即時多裝置同步與歷史使用趨勢功能，並支援依工具、裝置、模型、會話或專案分項顯示。它會出現在你目光所及之處：主視窗、MacBook 瀏海、選單列或系統匣、螢幕邊緣、懸浮小窗，以及原生 macOS 小工具。
 
 ## 支援的工具
 
@@ -96,6 +99,7 @@
     <img src=".github/assets/tools-icon/manus.png" width="40" alt="Manus" title="Manus" />
     <img src=".github/assets/tools-icon/hark.png" width="40" alt="Hark" title="Hark" />
     <img src=".github/assets/tools-icon/opendesign.png" width="40" alt="OpenDesign" title="OpenDesign" />
+    <img src=".github/assets/tools-icon/vercel.png" width="40" alt="Vercel AI Gateway" title="Vercel AI Gateway" />
     <img src=".github/assets/tools-icon/thirdparty.gif" width="40" alt="第三方 API" title="第三方 API" />
 </p>
 
@@ -119,7 +123,7 @@
 
 <table>
 <tr>
-<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="額度與額度歷史"><br><sub><b>額度 &amp; 額度歷史</b>：多帳號並列，懸停查看本週期消耗曲線與最近 14 天實測用量，Codex 可一鍵切換本機帳號</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="額度與額度歷史"><br><sub><b>額度 &amp; 額度歷史</b>：多帳號並列，懸停查看本週期消耗曲線與最近 14 天實測用量，Codex 與 Antigravity CLI 可一鍵切換本機帳號</sub></td>
 <td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="會話檢視"><br><sub><b>會話</b>：搜尋、依 Token 排序、依工具篩選並展開單則提問明細</sub></td>
 </tr>
 </table>
@@ -197,17 +201,19 @@ brew install --cask token-monitor
 
 ### 額度、趨勢與匯出
 
-- **AI 工具額度偵測**：涵蓋 Claude Code、Codex、Cursor、OpenRouter、第三方 API、GLM、Kimi 等 36+ 家供應商的會話、每日、每週、帳單與 credits 視窗，支援多個 OpenRouter／第三方 profile，以及餘額型帳戶（Claude credits、DeepSeek 預付餘額與消費歷史、第三方餘額）
-- **多帳號與 Codex 帳號切換**：同一供應商可追蹤多個帳號、各自顯示額度；已加入追蹤的 Codex 帳號還能一鍵切換為本機使用帳號，免重新登入授權
+- **AI 工具額度偵測**：涵蓋 Claude Code、Codex、Cursor、OpenRouter、第三方 API、GLM、Kimi 等 37+ 家供應商的會話、每日、每週、帳單與 credits 視窗，支援多個 OpenRouter／第三方 profile，以及餘額型帳戶（Claude credits、DeepSeek 預付餘額與消費歷史、第三方餘額）
+- **多帳號與本機帳號切換**：同一供應商可追蹤多個帳號、各自顯示額度；已加入追蹤的 Codex 或 Antigravity CLI 帳號還能一鍵切換為本機使用帳號，免重新登入授權
 - **額度歷史**：在額度檢視或側邊欄懸停或點擊帳號，即可查看本週期的趨勢與最近 14 天的實測用量；歷史只存於本機、絕不上傳
 - **網路代理**：在「設定 → 一般」設定代理，讓 AI 工具額度、帳號請求與桌面版 Hub 同步經代理送出
 - **Codex 重置預測**：可選開啟的第三方重置預測，顯示預計重置時間、重置類型（Regular 或 Banked）與上次重置時間
 - **保留已刪除會話用量**：許多工具會定期清除舊會話（Claude Code 預設清 30 天前的 transcript），一刪就再也算不到。開啟後，Token Monitor 會在本機不設期限地封存已觀測到的每日工具／模型用量，讓熱力圖與趨勢即使在來源檔案被清掉後仍然完整（詳見下方[〈會話資料保留期〉](#會話資料保留期)）
-- **使用趨勢與儀表板**：獨立三分頁儀表板（**總覽**、**趨勢**、**訂閱**），提供即時神經流、互動式 3D 活躍天際線、2D 熱力圖、連續天數，以及跨所有裝置、依工具／模型堆疊的歷史（柱狀圖與 K 線）
+- **使用趨勢與儀表板**：提供即時神經流、互動式 3D 活躍天際線、2D 熱力圖、連續天數，以及跨所有裝置、依工具／模型堆疊的歷史（柱狀圖與 K 線）
 - **用量範圍**：可切換今日、**昨日**、本週、近 7 天、近 30 天、本月與總計
 - **可選的狀態檢視**：追蹤官方供應商 status 頁，支援手動或定時重新檢查
 - **資料匯出**：把使用資料匯出成與工具無關的 CSV + JSON，可手動或自動寫入資料夾，接試算表、Obsidian、Grafana 或自寫腳本；詳見 [docs/export.md](docs/export.md)
 - **訂閱管理**：在小工具專屬**訂閱檢視**、首頁模組與**儀表板 → 訂閱**分頁追蹤定期方案、儲值與自訂服務——提供續費時間軸、帳單行事曆、API 價值與回本倍數
+- **年度回顧**：透過動畫回顧全年用量、常用工具與模型，可匯出 PNG 分享卡
+- **[社群排行榜](https://javis-ai.com/token-monitor/leaderboard/)**：比較社群成員的 Token 用量與成本，查看各自的用量趨勢、常用工具與模型
 
 ### 多裝置與部署
 
@@ -303,6 +309,7 @@ Token Monitor 對 Token 用量、帳戶額度與會話明細分別支援：
 | <img src=".github/assets/tools-icon/manus.png" width="28" alt="Manus" /> | Manus | 每日／每月額度與點數餘額；桌面工作階段（macOS／Windows）或手動網頁工作階段（所有 OS） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/hark.png" width="28" alt="Hark" /> | Hark | Hark Pro 的每日與每月 token 池；macOS 桌面工作階段或貼上的工作階段 cookie | — | ✅ | — |
 | <img src=".github/assets/tools-icon/opendesign.png" width="28" alt="OpenDesign" /> | OpenDesign | 目前工作區的 5 小時／每週訂閱額度；手動 Cookie | — | ✅ | — |
+| <img src=".github/assets/tools-icon/vercel.png" width="28" alt="Vercel AI Gateway" /> | Vercel AI Gateway | Vercel AI Gateway API 金鑰（透過 /v1/credits 讀取 Gateway 餘額、Token Pass 月度額度與 5 小時限額） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/thirdparty.gif" width="28" alt="第三方 API" /> | 第三方 API | New API / Sub2API 相容帳戶預設方案（包括相容的 One API 分支）、New API 金鑰預設方案與自訂餘額端點 | — | ✅ | — |
 
 <details>
@@ -348,7 +355,7 @@ Token Monitor 對 Token 用量、帳戶額度與會話明細分別支援：
 | 原生執行中／等待輸入狀態 | Claude Code, Codex, Antigravity | T3 Code 內的 Antigravity ACP 僅回報執行中與閒置狀態。 |
 | 父會話／子代理分組 | Codex, Antigravity, Oh My Pi, ZCode, Hermes Agent；具有可驗證父會話連結的 T3 Code 會話 | Claude Code 的分組透過 T3 Code 提供。 |
 | 同一對話的延續紀錄分組 | Codex；具有已驗證討論串連結的 T3 Code 會話 | — |
-| 切換本機帳戶 | Codex | 可切換至已加入 Token Monitor 的帳戶。 |
+| 切換本機帳戶 | Codex、Antigravity CLI | 可切換至已加入 Token Monitor 的帳戶。 |
 | 額度重設時間／倒數 | 提供重設時間的來源，例如 Claude Code, Codex, OpenCode, Cursor, Antigravity | — |
 | 可用額度重設券 | Claude Code, Codex | 顯示剩餘次數及到期時間，僅供查看。 |
 | 額度重設預測 | Codex | 可選的 codex-resets.com 第三方預測。 |
@@ -503,7 +510,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
 
 ## 隱私
 
-Token Monitor 會在本機處理使用紀錄，不會向專案維護者傳送分析或遙測資料。網路存取僅用於文件中說明或由使用者啟用的功能；更新、供應商整合、Discord Rich Presence、可選多裝置同步與自願加入的社群排行榜所使用的資料，請參閱[隱私權政策](docs/privacy.md)。
+Token Monitor 會在本機處理使用紀錄，不會向專案維護者傳送分析或遙測資料。網路存取僅用於文件中說明或由使用者啟用的功能；更新、供應商整合、Discord Rich Presence、可選多裝置同步與社群排行榜所使用的資料，請參閱[隱私權政策](docs/privacy.md)。
 
 ## Star 歷史
 

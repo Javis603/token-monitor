@@ -12,7 +12,11 @@ const { nextLimitsResetBoundary } = require('../../src/shared/limits/resetBounda
 const { _quotaSummaryWindows } = require('../../src/shared/providers/antigravity/probe');
 const { daily: quotaSummary } = require('../fixtures/antigravityQuotaSummaryArgon.json');
 
-function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
+function fakeQuotaCli(t, elapsedMs, {
+  version = '1.5.22',
+  platform = process.platform,
+  logFile = process.platform === 'win32' ? 'NUL' : '/dev/null'
+} = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-quota-'));
   fs.writeFileSync(path.join(dir, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -26,6 +30,7 @@ function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
   const kills = [];
   const deps = {
     env: { PATH: dir },
+    platform,
     execFile(_command, args, options, callback) {
       if (args[0] === '--version') {
         assert.equal(options.timeout, 3000);
@@ -37,8 +42,8 @@ function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
         return { kill: () => {} };
       }
       const expectedArgs = version === '1.5.21'
-        ? ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull]
-        : ['usage', '--json'];
+        ? ['-p', '/usage', '--output-format', 'json', '--log-file', logFile]
+        : ['--log-file', logFile, 'usage', '--json'];
       assert.deepEqual(args, expectedArgs);
       assert.equal(options.timeout, 20_000);
       assert.equal(options.killSignal, 'SIGKILL');
@@ -58,22 +63,25 @@ function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
   return { deps, kills };
 }
 
-for (const version of ['1.5.21', '1.5.22']) test(`Antigravity ${version} publishes CLI quota that arrives after fifteen seconds`, async (t) => {
-  const { deps } = fakeQuotaCli(t, 15_001, version);
-  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
-    ...deps,
-    autoRetry: false
+const logFileByPlatform = [['win32', 'NUL'], ['darwin', '/dev/null'], ['linux', '/dev/null']];
+for (const [platform, logFile] of logFileByPlatform) {
+  for (const version of ['1.5.21', '1.5.22']) test(`Antigravity ${version} on ${platform} suppresses CLI logs and publishes delayed quota`, async (t) => {
+    const { deps } = fakeQuotaCli(t, 15_001, { version, platform, logFile });
+    const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+      ...deps,
+      autoRetry: false
+    });
+    t.after(() => runtime.stop());
+    const refresh = runtime.refresh({ provider: 'antigravity' }, 'manual');
+    await new Promise(setImmediate);
+    t.mock.timers.tick(15_001);
+    await refresh;
+    const [row] = runtime.getSnapshot().providers;
+    assert.equal(row.status, 'ok');
+    assert.equal(row.source, 'cli');
+    assert.equal(row.windows[0].remainingPercent, 75);
   });
-  t.after(() => runtime.stop());
-  const refresh = runtime.refresh({ provider: 'antigravity' }, 'manual');
-  await new Promise(setImmediate);
-  t.mock.timers.tick(15_001);
-  await refresh;
-  const [row] = runtime.getSnapshot().providers;
-  assert.equal(row.status, 'ok');
-  assert.equal(row.source, 'cli');
-  assert.equal(row.windows[0].remainingPercent, 75);
-});
+}
 
 test('Antigravity CLI quota still times out and is killed on caller abort', async (t) => {
   const { deps, kills } = fakeQuotaCli(t, 20_001);
@@ -1038,7 +1046,7 @@ test('fetchAntigravityLimits does not replace healthy OAuth quota when local RPC
 
 test('fetchAntigravityLimits replaces grouped OAuth quota with a healthier grouped RPC snapshot', async () => {
   // When both local RPC and OAuth return grouped windows, the live local result
-  // (localIsHealthy && localHasGrouped) should win — it is more real-time.
+  // (localIsHealthy && localHasGrouped) should win 鈥?it is more real-time.
   const result = await fetchAntigravityLimits({
     antigravityQuotaSource: 'auto',
     antigravityManagedAccounts: [{
@@ -1093,7 +1101,7 @@ test('fetchAntigravityLimits replaces grouped OAuth quota with a healthier group
   // Local RPC wins because it is healthy and also has grouped windows.
   assert.equal(result[0].source, 'rpc');
   assert.equal(result[0].windows.some((w) => w.windowMinutes === 300), true);
-  assert.equal(result[0].windows[0].remainingPercent, 55); // remainingFraction: 0.55 → remainingPercent: 55
+  assert.equal(result[0].windows[0].remainingPercent, 55); // remainingFraction: 0.55 鈫?remainingPercent: 55
 });
 
 test('fetchAntigravityLimits unshifts local RPC when account does not match managed OAuth accounts', async () => {
@@ -1496,4 +1504,53 @@ test('only accepted local RPC readings replace the remembered Antigravity email'
   finishProbe({ accountEmail: 'superseded@example.com', windows: [window], sourceDetail: 'app' });
   assert.equal((await inFlight).superseded, true);
   assert.deepEqual(observed, ['first@example.com', 'second@example.com']);
+});
+
+test('CLI profile batches retain failed readings separately, reconcile removals and leave Auto single-login', async t => {
+  const snapshot = (accountEmail, fraction) => ({ accountEmail, sourceDetail: 'cli', windows: fraction == null ? [] : [
+    { kind: 'weekly', name: 'Gemini', remainingFraction: fraction, showMeter: true }
+  ] });
+  const a = snapshot('a@example.test', 0.2);
+  const b = snapshot('b@example.test', 0.7);
+  let batch = [a, b];
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+    autoStart: false, autoRetry: false, antigravityCliQuota: async (_deps, includeSaved) => includeSaved ? batch : a
+  });
+  t.after(() => runtime.stop());
+  const read = async () => {
+    await runtime.refresh({ provider: 'antigravity' }, 'credential-change');
+    return runtime.getSnapshot().providers.map(row => [row.accountEmail, row.status, row.windows[0]?.usedPercent]).sort();
+  };
+  const first = await read();
+  assert.deepEqual(first.map(row => row.slice(0, 2)), [['a@example.test', 'ok'], ['b@example.test', 'ok']]);
+  batch = [snapshot(a.accountEmail, 0.5), snapshot(b.accountEmail)];
+  assert.deepEqual(await read(), [[a.accountEmail, 'ok', 50], [b.accountEmail, 'unavailable', first[1][2]]]);
+  batch = [a];
+  assert.deepEqual(await read(), [first[0]]);
+  const auto = await fetchAntigravityLimits({ antigravityQuotaSource: 'auto' }, {
+    antigravityCliQuota: async (_deps, includeSaved) => includeSaved ? [a, b] : a
+  });
+  assert.equal(auto.accountEmail, a.accountEmail);
+});
+
+test('inheritedCliEnv strips AGY_CLI_FORCE_FILE_TOKEN_STORAGE only for macOS agent sessions without mutating input', () => {
+  const { inheritedCliEnv } = require('../../src/shared/providers/antigravity/cliQuota');
+  const base = {
+    ANTIGRAVITY_AGENT: '1',
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+    HTTPS_PROXY: 'http://127.0.0.1:7890'
+  };
+  const stripped = inheritedCliEnv(base, 'darwin');
+  assert.notEqual(stripped, base);
+  assert.equal(Object.prototype.hasOwnProperty.call(stripped, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'), false);
+  assert.equal(stripped.ANTIGRAVITY_AGENT, '1');
+  assert.equal(stripped.HTTPS_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(base.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1', 'caller env object must not be mutated');
+
+  assert.equal(inheritedCliEnv({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }, 'darwin').AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+  assert.equal(inheritedCliEnv({ ANTIGRAVITY_AGENT: '  ', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }, 'darwin').AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+  assert.equal(inheritedCliEnv(base, 'win32'), base);
+  assert.equal(inheritedCliEnv(base, 'linux'), base);
+  const withoutOverride = { ANTIGRAVITY_AGENT: '1', HTTPS_PROXY: 'http://127.0.0.1:7890' };
+  assert.equal(inheritedCliEnv(withoutOverride, 'darwin'), withoutOverride);
 });

@@ -292,6 +292,20 @@ test('createSkylineController handles pointer controls and clears stale hover an
     assert.equal(canvasStub.width, bitmapWidth);
     assert.equal(canvasStub.height, bitmapHeight);
     assert.equal(transformDpr, 2);
+
+    const { clientWidth, clientHeight } = hostEl;
+    const { camera } = ctrl.getState();
+    hostEl.clientWidth = hostEl.clientHeight = 0;
+    transformDpr = 0;
+    ctrl.resize();
+    ctrl.setData(data);
+    ctrl.refreshTheme();
+    frame(200);
+    assert.deepEqual([canvasStub.width, canvasStub.height, transformDpr], [0, 0, 0], 'a hidden chart holds no bitmap');
+    Object.assign(hostEl, { clientWidth, clientHeight });
+    ctrl.resize();
+    assert.deepEqual([canvasStub.width, canvasStub.height, transformDpr], [bitmapWidth, bitmapHeight, 2], 'showing it repaints at once');
+    assert.deepEqual(ctrl.getState().camera, camera);
     ctrl.destroy();
   } finally {
     global.requestAnimationFrame = origRaf;

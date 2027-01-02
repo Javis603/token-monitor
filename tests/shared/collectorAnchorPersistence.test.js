@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { recordingScanSpawn } = require('../helpers/engineReports');
 
 const collectorPath = require.resolve('../../src/shared/collector');
 
@@ -31,7 +32,6 @@ const {
 
 const { emptyPeriod } = require('../../src/shared/usage');
 const { installInProcessWatchHost } = require('../helpers/watchHost');
-const { withoutWindowedScan } = require('../helpers/tokscaleWithoutWindows');
 
 installInProcessWatchHost(test);
 
@@ -483,20 +483,7 @@ test('restart reuse: anchor file on disk enables todayOnly on first interval tic
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = withoutWindowedScan(() => {
-    calls.push('spawn');
-    const { EventEmitter } = require('node:events');
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = { end: () => {} };
-    child.kill = () => {};
-    setImmediate(() => {
-      child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
-      child.emit('close', 0);
-    });
-    return child;
-  });
+  childProcess.spawn = recordingScanSpawn(calls);
 
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
   process.env.TOKEN_MONITOR_SHARED_DIR = tmpShared;
@@ -514,7 +501,8 @@ test('restart reuse: anchor file on disk enables todayOnly on first interval tic
     // Wait for the first interval tick
     await waitForCondition(() => updates.length === 1);
     // With a valid anchor on disk, the first tick should be todayOnly (1 spawn)
-    assert.equal(calls.length, 1, 'anchor from disk enables todayOnly — one spawn, not three');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].includes('--today'), 'the persisted anchor enables a Today-only scan');
     handle.stop();
   } finally {
     childProcess.spawn = originalSpawn;
@@ -546,20 +534,7 @@ test('future fullScanAt forces a full scan on first interval tick', async () => 
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = withoutWindowedScan(() => {
-    calls.push('spawn');
-    const { EventEmitter } = require('node:events');
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = { end: () => {} };
-    child.kill = () => {};
-    setImmediate(() => {
-      child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
-      child.emit('close', 0);
-    });
-    return child;
-  });
+  childProcess.spawn = recordingScanSpawn(calls);
 
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
   process.env.TOKEN_MONITOR_SHARED_DIR = tmpShared;
@@ -575,8 +550,8 @@ test('future fullScanAt forces a full scan on first interval tick', async () => 
     });
 
     await waitForCondition(() => updates.length === 1);
-    // Future fullScanAt should force a full 3-scan tick
-    assert.equal(calls.length, 3, 'future fullScanAt forces full scan — three spawns, not one');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].includes('--window'), 'an unusable anchor requires a full scan');
     handle.stop();
   } finally {
     childProcess.spawn = originalSpawn;
@@ -609,20 +584,7 @@ test('missing fullScanAt forces a full scan on first interval tick', async () =>
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = withoutWindowedScan(() => {
-    calls.push('spawn');
-    const { EventEmitter } = require('node:events');
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = { end: () => {} };
-    child.kill = () => {};
-    setImmediate(() => {
-      child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
-      child.emit('close', 0);
-    });
-    return child;
-  });
+  childProcess.spawn = recordingScanSpawn(calls);
 
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
   process.env.TOKEN_MONITOR_SHARED_DIR = tmpShared;
@@ -638,8 +600,8 @@ test('missing fullScanAt forces a full scan on first interval tick', async () =>
     });
 
     await waitForCondition(() => updates.length === 1);
-    // Missing fullScanAt → lastFullScanAt = 0 → forces full scan
-    assert.equal(calls.length, 3, 'missing fullScanAt forces full scan — three spawns');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].includes('--window'), 'an unusable anchor requires a full scan');
     handle.stop();
   } finally {
     childProcess.spawn = originalSpawn;
@@ -673,20 +635,7 @@ test('unparseable fullScanAt forces a full scan on first interval tick', async (
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = withoutWindowedScan(() => {
-    calls.push('spawn');
-    const { EventEmitter } = require('node:events');
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = { end: () => {} };
-    child.kill = () => {};
-    setImmediate(() => {
-      child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
-      child.emit('close', 0);
-    });
-    return child;
-  });
+  childProcess.spawn = recordingScanSpawn(calls);
 
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
   process.env.TOKEN_MONITOR_SHARED_DIR = tmpShared;
@@ -702,8 +651,8 @@ test('unparseable fullScanAt forces a full scan on first interval tick', async (
     });
 
     await waitForCondition(() => updates.length === 1);
-    // Unparseable fullScanAt → lastFullScanAt = 0 → forces full scan
-    assert.equal(calls.length, 3, 'unparseable fullScanAt forces full scan — three spawns');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].includes('--window'), 'an unusable anchor requires a full scan');
     handle.stop();
   } finally {
     childProcess.spawn = originalSpawn;
@@ -741,19 +690,7 @@ test('WSL toggle off: persisted wslAnchor is not merged into warm previews', asy
   // bundle leaks into a preview it shows totalTokens 999 instead of 0.
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
-  childProcess.spawn = withoutWindowedScan(() => {
-    const { EventEmitter } = require('node:events');
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = { end: () => {} };
-    child.kill = () => {};
-    setImmediate(() => {
-      child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
-      child.emit('close', 0);
-    });
-    return child;
-  });
+  childProcess.spawn = recordingScanSpawn([]);
 
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
   process.env.TOKEN_MONITOR_SHARED_DIR = tmpShared;
@@ -795,27 +732,15 @@ test('cross-day anchor invalidation: stale dateKey triggers full scan', async ()
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = withoutWindowedScan(() => {
-    calls.push('spawn');
-    const { EventEmitter } = require('node:events');
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = { end: () => {} };
-    child.kill = () => {};
-    setImmediate(() => {
-      child.stdout.emit('data', Buffer.from(JSON.stringify({ entries: [] })));
-      child.emit('close', 0);
-    });
-    return child;
-  });
+  childProcess.spawn = recordingScanSpawn(calls);
 
   try {
     const { collectUsageOnce } = freshCollector();
     const { emptyPeriod } = require('../../src/shared/usage');
     const anchor = { dateKey: '2020-01-01', today: emptyPeriod(), month: emptyPeriod(), allTime: emptyPeriod() };
     await collectUsageOnce({ ...baseOptions, todayOnlyAnchor: anchor });
-    assert.equal(calls.length, 3, 'stale dateKey anchor should trigger full 3-scan tick');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].includes('--window'), 'an unusable anchor requires a full scan');
   } finally {
     childProcess.spawn = originalSpawn;
     delete require.cache[collectorPath];
@@ -1047,7 +972,7 @@ for (const scenario of ['cross-client', 'antigravity', 'antigravity-disabled-ran
     assert.equal(updates[0].month.sessions[childKey].parentSessionId, undefined);
     assert.equal(updates[0].month.sessions[childKey].t3ThreadId, undefined, 'no partial T3 identity is applied');
     const failed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.equal(failed.sessionIdentityVersion, retryable ? 1 : 3);
+    assert.equal(failed.sessionIdentityVersion, retryable ? 1 : 4);
     assert.equal(failed.month.sessions[childKey].parentSessionId, undefined);
     assert.equal(failed.month.totalTokens, 40);
     assert.equal(failed.fullScanAt, capturedAt);
@@ -1076,7 +1001,7 @@ for (const scenario of ['cross-client', 'antigravity', 'antigravity-disabled-ran
   assert.equal(relationReads, unavailable ? 0 : scenario === 'locked' ? 1 : scenario === 'partial' ? 3 : 2, 'one lookup per eligible tick');
   assert.equal(resolved.includes('historical'), false, 'migration only reads identity headers, never full historical metadata');
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.equal(saved.sessionIdentityVersion, 3);
+  assert.equal(saved.sessionIdentityVersion, 4);
   assert.equal(saved.fullScanAt, capturedAt, 'metadata migration does not pretend to be a new full scan');
   assert.equal(saved.today.totalTokens, 10, 'frozen delta baseline is retained');
   assert.equal(saved.month.totalTokens, 40);
