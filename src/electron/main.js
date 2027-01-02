@@ -955,19 +955,39 @@ async function refreshLimitProvider(providerId, account) {
     try {
       const outcome = limitRefreshOutcome(await pluginRuntime.refreshLimits(provider));
       // A temporary demand that is released immediately destroys the sampler
-      // and its retry cooldown. Keep the lease until the runtime's retry time
-      // has passed, then release it.
-      let retryAt = 0;
-      try {
-        const state = pluginRuntime.limitDiagnostics?.()?.providers?.find(entry => entry.provider === provider);
-        retryAt = state?.retryAt ? Date.parse(state.retryAt) : 0;
-      } catch (_) {}
-      const delay = Number.isFinite(retryAt) ? retryAt - Date.now() : 0;
-      if (delay > 0) {
-        const timer = setTimeout(() => pluginRuntime.demandLimits(false, owner), delay + 250);
-        timer?.unref?.();
+      // and its retry cooldown. Keep this request's lease until the retry
+      // attempt that the cooldown scheduled has finished, then release it.
+      const inspect = () => {
+        try {
+          return pluginRuntime.limitDiagnostics?.()?.providers?.find(entry => entry.provider === provider) || null;
+        } catch (_) { return null; }
+      };
+      const release = () => pluginRuntime.demandLimits(false, owner);
+      const initial = inspect();
+      const initialRetryAt = initial?.retryAt ? Date.parse(initial.retryAt) : 0;
+      if (Number.isFinite(initialRetryAt) && initialRetryAt > Date.now()) {
+        const baseline = initial?.lastAttemptAt || '';
+        const wait = (delay, checking) => {
+          const timer = setTimeout(() => check(checking), Math.min(Math.max(delay, 25), 2147483647));
+          timer?.unref?.();
+        };
+        const check = checking => {
+          const state = inspect();
+          if (!state) return release();
+          const active = state.active === true || (state.pending || 0) > 0;
+          const now = Date.now();
+          const retryAt = state.retryAt ? Date.parse(state.retryAt) : 0;
+          if (active || (state.lastAttemptAt || '') !== baseline) checking = true;
+          if (!checking) {
+            if (retryAt > now) return wait(retryAt - now + 25, false);
+            return wait(40, false);
+          }
+          if (active) return wait(200, true);
+          return release();
+        };
+        wait(initialRetryAt - Date.now() + 25, false);
       } else {
-        pluginRuntime.demandLimits(false, owner);
+        release();
       }
       return outcome;
     } catch (error) {

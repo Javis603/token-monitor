@@ -34,6 +34,8 @@ const providerSource = main.slice(
 function providerContext({
   pluginRuntime = null,
   deviceRuntimeHandle = null,
+  now = null,
+  setTimer = null,
 } = {}) {
   const calls = { runtime: [], demand: [] };
   if (pluginRuntime && typeof pluginRuntime.demandLimits !== "function") {
@@ -50,7 +52,8 @@ function providerContext({
         .filter(Boolean),
     limitAccountRefreshScope: (provider) => ({ provider }),
     limitRefreshOutcome,
-    setTimeout,
+    setTimeout: setTimer || setTimeout,
+    ...(now ? { Date: { now, parse: Date.parse } } : {}),
     runLimitInvalidation: async (runtime, scope) => {
       calls.runtime.push(scope);
       return { superseded: false };
@@ -136,20 +139,52 @@ test("built-in row refresh still runs through the limits runtime invalidation", 
   assert.equal((await noRuntime.ctx.refresh("codex")).reason, "unavailable");
 });
 
-test("temporary plugin refresh holds its demand until retry cooldown passes", async () => {
+test("temporary plugin refresh holds its demand until the retry attempt finishes", async () => {
+  let clock = 1_000;
+  let scheduled = null;
   const seen = [];
-  const retryAt = new Date(Date.now() + 40).toISOString();
+  let state = {
+    provider: pluginId,
+    retryAt: new Date(2_000).toISOString(),
+    active: false,
+    pending: 0,
+    lastAttemptAt: "t0",
+  };
   const pluginRuntime = {
     refreshLimits: async () => ({ superseded: false }),
-    limitDiagnostics: () => ({ providers: [{ provider: pluginId, retryAt }] }),
+    limitDiagnostics: () => ({ providers: [state] }),
     demandLimits: (active, owner) => seen.push([active, owner]),
   };
-  const { ctx } = providerContext({ pluginRuntime });
+  const { ctx } = providerContext({
+    pluginRuntime,
+    now: () => clock,
+    setTimer: (fn, ms) => {
+      scheduled = { at: clock + ms, fn, unref() {} };
+      return scheduled;
+    },
+  });
   assert.deepEqual(plain(await ctx.refresh(pluginId)), { ok: true });
-  assert.deepEqual(seen.map((entry) => entry[0]), [true], "demand stays held during cooldown");
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual(seen.map((entry) => entry[0]), [true], "lease stays held for the cooldown");
+  assert.equal(scheduled.at, 2_025);
+
+  // First check fires at the retry time while the retry probe is active.
+  clock = scheduled.at;
+  state = { ...state, retryAt: null, active: true, pending: 1 };
+  const retryCheck = scheduled.fn;
+  scheduled = null;
+  retryCheck();
+  assert.deepEqual(seen.map((entry) => entry[0]), [true], "lease remains while the retry runs");
+  assert.equal(scheduled.at, clock + 200);
+
+  // The retry finished; the next check releases the lease.
+  clock = scheduled.at;
+  state = { ...state, active: false, pending: 0, lastAttemptAt: "t1" };
+  const finishedCheck = scheduled.fn;
+  scheduled = null;
+  finishedCheck();
   assert.deepEqual(seen.map((entry) => entry[0]), [true, false]);
   assert.equal(seen[0][1], seen[1][1]);
+  assert.equal(scheduled, null);
 });
 
 function availabilitySource(source) {
