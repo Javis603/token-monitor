@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -544,6 +545,172 @@ test('readDshSessionState reports no boundary when the file cannot be read', () 
     fs.rmSync(live);
     const after = resolve();
     assert.notEqual(after.get('session-vanish')?.turnEnded, false, 'a file that vanished must not report an active turn');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Regression (#2524): decoding each flush frame via a fresh
+// `zlib.zstdDecompressSync` call allocates a native ZSTD_DStream per frame
+// faster than V8 finalizers can collect them, inflating glibc `[heap]` on
+// Linux. Complete frames must reuse one streaming decoder instead.
+test('readDshSessionState and decodeSessionText reuse a streaming Zstd decoder instead of calling zstdDecompressSync per frame', { skip: !hasZstd }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-zstd-reuse-'));
+  const file = path.join(root, 'session.jsonl.zstd');
+  try {
+    const frames = [
+      zlib.zstdCompressSync(Buffer.from(`${JSON.stringify({ type: 'session', id: 's-reuse' })}\n`, 'utf8')),
+      ...Array.from({ length: 48 }, (_, index) => zlib.zstdCompressSync(Buffer.from(
+        `${JSON.stringify({ type: 'assistant/message', seq: index + 1 })}\n`,
+        'utf8'
+      ))),
+      zlib.zstdCompressSync(Buffer.from(`${JSON.stringify({ type: 'session/title', data: { title: 'Reused Decoder' } })}\n`, 'utf8')),
+      zlib.zstdCompressSync(Buffer.from(`${JSON.stringify({ type: 'turn/end', data: { turn: 1 } })}\n`, 'utf8'))
+    ];
+    const combined = Buffer.concat(frames);
+    fs.writeFileSync(file, combined);
+
+    const spy = t.mock.method(zlib, 'zstdDecompressSync');
+    const state = readDshSessionState(file, {});
+    assert.equal(state.title, 'Reused Decoder');
+    assert.equal(state.turnEnded, true);
+    assert.equal(state.offset, combined.length);
+    assert.equal(spy.mock.callCount(), 0, 'complete frames must not spawn per-frame zstdDecompressSync calls');
+
+    const text = decodeSessionText(file, combined);
+    assert.equal(text.split('\n').filter(Boolean).length, frames.length);
+    assert.equal(spy.mock.callCount(), 0, 'decodeSessionText must also reuse a streaming decoder for complete frames');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readDshSessionState streaming Zstd fold handles >64 KiB frames, exact 64 KiB boundaries, split UTF-8, empty frames and cross-frame lines', { skip: !hasZstd }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-zstd-edges-'));
+  const file = path.join(root, 'session.jsonl.zstd');
+  try {
+    // Frame 1: > 64 KiB with a 4-byte UTF-8 emoji straddling the exact 65536-byte output buffer boundary.
+    const prefix = '{"type":"session/title","data":{"title":"';
+    const padLen = 65536 - Buffer.byteLength(prefix, 'utf8') - 2;
+    const titleWithBoundaryUtf8 = `${'a'.repeat(padLen)}🚀你好世界`;
+    const bigLine = `${JSON.stringify({ type: 'session/title', data: { title: titleWithBoundaryUtf8 } })}\n`;
+    assert.ok(Buffer.byteLength(bigLine, 'utf8') > 65536);
+
+    // Frame 2: exact 65536-byte uncompressed payload (tests the availOut === 0 drain path).
+    const exactPrefix = '{"type":"assistant/message","pad":"';
+    const exactSuffix = '"}\n';
+    const exactLine = `${exactPrefix}${'b'.repeat(65536 - exactPrefix.length - exactSuffix.length)}${exactSuffix}`;
+    assert.equal(Buffer.byteLength(exactLine, 'utf8'), 65536);
+
+    // Frame 3: empty compressed frame.
+    const emptyFrame = zlib.zstdCompressSync(Buffer.alloc(0));
+
+    // Frames 4 & 5: one JSONL event split across two Zstd frames with CRLF line ending.
+    const splitEvent = `${JSON.stringify({ type: 'turn/end', data: { turn: 2 } })}\r\n`;
+    const mid = Math.floor(splitEvent.length / 2);
+
+    const combined = Buffer.concat([
+      zlib.zstdCompressSync(Buffer.from(bigLine, 'utf8')),
+      zlib.zstdCompressSync(Buffer.from(exactLine, 'utf8')),
+      emptyFrame,
+      zlib.zstdCompressSync(Buffer.from(splitEvent.slice(0, mid), 'utf8')),
+      zlib.zstdCompressSync(Buffer.from(splitEvent.slice(mid), 'utf8'))
+    ]);
+    fs.writeFileSync(file, combined);
+
+    const state = readDshSessionState(file, {});
+    assert.equal(state.title, titleWithBoundaryUtf8);
+    assert.equal(state.turnEnded, true);
+    assert.equal(state.offset, combined.length);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readDshSessionState rolls back state from a checksum-corrupt Zstd frame and stops before trailing frames', { skip: !hasZstd }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-zstd-corrupt-state-'));
+  const file = path.join(root, 'session.jsonl.zstd');
+  try {
+    const good1 = zlib.zstdCompressSync(Buffer.from(
+      `${JSON.stringify({ type: 'session/title', data: { title: 'Valid Title' } })}\n`,
+      'utf8'
+    ));
+    const good2 = zlib.zstdCompressSync(Buffer.from(
+      `${JSON.stringify({ type: 'turn/start', data: { turn: 1 } })}\n`,
+      'utf8'
+    ));
+    // Zstd emits decoded bytes before validating the frame checksum at the end.
+    // A corrupt frame carrying a title and turn/end must not leak into state.
+    const badRaw = zlib.zstdCompressSync(Buffer.from(
+      [
+        JSON.stringify({ type: 'session/title', data: { title: 'Corrupt Title' } }),
+        JSON.stringify({ type: 'turn/end', data: { turn: 1 } }),
+        JSON.stringify({ type: 'assistant/message', data: { text: 'x'.repeat(150_000) } }),
+        ''
+      ].join('\n'),
+      'utf8'
+    ));
+    badRaw[4] |= 0x04;
+    const corrupt = Buffer.concat([badRaw, Buffer.from([0xde, 0xad, 0xbe, 0xef])]);
+    const afterCorrupt = zlib.zstdCompressSync(Buffer.from(
+      `${JSON.stringify({ type: 'session/title', data: { title: 'After Corrupt' } })}\n`,
+      'utf8'
+    ));
+    fs.writeFileSync(file, Buffer.concat([good1, good2, corrupt, afterCorrupt]));
+
+    const state = readDshSessionState(file, {});
+    assert.equal(state.title, 'Valid Title');
+    assert.equal(state.turnEnded, false);
+    assert.equal(state.offset, good1.length + good2.length);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readDshSessionState keeps Linux native [heap] bounded across thousands of streaming Zstd frames', { skip: !hasZstd || process.platform !== 'linux' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-zstd-rss-'));
+  try {
+    const makeStreamingFrame = (str) => new Promise((resolve, reject) => {
+      const chunks = [];
+      const compressor = zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_windowLog]: 23 } });
+      compressor.on('data', (chunk) => chunks.push(chunk));
+      compressor.on('end', () => resolve(Buffer.concat(chunks)));
+      compressor.on('error', reject);
+      const buf = Buffer.from(str, 'utf8');
+      const half = Math.floor(buf.length / 2);
+      compressor.write(buf.subarray(0, half));
+      compressor.end(buf.subarray(half));
+    });
+
+    const payload = Array.from({ length: 200 }, (_, i) => `msg ${i} hello world ${i % 31}`).join(' ');
+    const titleFrame = await makeStreamingFrame(`${JSON.stringify({ type: 'session/title', data: { title: 'Bounded RSS' } })}\n`);
+    const bodyFrame = await makeStreamingFrame(`${JSON.stringify({ type: 'assistant/message', data: { text: payload } })}\n`);
+    const endFrame = await makeStreamingFrame(`${JSON.stringify({ type: 'turn/end', data: { turn: 1 } })}\n`);
+    const fileBuf = Buffer.concat([titleFrame, ...Array.from({ length: 98 }, () => bodyFrame), endFrame]);
+    const filePath = path.join(root, 'session.jsonl.zstd');
+    fs.writeFileSync(filePath, fileBuf);
+
+    const sessionFilesPath = path.resolve(__dirname, '../../src/shared/providers/dsh/sessionFiles');
+    const output = execFileSync(process.execPath, ['-e', `
+      const fs = require('node:fs');
+      const { readDshSessionState } = require(process.argv[1]);
+      const heapMiB = () => {
+        const block = fs.readFileSync('/proc/self/smaps', 'utf8')
+          .split(/\\n(?=[0-9a-f]+-)/)
+          .find((entry) => entry.includes('[heap]'));
+        return block ? Number(block.match(/Rss:\\s+(\\d+)/)[1]) / 1024 : 0;
+      };
+      const before = heapMiB();
+      let last;
+      for (let i = 0; i < 100; i++) last = readDshSessionState(process.argv[2], {});
+      const after = heapMiB();
+      console.log(JSON.stringify({ delta: after - before, title: last.title, turnEnded: last.turnEnded }));
+    `, sessionFilesPath, filePath], { encoding: 'utf8' });
+
+    const result = JSON.parse(output.trim());
+    assert.equal(result.title, 'Bounded RSS');
+    assert.equal(result.turnEnded, true);
+    assert.ok(result.delta < 20, `expected native [heap] delta < 20 MiB across 10,000 frames, got ${result.delta.toFixed(1)} MiB`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
