@@ -26,9 +26,9 @@ async function runLimitInvalidation(runtime, scope, reason = 'credential-change'
 // 'unavailable' (the runtime is stopped or the provider is off) or 'failed'
 // (the probe itself threw).
 function limitRefreshOutcome(result) {
-  if (result === false) return { ok: false, reason: 'unavailable' };
+  if (!result || result === false) return { ok: false, reason: 'unavailable' };
   if (result?.deferred) return { ok: false, reason: 'cooldown', retryAt: result.retryAt || '' };
-  if (result?.superseded && result.reason === 'disabled') return { ok: false, reason: 'unavailable' };
+  if (result?.superseded && ['disabled', 'runtime stopped'].includes(result.reason)) return { ok: false, reason: 'unavailable' };
   // Superseded by a newer refresh of the row, whose answer stands for this one
   // (an aborted probe reports an error too, so this check comes first).
   if (result?.superseded) return { ok: true };

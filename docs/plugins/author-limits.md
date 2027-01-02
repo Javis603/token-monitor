@@ -96,7 +96,7 @@ exports.activate = async ({ host }) => ({
 });
 ```
 
-`limits.collect` returns `{status, windows, plan?, notes?}`; status is `ok`, `notConfigured`, `unauthorized`, `rateLimited`, `unavailable` or `error`. Up to 16 windows use the existing native window contract (`kind`, `label`, percentages, `used`, `limit`, `remaining`, `currency`, `resetsAt`, `boundaryKind`). Money uses `metric: 'credits'`; an expiry uses `boundaryKind: 'expiry'`, never an invented monthly reset. Unknown values remain unknown. A plan is optional and must describe a real plan. The host projects declared fields, not arbitrary backend data.
+`limits.collect` returns `{status, windows, plan?, notes?, accountKey?}`; an optional non-secret `accountKey` (at most 120 characters) names the signed-in allowance account so local quota history separates accounts when a plugin's credentials are replaced; status is `ok`, `notConfigured`, `unauthorized`, `rateLimited`, `unavailable` or `error`. Up to 16 windows use the existing native window contract (`kind`, `label`, percentages, `used`, `limit`, `remaining`, `currency`, `resetsAt`, `boundaryKind`). Money uses `metric: 'credits'`; an expiry uses `boundaryKind: 'expiry'`, never an invented monthly reset. Unknown values remain unknown. A plan is optional and must describe a real plan. The host projects declared fields, not arbitrary backend data.
 
 For non-credit percentage windows, provide `usedPercent` or numeric `used` and a positive `limit`. A standalone `remainingPercent` is not a normalization input; if that is all the service supplies, derive `usedPercent = 100 - remainingPercent` before returning the window.
 

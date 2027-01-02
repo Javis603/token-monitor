@@ -3,6 +3,7 @@
 // Desktop-only registry. These records never enter DeviceRecord or Hub history.
 const { normalizeLimitWindow } = require('../../shared/limits/core');
 const { createLimitsRuntime } = require('../../shared/limits/runtime');
+const { normalizeLimitsRefreshMs } = require('../../shared/limits/collector');
 const { windowDetails, normalizeNotes } = require('./quotaDetails');
 const { PLUGIN_LIMIT_MODULE_ID: MODULE_ID } = require('../../shared/limits/providers');
 const identity = (plugin, module) => `plugin:${plugin}:${module}`;
@@ -31,8 +32,8 @@ function normalizeReading(input, provider) {
           const usedPercent = Math.max(0, Math.min(100, (1 - remaining / limit) * 100));
           normalized.usedPercent = usedPercent;
           normalized.remainingPercent = Number((100 - usedPercent).toFixed(3));
-        } else normalized.showMeter = false;
-      } else normalized.showMeter = false;
+        }
+      }
     }
     if (normalized) Object.assign(normalized, windowDetails(window));
     return normalized;
@@ -40,7 +41,8 @@ function normalizeReading(input, provider) {
   if (windows.some(window => !window)) throw Error('Invalid plugin limits window');
   const plan = typeof input.plan === 'string' ? input.plan.slice(0, 80) : '';
   const notes = normalizeNotes(input.notes);
-  return { provider, status: input.status, windows, ...(notes === undefined ? {} : { notes }), plan, planLabel: plan, updatedAt: Number.isFinite(Date.parse(input.updatedAt)) ? new Date(input.updatedAt).toISOString() : new Date().toISOString() };
+  const accountKey = typeof input.accountKey === 'string' ? input.accountKey.trim().slice(0, 120) : '';
+  return { provider, status: input.status, windows, ...(accountKey ? { accountKey } : {}), ...(notes === undefined ? {} : { notes }), plan, planLabel: plan, updatedAt: Number.isFinite(Date.parse(input.updatedAt)) ? new Date(input.updatedAt).toISOString() : new Date().toISOString() };
 }
 function createPluginLimits({ manager, getSettings, changed, cancelModule = () => {}, credentialRevision = () => null, credentialState = () => null, onReading = () => {} }) {
   let runtime = null, disposed = false;
@@ -113,7 +115,13 @@ function createPluginLimits({ manager, getSettings, changed, cancelModule = () =
       retained = retained.filter(row => !ids.has(row.provider));
       changed();
     },
-    refresh(id, reason = 'credential-change') { return runtime?.refresh(id ? { provider: id } : {}, reason) || Promise.resolve(); },
+    refresh(id, reason = 'credential-change') {
+      if (!runtime) return Promise.resolve({ superseded: true, reason: 'disabled' });
+      return runtime.refresh(id ? { provider: id } : {}, reason);
+    },
+    refreshMs() {
+      return runtime?.getSnapshot().refreshMs || normalizeLimitsRefreshMs(getSettings().limitsRefreshMs);
+    },
     dispose() { disposed = true; runtime?.stop(); runtime = null; retained = []; } };
 }
 module.exports = { MODULE_ID, identity, desktopProviderPreference, normalizeReading, createPluginLimits };

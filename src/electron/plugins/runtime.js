@@ -907,7 +907,7 @@ function createPluginRuntime({
     },
     manager,
     refreshLimits: provider => limits.refresh(provider || null, 'manual'),
-    limitsSnapshot: () => ({ modules: limits.catalog(), providers: limits.records() }),
+    limitsSnapshot: () => ({ modules: limits.catalog(), providers: limits.records(), refreshMs: limits.refreshMs() }),
     demandLimits: (active, owner) => limits.demand(active, owner),
     trayMenu: () => manager.trayMenu(),
     trayAction(id, action) {

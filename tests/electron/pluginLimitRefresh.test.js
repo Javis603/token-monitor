@@ -35,7 +35,11 @@ function providerContext({
   pluginRuntime = null,
   deviceRuntimeHandle = null,
 } = {}) {
-  const calls = { runtime: [] };
+  const calls = { runtime: [], demand: [] };
+  if (pluginRuntime && typeof pluginRuntime.demandLimits !== "function") {
+    pluginRuntime.demandLimits = (active, owner) =>
+      calls.demand.push([active, owner]);
+  }
   const ctx = {
     pluginRuntime,
     deviceRuntimeHandle,
@@ -91,6 +95,11 @@ test("plugin row refresh reports unavailable, cooldown and failure outcomes", as
     ok: false,
     reason: "cooldown",
     retryAt: "2027-01-02T00:00:00.000Z",
+  });
+  returnValue = { superseded: true, reason: "runtime stopped" };
+  assert.deepEqual(plain(await ctx.refresh(pluginId)), {
+    ok: false,
+    reason: "unavailable",
   });
   returnValue = { error: new Error("probe failed") };
   assert.deepEqual(plain(await ctx.refresh(pluginId)), {

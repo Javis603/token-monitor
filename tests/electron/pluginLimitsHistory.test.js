@@ -11,6 +11,9 @@ const {
   createLimitsHistoryStore,
 } = require("../../src/electron/limits/historyStore");
 const { normalizeReading } = require("../../src/electron/plugins/limits");
+const {
+  historyReadings,
+} = require("../../src/electron/renderer/limits/historyModel");
 
 const main = fs.readFileSync(
   path.join(__dirname, "../../src/electron/main.js"),
@@ -27,6 +30,7 @@ const payloadSource = main.slice(
 
 const now = Date.now();
 const pluginId = "plugin:sample:credits";
+
 const pluginRow = (remaining, at = now) => ({
   provider: pluginId,
   status: "ok",
@@ -121,6 +125,20 @@ function tempStore(t) {
   return store;
 }
 
+test("plugin rows with distinct account keys keep separate history series", async (t) => {
+  const store = tempStore(t);
+  const rowA = { ...pluginRow(80), accountKey: "acct-a" };
+  const rowB = { ...pluginRow(20), accountKey: "acct-b" };
+  await store.record("plugin|desktop", { providers: [rowA] });
+  await store.record("plugin|desktop", { providers: [rowB] });
+  const a = await store.query("plugin|desktop", rowA);
+  const b = await store.query("plugin|desktop", rowB);
+  assert.equal(a.windows.length, 1);
+  assert.equal(b.windows.length, 1);
+  assert.equal(Math.round(a.windows[0].points.at(-1).value), 20);
+  assert.equal(Math.round(b.windows[0].points.at(-1).value), 80);
+});
+
 test("plugin quota rows read the native history payload with module label and color", async (t) => {
   const store = tempStore(t);
   await store.record("local", { providers: [builtIn] });
@@ -181,15 +199,47 @@ test("plugin credit presentation derives history percentages from remaining and 
   const percent = reading({ creditsDisplay: "percent" });
   assert.ok(Math.abs(percent.usedPercent - 20) < 1e-9);
   assert.equal(percent.remainingPercent, 80);
+  assert.equal(historyReadings(percent).primary.unit, "pp");
+  assert.equal(Math.round(historyReadings(percent).primary.value), 20);
   const fallback = reading({
     creditsDisplay: "percent",
     remaining: 800,
   });
   assert.equal(fallback.usedPercent, null);
-  assert.equal(fallback.showMeter, false);
+  assert.equal(fallback.showMeter, true, "balance display stays eligible for tray layouts");
+  assert.equal(historyReadings(fallback).primary.unit, "USD");
+  assert.equal(historyReadings(fallback).primary.value, 800);
   const balance = reading({ creditsDisplay: "balance" });
   assert.equal(balance.usedPercent, null);
-  assert.equal(balance.showMeter, false);
+  assert.equal(balance.showMeter, true);
+  assert.equal(historyReadings(balance).primary.unit, "USD");
+  assert.equal(historyReadings(balance).primary.value, 80);
+  const keyed = normalizeReading(
+    { status: "ok", accountKey: " wylon:org-1 ", windows: [] },
+    "plugin:sample:credits",
+  );
+  assert.equal(keyed.accountKey, "wylon:org-1");
+});
+
+test("split built-in and plugin scopes keep independent deduplication", async (t) => {
+  const os = require("node:os");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-history-dedup-"));
+  let changes = 0;
+  const store = createLimitsHistoryStore(path.join(directory, "history.sqlite"), {
+    onChange: () => {
+      changes += 1;
+    },
+  });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  await store.record("local", { providers: [builtIn] });
+  await store.record("plugin|desktop", { providers: [pluginRow(80)] });
+  changes = 0;
+  await store.record("local", { providers: [builtIn] });
+  await store.record("plugin|desktop", { providers: [pluginRow(80)] });
+  assert.equal(changes, 0, "unchanged split-scope snapshots do not rewrite history");
 });
 
 test("plugin quota history updates when a newer plugin snapshot supersedes the pending read", async () => {

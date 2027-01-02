@@ -948,7 +948,15 @@ async function refreshLimitProvider(providerId, account) {
   if (isPluginLimitModuleId(provider)) {
     if (!pluginRuntime) return { ok: false, reason: 'unavailable', error: 'plugin runtime is not ready' };
     try {
-      return limitRefreshOutcome(await pluginRuntime.refreshLimits(provider));
+      // A visible Settings row can refresh without any quota-bearing Tray,
+      // Dock or Notch owner holding demand. Borrow demand for this request so
+      // the sampler starts, then release it once the probe settles.
+      pluginRuntime.demandLimits(true, 'manual.row-refresh');
+      try {
+        return limitRefreshOutcome(await pluginRuntime.refreshLimits(provider));
+      } finally {
+        pluginRuntime.demandLimits(false, 'manual.row-refresh');
+      }
     } catch (error) {
       return { ok: false, reason: 'failed', error: error?.message || String(error) };
     }
@@ -4115,7 +4123,8 @@ function sendPush(payload, options = {}) {
         ...visibleStats.limits,
         providers: (visibleStats.limits?.providers || []).filter(row => !pluginIds.has(row.provider)),
       });
-      getLimitsHistoryStore().record('plugin|desktop', { ...visibleStats.limits, providers: pluginRows });
+      getLimitsHistoryStore().record('plugin|desktop', { ...visibleStats.limits,
+        ...(pluginSnapshot?.refreshMs ? { refreshMs: pluginSnapshot.refreshMs } : {}), providers: pluginRows });
     } else {
       getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
     }
@@ -4294,7 +4303,8 @@ function pluginQuotaChanged() {
       const ids = new Set(modules.map(entry => entry.id));
       const pluginRows = (snapshot?.providers || []).filter(row => ids.has(row.provider));
       if (pluginRows.length) {
-        void getLimitsHistoryStore().record('plugin|desktop', { ...limits, providers: pluginRows });
+        void getLimitsHistoryStore().record('plugin|desktop', { ...limits,
+          ...(snapshot?.refreshMs ? { refreshMs: snapshot.refreshMs } : {}), providers: pluginRows });
       }
       // Refresh even when the last plugin row disappeared: the controller
       // re-reads the row and closes an open card when the payload is null.
@@ -6500,7 +6510,8 @@ function refreshManualStats() {
             ...limits,
             providers: (limits.providers || []).filter(row => !ids.has(row.provider)),
           });
-          void getLimitsHistoryStore().record('plugin|desktop', { ...limits, providers: pluginRows });
+          void getLimitsHistoryStore().record('plugin|desktop', { ...limits,
+            ...(snapshot?.refreshMs ? { refreshMs: snapshot.refreshMs } : {}), providers: pluginRows });
         } else {
           void getLimitsHistoryStore().record(currentHubStatsIdentity(), limits);
         }
