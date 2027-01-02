@@ -1958,6 +1958,7 @@ function startCollector(options) {
   let pendingRolloverHistoryRetry = false;
   let pendingForceSelfSync = null;
   let pendingSourceSelfSync = null;
+  let inFlightForceSelfSync = null;
   // null until something is actually pending. Tracked separately from the
   // force-sync flags on purpose: a coalesced replay must stay a full scan
   // unless *every* tick folded into it asked for today-only, and deriving that
@@ -2092,6 +2093,11 @@ function startCollector(options) {
   const withoutSync = (selection, kind) => selection === true
     ? SELF_SYNC_KINDS.filter(client => client !== kind)
     : Array.isArray(selection) ? selection.filter(client => client !== kind) : selection;
+  // The in-flight tick already pays for these clients' remote round, so a
+  // refresh folded into its follow-up scan forces only the rest.
+  const withoutInFlightSync = selection => SELF_SYNC_KINDS
+    .filter(client => selfSyncSelected(inFlightForceSelfSync, client))
+    .reduce((rest, client) => withoutSync(rest, client), selection);
   let publishedCursorRevision = trackedClients.has('cursor') ? -1 : 0;
   const cursorSource = trackedClients.has('cursor') ? createCursorUsageSource({
     signal: runtimeSignal,
@@ -2631,7 +2637,11 @@ function startCollector(options) {
         // Both selections name clients whose pending source event this tick has
         // already consumed — the queue's drain for one, its acknowledgement for
         // the other — so either is a legitimate restore.
-        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(retryableSourceSync, kind),
+        onSelfSyncFailed: (kind) => {
+          // A later refresh may retry a client this tick failed to sync.
+          inFlightForceSelfSync = withoutSync(inFlightForceSelfSync, kind);
+          sourceSyncQueue.restore(retryableSourceSync, kind);
+        },
         targetClients,
         recovered,
         hasBlockedClients,
@@ -3110,7 +3120,7 @@ function startCollector(options) {
       // force the same import again or acknowledge newer source events.
       const forceSelfSync = selfSyncThrottle.syncStatus('antigravity').state === 'pending'
         ? withoutSync(tickOptions.forceSelfSync, 'antigravity') : tickOptions.forceSelfSync;
-      pendingForceSelfSync = mergeSelfSyncSelection(pendingForceSelfSync, forceSelfSync);
+      pendingForceSelfSync = mergeSelfSyncSelection(pendingForceSelfSync, withoutInFlightSync(forceSelfSync));
       pendingSourceSelfSync = mergeSelfSyncSelection(pendingSourceSelfSync, tickOptions.sourceSelfSync);
       pendingTodayOnly = pendingTodayOnly === null
         ? Boolean(tickOptions.todayOnly)
@@ -3119,6 +3129,7 @@ function startCollector(options) {
       return new Promise((resolve) => pendingWaiters.push(result => resolve(response(result))));
     }
     tickInFlight = true;
+    inFlightForceSelfSync = tickOptions.forceSelfSync ?? null;
     let inputReplayUsed = false;
     const performWithInputReplay = async (tickReason, scanOptions) => {
       const result = await performTick(tickReason, scanOptions);
@@ -3168,6 +3179,7 @@ function startCollector(options) {
         pendingSourceSelfSync = null;
         pendingTodayOnly = null;
         pendingTargetClients = null;
+        inFlightForceSelfSync = forceSelfSync;
         const acknowledgedSourceSync = sourceSyncQueue.acknowledge(cursorSource ? withoutSync(forceSelfSync, 'cursor') : forceSelfSync);
         const result = await performWithInputReplay('coalesced', {
           forceHistory,
@@ -3186,6 +3198,7 @@ function startCollector(options) {
       return response(initialOutcome);
     } finally {
       tickInFlight = false;
+      inFlightForceSelfSync = null;
       if (!stopped) {
         void recovery.start();
         retryDeferredLive();
