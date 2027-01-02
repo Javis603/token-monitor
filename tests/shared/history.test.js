@@ -692,3 +692,56 @@ test('mergeHistories accepts compact calendars larger than the engine argument l
     assert.deepEqual(result.dailyTotals, [{ date: '2024-01-01', tokens: 10, cost: 0, activeTimeMs: 0 }]);
   }
 });
+
+test('normalizeAntigravityModelId folds display labels, -tiered routing suffixes, and placeholder casing', () => {
+  const { normalizeAntigravityModelId, normalizeTokscaleModelNameForClient } = require('../../src/shared/history');
+  const cases = [
+    ['Gemini 4 Neon (High)', 'gemini-4-neon'],
+    ['Gemini Neon (XHigh)', 'gemini-4-neon'],
+    ['Gemini Carbon (High)', 'gemini-4-carbon'],
+    ['gemini-helium-medium', 'gemini-4-helium'],
+    ['gemini-4-hydrogen-tiered-high', 'gemini-4-hydrogen'],
+    ['gemini-4-hydrogen-tiered', 'gemini-4-hydrogen'],
+    ['Gemini 4 Hydrogen (Low)', 'gemini-4-hydrogen'],
+    ['gemini-argon-low', 'gemini-4-argon'],
+    ['MODEL_PLACEHOLDER_M537', 'gemini-4-neon'],
+    ['model_placeholder_m669', 'gemini-4-hydrogen'],
+    ['model-placeholder-m537', 'gemini-4-neon'],
+    ['MODEL_PLACEHOLDER_M669 (High)', 'gemini-4-hydrogen'],
+    ['Gemini-Pro-Orchestrator-Neon', 'gemini-4-neon'],
+    ['gemini-4-neon', 'gemini-4-neon'],
+    ['gemini-3.8-flash', 'gemini-3.8-flash'],
+    ['claude-sonnet-4-5', 'claude-sonnet-4-5'],
+    ['Claude Sonnet 4.5 (High)', 'Claude Sonnet 4.5 (High)'],
+    ['gemini-high', 'gemini-high'],
+    ['', '']
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(normalizeAntigravityModelId(input), expected, `input=${input}`);
+    assert.equal(normalizeAntigravityModelId(expected), expected, `idempotent=${expected}`);
+    assert.equal(normalizeTokscaleModelNameForClient(input, 'antigravity-cli'), expected, `client=antigravity-cli input=${input}`);
+  }
+  assert.equal(normalizeTokscaleModelNameForClient('Gemini Neon (XHigh)', 'codex'), 'Gemini Neon (XHigh)');
+  assert.equal(normalizeTokscaleModelNameForClient('gemini-4-hydrogen-tiered-high', 'claude'), 'gemini-4-hydrogen-tiered-high');
+});
+
+test('parseGraphResult folds Antigravity usage.jsonl variants into one canonical model bucket', () => {
+  const { contributions } = parseGraphResult({
+    contributions: [{
+      date: '2027-01-02',
+      clients: [
+        { client: 'antigravity', modelId: 'Gemini 4 Neon (High)', tokens: { input: 100, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }, cost: 1, messages: 1 },
+        { client: 'antigravity-cli', modelId: 'Gemini Neon (XHigh)', tokens: { input: 50, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }, cost: 0.5, messages: 2 },
+        { client: 'antigravity', modelId: 'MODEL_PLACEHOLDER_M537', tokens: { input: 25, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }, cost: 0.25, messages: 1 },
+        { client: 'antigravity', modelId: 'gemini-4-hydrogen-tiered-high', tokens: { input: 40, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }, cost: 0.4, messages: 1 },
+        { client: 'antigravity', modelId: 'gemini-helium-medium', tokens: { input: 15, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 }, cost: 0.15, messages: 1 }
+      ]
+    }]
+  });
+  assert.deepEqual(contributions[0].perModel, {
+    'gemini-4-neon': { tokens: 175, cost: 1.75, unclassifiedTokens: 0 },
+    'gemini-4-hydrogen': { tokens: 40, cost: 0.4, unclassifiedTokens: 0 },
+    'gemini-4-helium': { tokens: 15, cost: 0.15, unclassifiedTokens: 0 }
+  });
+  assert.equal(contributions[0].messages, 6);
+});
