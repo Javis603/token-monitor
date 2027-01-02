@@ -42,7 +42,7 @@ pub use sessions::{CostSource, SharedStr, UnifiedMessage};
 
 use rayon::prelude::*;
 use sessions::factory_cloud::SubscriptionScope as FactorySubscriptionScope;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -12323,7 +12323,15 @@ fn drop_unidentified_database_copies(
     dated: &mut Vec<UnifiedMessage>,
     undated: &mut Vec<UnifiedMessage>,
 ) {
-    let mut copies: HashMap<(SharedStr, TokenBreakdown), Vec<&UnifiedMessage>> = HashMap::new();
+    #[derive(Default)]
+    struct Attempts<'a> {
+        copies: Vec<&'a UnifiedMessage>,
+        /// Position among the dated and then the undated rows.
+        exports: Vec<(usize, &'a UnifiedMessage)>,
+    }
+
+    let key = |message: &UnifiedMessage| (message.session_id.clone(), message.tokens.clone());
+    let mut buckets: HashMap<(SharedStr, TokenBreakdown), Attempts<'_>> = HashMap::new();
     let mut replicated = HashSet::new();
     for message in database {
         // Replica rows were given a key in place of the missing response ID.
@@ -12333,33 +12341,97 @@ fn drop_unidentified_database_copies(
             Some(key) => key.starts_with("orca:") && replicated.insert(key),
         };
         if unidentified {
-            copies
-                .entry((message.session_id.clone(), message.tokens.clone()))
+            buckets
+                .entry(key(message))
                 .or_default()
+                .copies
                 .push(message);
         }
     }
-    if copies.is_empty() {
+    if buckets.is_empty() {
         return;
     }
-    // Both sources date an attempt by its generation. Rows that have no time of
-    // their own go last, so they can only take what no dated row matched.
-    for (messages, has_timestamp) in [(dated, true), (undated, false)] {
-        messages.retain(|message| {
-            if message.dedup_key.is_some() {
-                return true;
+    let first_undated = dated.len();
+    for (position, message) in dated.iter().chain(undated.iter()).enumerate() {
+        if message.dedup_key.is_none() {
+            if let Some(attempts) = buckets.get_mut(&key(message)) {
+                attempts.exports.push((position, message));
             }
-            let key = (message.session_id.clone(), message.tokens.clone());
-            let Some(candidates) = copies.get_mut(&key) else {
-                return true;
-            };
-            let copy = candidates.iter().position(|candidate| {
-                (!has_timestamp || candidate.timestamp == message.timestamp)
-                    && antigravity_models_agree(candidate, message)
-            });
-            copy.map(|index| candidates.remove(index)).is_none()
+        }
+    }
+
+    let mut dropped = HashSet::new();
+    for Attempts {
+        copies,
+        mut exports,
+    } in buckets.into_values()
+    {
+        // Both sources date an attempt by its generation. A row that has no
+        // time of its own can match any.
+        let same_time = |(position, export): &(usize, &UnifiedMessage), copy: &UnifiedMessage| {
+            *position >= first_undated || export.timestamp == copy.timestamp
+        };
+        // The best evidence goes first: an own time, then an equal model.
+        exports.sort_by_key(|export| {
+            let names_a_copy = copies
+                .iter()
+                .any(|copy| same_time(export, copy) && copy.model_id == export.1.model_id);
+            (export.0 >= first_undated, !names_a_copy)
+        });
+        let matched = match_in_order(exports.len(), copies.len(), |export, copy| {
+            same_time(&exports[export], copies[copy])
+                && antigravity_models_agree(copies[copy], exports[export].1)
+        });
+        dropped.extend(
+            exports
+                .iter()
+                .zip(matched)
+                .filter(|(_, matched)| *matched)
+                .map(|((position, _), _)| *position),
+        );
+    }
+    let mut position = 0;
+    for messages in [dated, undated] {
+        messages.retain(|_| {
+            position += 1;
+            !dropped.contains(&(position - 1))
         });
     }
+}
+
+/// Pair as many left items as possible with a right item of their own, and
+/// return which ones got one. An earlier left item never loses its place to a
+/// later one, but may move to another right item to make room.
+fn match_in_order(left: usize, right: usize, agree: impl Fn(usize, usize) -> bool) -> Vec<bool> {
+    let mut partner_of_left: Vec<Option<usize>> = vec![None; left];
+    let mut partner_of_right: Vec<Option<usize>> = vec![None; right];
+    for start in 0..left {
+        let mut reached_from: Vec<Option<usize>> = vec![None; right];
+        let mut queue = VecDeque::from([start]);
+        let mut free = None;
+        'search: while let Some(item) = queue.pop_front() {
+            for candidate in 0..right {
+                if reached_from[candidate].is_some() || !agree(item, candidate) {
+                    continue;
+                }
+                reached_from[candidate] = Some(item);
+                match partner_of_right[candidate] {
+                    Some(owner) => queue.push_back(owner),
+                    None => {
+                        free = Some(candidate);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        // Move everyone on the way to the free item over by one.
+        while let Some(candidate) = free {
+            let item = reached_from[candidate].expect("a reached item has an origin");
+            partner_of_right[candidate] = Some(item);
+            free = partner_of_left[item].replace(candidate);
+        }
+    }
+    partner_of_left.iter().map(Option::is_some).collect()
 }
 
 /// The export keeps a placeholder for a generation without a model ID, while

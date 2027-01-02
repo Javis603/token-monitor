@@ -1196,3 +1196,107 @@ fn antigravity_unidentified_exports_are_dropped_only_for_the_same_attempt() {
         assert_eq!((dated.len(), undated.len()), left, "{name}");
     }
 }
+
+#[test]
+fn antigravity_unidentified_exports_are_matched_in_any_order() {
+    const UNKNOWN: &str = "unknown";
+    const FLASH: &str = "gemini-3-flash-preview";
+    const CLAUDE: &str = "claude-opus-4-6";
+    let rows = |rows: &[(&str, i64)]| -> Vec<UnifiedMessage> {
+        rows.iter()
+            .map(|&(model, timestamp)| {
+                let tokens = TokenBreakdown {
+                    input: 30,
+                    ..Default::default()
+                };
+                UnifiedMessage::new_with_dedup(
+                    "antigravity",
+                    model,
+                    "google",
+                    "session",
+                    timestamp,
+                    tokens,
+                    0.0,
+                    None,
+                )
+            })
+            .collect()
+    };
+    // Database rows, dated exports, undated exports, and the models left.
+    type Rows<'a> = &'a [(&'a str, i64)];
+    let cases: [(&str, Rows, Rows, Rows, &[&str]); 7] = [
+        (
+            "an unnamed undated export leaves the named copy",
+            &[(FLASH, 1), (CLAUDE, 1)],
+            &[],
+            &[(UNKNOWN, 9), (FLASH, 9)],
+            &[],
+        ),
+        (
+            "an unnamed dated export leaves the named copy",
+            &[(FLASH, 1), (CLAUDE, 1)],
+            &[(UNKNOWN, 1), (FLASH, 1)],
+            &[],
+            &[],
+        ),
+        (
+            "an unnamed dated export leaves the copy an undated one names",
+            &[(FLASH, 1), (CLAUDE, 1)],
+            &[(UNKNOWN, 1)],
+            &[(FLASH, 9)],
+            &[],
+        ),
+        (
+            "an undated export leaves the copy a dated one names",
+            &[(FLASH, 1), (FLASH, 2)],
+            &[(UNKNOWN, 2)],
+            &[(FLASH, 9)],
+            &[],
+        ),
+        (
+            "an exact model goes before an unnamed one",
+            &[(FLASH, 1)],
+            &[(UNKNOWN, 1), (FLASH, 1)],
+            &[],
+            &[UNKNOWN],
+        ),
+        (
+            "an exact time goes before an exact model",
+            &[(FLASH, 1)],
+            &[(UNKNOWN, 1)],
+            &[(FLASH, 9)],
+            &[FLASH],
+        ),
+        (
+            "different models stay",
+            &[(FLASH, 1), (FLASH, 1)],
+            &[(CLAUDE, 1), (UNKNOWN, 1)],
+            &[(CLAUDE, 9)],
+            &[CLAUDE, CLAUDE],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, database, dated, undated, left) in cases {
+        for reversed in 0..8 {
+            let order = |given: Rows, bit: u32| {
+                let mut ordered = rows(given);
+                if reversed & bit != 0 {
+                    ordered.reverse();
+                }
+                ordered
+            };
+            let (mut dated, mut undated) = (order(dated, 1), order(undated, 2));
+            drop_unidentified_database_copies(&order(database, 4), &mut dated, &mut undated);
+            let mut models: Vec<&str> = dated
+                .iter()
+                .chain(&undated)
+                .map(|row| row.model_id.as_ref())
+                .collect();
+            models.sort_unstable();
+            if models != left {
+                failures.push(format!("{name}, order {reversed}: {models:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
