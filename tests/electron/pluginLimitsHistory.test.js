@@ -10,6 +10,7 @@ const { historyRowKey } = require("../../src/electron/limits/historyIdentity");
 const {
   createLimitsHistoryStore,
 } = require("../../src/electron/limits/historyStore");
+const { normalizeReading } = require("../../src/electron/plugins/limits");
 
 const main = fs.readFileSync(
   path.join(__dirname, "../../src/electron/main.js"),
@@ -122,7 +123,8 @@ function tempStore(t) {
 
 test("plugin quota rows read the native history payload with module label and color", async (t) => {
   const store = tempStore(t);
-  await store.record("local", { providers: [builtIn, pluginRow(80)] });
+  await store.record("local", { providers: [builtIn] });
+  await store.record("plugin|desktop", { providers: [pluginRow(80)] });
   const ctx = context({ store });
   const key = historyRowKey(pluginRow(80));
   const result = await ctx.read(key);
@@ -137,11 +139,57 @@ test("plugin quota rows read the native history payload with module label and co
     20,
     "used-percentage history stream recorded for the plugin row",
   );
-  // Built-in rows keep their own lookup.
+  // Built-in rows keep their own lookup and Hub identity scope.
   const builtInResult = await ctx.read(historyRowKey(builtIn));
   assert.equal(builtInResult.label, "Codex");
+  // Plugin rows keep one desktop-local scope when the Hub source changes.
+  ctx.currentHubStatsIdentity = () => "client|https://hub.example";
+  const switched = await ctx.read(key);
+  assert.equal(switched.provider, pluginId);
+  assert.equal(switched.source, result.source);
+  assert.equal(switched.windows.length, 1);
+  assert.equal(
+    Math.round(switched.windows[0].points.at(-1).value),
+    20,
+    "plugin history survives a Hub identity switch",
+  );
   // Unknown keys still return null.
   assert.equal(await ctx.read('["missing"]'), null);
+});
+
+test("plugin credit presentation derives history percentages from remaining and limit", () => {
+  const reading = (window) =>
+    normalizeReading(
+      {
+        status: "ok",
+        windows: [
+          {
+            kind: "billing",
+            metric: "credits",
+            label: "API credits",
+            remaining: 80,
+            limit: 100,
+            currency: "USD",
+            usedPercent: 95,
+            remainingPercent: 5,
+            ...window,
+          },
+        ],
+      },
+      "plugin:sample:credits",
+    ).windows[0];
+  const percent = reading({ creditsDisplay: "percent" });
+  assert.ok(Math.abs(percent.usedPercent - 20) < 1e-9);
+  assert.equal(percent.remainingPercent, 80);
+  const fallback = reading({
+    creditsDisplay: "percent",
+    remaining: 800,
+  });
+  assert.equal(fallback.usedPercent, null);
+  assert.equal(fallback.showMeter, false);
+  const balance = reading({ creditsDisplay: "balance" });
+  assert.equal(balance.usedPercent, null);
+  assert.equal(balance.showMeter, false);
 });
 
 test("plugin quota history updates when a newer plugin snapshot supersedes the pending read", async () => {

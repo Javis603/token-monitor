@@ -2650,7 +2650,10 @@ async function limitsHistoryPayload(key, { dock = false } = {}) {
   const provider = projected.providers.find(row => historyRowKey(row) === key);
   if (!provider) return null;
   const module = projected.modules.find(entry => entry.id === provider.provider) || null;
-  const history = await getLimitsHistoryStore().query(scope, provider);
+  // Plugin readings belong to this desktop regardless of the selected Hub
+  // source, so their history stays under one stable local scope.
+  const historyScope = module ? 'plugin|desktop' : scope;
+  const history = await getLimitsHistoryStore().query(historyScope, provider);
   // Activity-only publications retain the quota snapshot and do not invalidate this read.
   if (generation !== hubModeGeneration || scope !== currentHubStatsIdentity()) return null;
   // A newer quota publication will trigger its own history refresh. Keep the
@@ -2673,7 +2676,7 @@ async function limitsHistoryPayload(key, { dock = false } = {}) {
   const locale = trayMenuLocale();
   return {
     ...history, key,
-    source: crypto.createHash('sha256').update(scope).digest('hex'),
+    source: crypto.createHash('sha256').update(historyScope).digest('hex'),
     provider: provider.provider,
     label: module?.label || historyProviderCatalog.find(entry => entry.id === provider.provider)?.label || provider.provider,
     account: presented.accountDisplayName || account || provider.accountName || provider.accountLabel || '',
@@ -4093,15 +4096,21 @@ function sendPush(payload, options = {}) {
     getAccountPresentationSync().notifyStats(latestStats);
     const visibleStats = electronPresentationStats(latestStats);
     // Plugin quota readings are desktop-local; the history store is local tool
-    // state, so plugin rows join the same snapshot without becoming device records.
+    // state. Built-in rows keep their Hub identity scope, while plugin rows use
+    // one stable desktop scope so switching Hub sources does not split them.
     const pluginSnapshot = typeof pluginRuntime === 'undefined' ? null : pluginRuntime?.limitsSnapshot?.();
     const pluginModules = pluginSnapshot?.modules || [];
     const pluginIds = new Set(pluginModules.map(entry => entry.id));
     const pluginRows = (pluginSnapshot?.providers || []).filter(row => pluginIds.has(row.provider));
-    const historyLimits = pluginRows.length
-      ? { ...visibleStats.limits, providers: [...(visibleStats.limits?.providers || []).filter(row => !pluginIds.has(row.provider)), ...pluginRows] }
-      : visibleStats.limits;
-    getLimitsHistoryStore().record(currentHubStatsIdentity(), historyLimits);
+    if (pluginRows.length) {
+      getLimitsHistoryStore().record(currentHubStatsIdentity(), {
+        ...visibleStats.limits,
+        providers: (visibleStats.limits?.providers || []).filter(row => !pluginIds.has(row.provider)),
+      });
+      getLimitsHistoryStore().record('plugin|desktop', { ...visibleStats.limits, providers: pluginRows });
+    } else {
+      getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
+    }
     limitsHistoryController?.refresh();
     migrateCodexAdditionalLimits(visibleStats);
     delivery = prepareStatsPush({
@@ -4277,10 +4286,11 @@ function pluginQuotaChanged() {
       const ids = new Set(modules.map(entry => entry.id));
       const pluginRows = (snapshot?.providers || []).filter(row => ids.has(row.provider));
       if (pluginRows.length) {
-        const historyLimits = { ...limits, providers: [...(limits?.providers || []).filter(row => !ids.has(row.provider)), ...pluginRows] };
-        void getLimitsHistoryStore().record(currentHubStatsIdentity(), historyLimits);
-        limitsHistoryController?.refresh();
+        void getLimitsHistoryStore().record('plugin|desktop', { ...limits, providers: pluginRows });
       }
+      // Refresh even when the last plugin row disappeared: the controller
+      // re-reads the row and closes an open card when the payload is null.
+      limitsHistoryController?.refresh();
     }
   });
 }
@@ -6477,10 +6487,15 @@ function refreshManualStats() {
         const modules = snapshot?.modules || [];
         const ids = new Set(modules.map(entry => entry.id));
         const pluginRows = (snapshot?.providers || []).filter(row => ids.has(row.provider));
-        const historyLimits = pluginRows.length
-          ? { ...limits, providers: [...(limits?.providers || []).filter(row => !ids.has(row.provider)), ...pluginRows] }
-          : limits;
-        void getLimitsHistoryStore().record(currentHubStatsIdentity(), historyLimits);
+        if (pluginRows.length) {
+          void getLimitsHistoryStore().record(currentHubStatsIdentity(), {
+            ...limits,
+            providers: (limits.providers || []).filter(row => !ids.has(row.provider)),
+          });
+          void getLimitsHistoryStore().record('plugin|desktop', { ...limits, providers: pluginRows });
+        } else {
+          void getLimitsHistoryStore().record(currentHubStatsIdentity(), limits);
+        }
       }
       repaintDockSurfaces({ accounting: true });
     }

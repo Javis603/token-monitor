@@ -18,7 +18,22 @@ function normalizeReading(input, provider) {
   const windows = input.windows.map(window => {
     const normalized = normalizeLimitWindow(window);
     // Desktop presentation only; do not extend the shared Hub window shape.
-    if (normalized?.metric === 'credits' && ['percent', 'balance'].includes(window.creditsDisplay)) normalized.creditsDisplay = window.creditsDisplay;
+    if (normalized?.metric === 'credits' && ['percent', 'balance'].includes(window.creditsDisplay)) {
+      normalized.creditsDisplay = window.creditsDisplay;
+      // Native display derives percentage mode from remaining/limit and ignores
+      // author-supplied percentages; keep quota history on the same reading.
+      normalized.usedPercent = null;
+      normalized.remainingPercent = null;
+      if (window.creditsDisplay === 'percent') {
+        const { limit, remaining } = normalized;
+        if (normalized.showMeter !== false && Number.isFinite(limit) && limit > 0
+          && Number.isFinite(remaining) && remaining >= 0 && remaining <= limit) {
+          const usedPercent = Math.max(0, Math.min(100, (1 - remaining / limit) * 100));
+          normalized.usedPercent = usedPercent;
+          normalized.remainingPercent = Number((100 - usedPercent).toFixed(3));
+        } else normalized.showMeter = false;
+      } else normalized.showMeter = false;
+    }
     if (normalized) Object.assign(normalized, windowDetails(window));
     return normalized;
   });
