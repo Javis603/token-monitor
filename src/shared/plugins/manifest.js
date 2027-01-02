@@ -4,7 +4,7 @@ const { normalizeSettings } = require('./settings');
 const { normalizeIdentityIcon } = require('./identityIcon');
 const { normalizePresentation } = require('./presentation');
 const { normalizeAppearance } = require('./appearance');
-const { normalizeCredentials, isPortableCredentialId } = require('./credentials');
+const { normalizeCredentials, normalizeCredentialFieldHints, isPortableCredentialId } = require('./credentials');
 const { normalizeLocalized, cleanText } = require('./localized');
 const API_MAJOR = 1;
 const LIMIT_CAPABILITY_IDS = Object.freeze(['api', 'apiKey', 'oauth', 'web', 'cli']);
@@ -105,6 +105,22 @@ function normalizeManifest(raw, { source = 'user' } = {}) {
     if (!backend || !isObject(item) || typeof item.id !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(item.id) || menuIds.has(item.id) || !label) { fail('invalid Tray menu item or missing backend'); continue; }
     menuIds.add(item.id); trayMenu.push({ id: item.id, label });
   }
+  // Top-level guidance for credential fields. Older hosts ignore unknown
+  // top-level keys, so a plugin carrying hints still imports there and simply
+  // shows the plain native credential form without the setup steps.
+  const credentialHints = new Map();
+  if (raw.credentialHints !== undefined) {
+    if (!isObject(raw.credentialHints) || Object.keys(raw.credentialHints).length > 16) fail('invalid credential hints');
+    else for (const [moduleId, fields] of Object.entries(raw.credentialHints)) {
+      if (!/^[a-z][a-z0-9-]{0,31}$/.test(moduleId) || !isObject(fields) || Object.keys(fields).length > 16) { fail('invalid credential hints'); continue; }
+      const moduleHints = new Map();
+      for (const [fieldId, rawHint] of Object.entries(fields)) {
+        if (!/^[a-z][a-zA-Z0-9-]{0,39}$/.test(fieldId)) { fail('invalid credential hints'); continue; }
+        try { moduleHints.set(fieldId, normalizeCredentialFieldHints(rawHint)); } catch (error) { fail(error.message); }
+      }
+      credentialHints.set(moduleId, moduleHints);
+    }
+  }
   const limits = [], limitIds = new Set();
   if (raw.limits !== undefined && (!Array.isArray(raw.limits) || raw.limits.length > 16)) fail('limits must contain at most 16 modules');
   for (const entry of Array.isArray(raw.limits) ? raw.limits : []) {
@@ -120,12 +136,13 @@ function normalizeManifest(raw, { source = 'user' } = {}) {
     const tags = rawTags.map(value => normalizeLocalized(value, 256));
     if (tags.some(tag => !tag || Object.values(tag).some(text => [...text].length > 16))) { fail('limits tags must be nonempty localized labels of at most 16 characters'); continue; }
     let credentials, presentation;
-    try { credentials = normalizeCredentials(entry.credentials); presentation = normalizePresentation(entry.presentation); } catch (error) { fail(error.message); continue; }
+    try { credentials = normalizeCredentials(entry.credentials, credentialHints.get(entry.id)); presentation = normalizePresentation(entry.presentation); } catch (error) { fail(error.message); continue; }
     if (credentials && (!isPortableCredentialId(raw.id) || !isPortableCredentialId(entry.id))) { fail('credential plugin and module IDs must not be Windows device names'); continue; }
     limitIds.add(entry.id);
     limits.push({ id: entry.id, name: title, credentials, presentation,
       capabilities: LIMIT_CAPABILITY_IDS.filter(id => declared.includes(id)), tags, settingsView });
   }
+  for (const moduleId of credentialHints.keys()) if (!limitIds.has(moduleId)) fail('invalid credential hints');
   let settings, identityIcon, presentation;
   try { settings = normalizeSettings(raw.settings); identityIcon = normalizeIdentityIcon(raw.identityIcon); presentation = normalizePresentation(raw.presentation); } catch (error) { fail(error.message); }
   const skins = normalizeSkins(raw.skins, errors);
