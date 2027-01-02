@@ -7851,6 +7851,7 @@ app.whenReady().then(() => {
   });
   applyMacActivationPolicy();
   onboardingDeferredInitialReveal = onboardingDecision.show;
+  widgetInvites.deferForStartupOnboarding(onboardingDecision);
   suppressInitialMainWindowReveal = onboardingDecision.show;
   startMainWindow();
   suppressInitialMainWindowReveal = false;
@@ -9124,7 +9125,10 @@ app.whenReady().then(() => {
           mainWindow.focus();
         }
       },
-      onWindowClosed: quitIfOnlyAuxiliaryWindowsRemain
+      onWindowClosed: () => {
+        widgetInvites.onboardingClosed();
+        quitIfOnlyAuxiliaryWindowsRemain();
+      }
     });
     return onboardingController;
   }

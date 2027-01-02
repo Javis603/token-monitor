@@ -1,5 +1,6 @@
 import type { IpcMain } from 'electron';
 import { createRecapInvite, type RecapInviteDeps, type RecapSettings } from './dashboard/recapInvite.mts';
+import type { OnboardingGateDecision } from './onboardingState.mts';
 
 export type WidgetOffer =
   | { kind: 'recap'; year: string; as: 'dialog' | 'card' }
@@ -18,6 +19,8 @@ type InviteDeps = Omit<RecapInviteDeps, 'getSettings' | 'recordYear' | 'onSettle
 /** One dialog and one Home slot, shared by both invitations. */
 export function createWidgetInvites(deps: InviteDeps) {
   // A fresh launch or a new day gives the other invitation another chance.
+  let onboardingActive = false;
+  let onboardingDay = '';
   let recapDay = '';
   let leaderboardDay = '';
   // A failed save replaces the settings object. Keep only the unsaved fields
@@ -66,10 +69,22 @@ export function createWidgetInvites(deps: InviteDeps) {
     }
   });
 
+  function deferForStartupOnboarding({ show, mode }: Pick<OnboardingGateDecision, 'show' | 'mode'>) {
+    if (show && mode === 'first-launch') onboardingActive = true;
+  }
+
+  function onboardingClosed() {
+    if (!onboardingActive) return;
+    onboardingDay = deps.getTodayKey();
+    onboardingActive = false;
+  }
+
   async function due(): Promise<WidgetOffer | null> {
     flushPending();
+    if (onboardingActive || onboardingDay === deps.getTodayKey()) return null;
     const annual = await recap.due();
     const today = deps.getTodayKey();
+    if (onboardingActive || onboardingDay === today) return null;
     if (annual && !(annual.as === 'dialog' && leaderboardDay === today)) {
       recapDay = today;
       return { kind: 'recap', ...annual };
@@ -94,7 +109,7 @@ export function createWidgetInvites(deps: InviteDeps) {
     deps.onSettled('leaderboard');
   }
 
-  return { due, recap, leaderboardShown, leaderboardSeen, flushPending };
+  return { due, deferForStartupOnboarding, onboardingClosed, recap, leaderboardShown, leaderboardSeen, flushPending };
 }
 
 export function registerWidgetInviteIpc(ipcMain: Pick<IpcMain, 'handle' | 'on'>, invites: ReturnType<typeof createWidgetInvites>): void {
