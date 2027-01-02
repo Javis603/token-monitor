@@ -7,7 +7,8 @@ const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
 const { nativeIdForFile } = require('./sessionIdentity');
 const { readT3Activity } = require('../../t3/sessionActivity');
 const { clientSourceRoots } = require('../../clientSources');
-const { codexSessionFile, preferredCodexSessionFile } = require('../../sessionFiles');
+const { codexSessionFile, codexSessionHomes, preferredCodexSessionFile } = require('../../sessionFiles');
+const { discoverOrcaCodexHomes } = require('../antigravity/acpPaths');
 const { RUNNING_WINDOW_MS, isArchivedSession, sessionActivityState } = require('../../sessionLive');
 const { readCodexSessionState } = require('./sessionContext');
 const { codexHomeDir, discoverDbPaths, readSessionMeta, readT3SessionMeta } = require('./sessionMetadata');
@@ -34,7 +35,10 @@ function isPathInside(root, file) {
 
 function sessionRoots(options) {
   const custom = (clientSourceRoots('codex', options).codex || []).filter((root) => root.custom).map((root) => root.dir);
-  return [...new Set([path.join(codexHomeDir(options), 'sessions'), ...custom].map((root) => path.resolve(root)))];
+  const orca = options.useEnvRoot === false
+    ? []
+    : discoverOrcaCodexHomes(options).map((dir) => path.join(dir, 'sessions'));
+  return [...new Set([path.join(codexHomeDir(options), 'sessions'), ...orca, ...custom].map((root) => path.resolve(root)))];
 }
 
 function localDayParts(clock, offset = 0) {
@@ -43,19 +47,21 @@ function localDayParts(clock, offset = 0) {
   return [String(date.getFullYear()), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')];
 }
 
-function discoverFilesUncached(options, activity, summary) {
+function discoverFilesUncached(options, activity, summary, watchedSignatures = null) {
   const files = new Map();
   const roots = sessionRoots(options);
   const realRoots = roots.flatMap((root) => {
     try { return [fs.realpathSync(root)]; } catch (_) { return []; }
   });
   const accepted = new Set();
+  const mtimes = new Map();
   const now = Number(new Date(options.now ?? Date.now()));
   const accept = (file, catalogActive = false) => {
-    if (files.size >= MAX_SESSIONS || !/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
+    if (!/^rollout-.+\.jsonl(?:\.zst)?$/.test(path.basename(file))) return;
     file = preferredCodexSessionFile(file);
     if (!file) return;
     const id = path.basename(file).replace(/\.jsonl(?:\.zst)?$/, '');
+    if (!files.has(id) && files.size >= MAX_SESSIONS) return;
     // Today's usage rows get native metadata through the normal collector.
     // A historical session resumed without new tokens still needs a Today row.
     if (!activity.size && hasKnownSession(summary, 'codex', id, 'today', false)) return;
@@ -68,11 +74,27 @@ function discoverFilesUncached(options, activity, summary) {
       if (!stat.isFile() || stat.mtimeMs > now + 1000) return;
       if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !catalogActive
         && ![...activity.keys()].some((nativeId) => id.includes(nativeId))) return;
+      const sourceSignature = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
       const nativeId = nativeIdForFile(real);
+      if (!nativeId) {
+        watchedSignatures?.set(file, sourceSignature);
+        return;
+      }
+      const existingMtime = mtimes.get(id);
+      if (existingMtime !== undefined && stat.mtimeMs <= existingMtime) {
+        watchedSignatures?.set(file, sourceSignature);
+        return;
+      }
       const reading = activity.get(nativeId);
-      if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !['running', 'waiting'].includes(reading?.state)) return;
+      if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !['running', 'waiting'].includes(reading?.state)) {
+        watchedSignatures?.set(file, sourceSignature);
+        return;
+      }
+      const previous = files.get(id);
+      if (previous) watchedSignatures?.set(previous.sourcePath, previous.sourceSignature);
+      mtimes.set(id, stat.mtimeMs);
       files.set(id, { file: real, sourcePath: file,
-        sourceSignature: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`,
+        sourceSignature,
         nativeId, lastUsedAt: new Date(stat.mtimeMs).toISOString() });
     } catch (_) { /* Removed, unreadable and out-of-scope files are ignored. */ }
   };
@@ -123,12 +145,15 @@ function discoverFiles(options, activity, summary) {
     paths.add(path.join(root, ...localDayParts(clock, offset)));
   }
   const signatures = new Map([...paths].map((file) => [file, fileSignature(file)]));
-  const files = discoverFilesUncached(options, activity, summary);
+  const watchedSignatures = new Map();
+  const files = discoverFilesUncached(options, activity, summary, watchedSignatures);
   // This cache holds at most the bounded discovery set, never historical usage
-  // identities. Native DB/WAL, date folders and accepted source paths invalidate
-  // it; T3 WAL alone does not. Requests/PID validation remain fresh every read.
-  // A file/catalog that changes during discovery must not seed a fresh cache
-  // fingerprint with identities read from its older contents.
+  // identities. Native DB/WAL, date folders, accepted source paths and any
+  // superseded duplicate rollout copies invalidate it; T3 WAL alone does not.
+  // Requests/PID validation remain fresh every read. A file/catalog that
+  // changes during discovery must not seed a fresh cache fingerprint with
+  // identities read from its older contents.
+  for (const [file, signature] of watchedSignatures) signatures.set(file, signature);
   for (const file of files.values()) signatures.set(file.sourcePath, file.sourceSignature);
   if (signatures.size <= 1024 && [...signatures].every(([file, signature]) => fileSignature(file) === signature)) {
     discoveryCache.set(key, { config, sqlite, maps, clock, files, signatures: [...signatures] });
@@ -157,9 +182,8 @@ async function readSessionActivity(summary, options = {}) {
     const session = { sessionId: id };
     // Indexed filename hints and bounded catalog candidates narrow the lookup;
     // only a verified session_meta header establishes the native identity.
-    const file = files.get(session.sessionId)?.file || codexSessionFile(options.homeDir, session.sessionId, {
-      codexHome: codexHomeDir(options)
-    });
+    const file = files.get(session.sessionId)?.file
+      || codexSessionHomes(options).map((codexHome) => codexSessionFile(options.homeDir, session.sessionId, { codexHome })).find(Boolean);
     const nativeId = files.get(session.sessionId)?.nativeId || (file && nativeIdForFile(file));
     let reading = activity.get(nativeId);
     if (reading?.state === 'idle') {

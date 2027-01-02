@@ -8,6 +8,7 @@ const { additionalAntigravityExtensionDirs, normalizeCustomScanPaths } = require
 const {
   ANTIGRAVITY_ACP_SOURCE_ID,
   discoverAntigravityAcpPaths,
+  discoverOrcaCodexHomes,
   discoverOrcaOpenCodeDataDirs
 } = require('./providers/antigravity/acpPaths');
 const { tokscaleConfigDir, tokscaleHomeDir } = require('./tokscaleConfig');
@@ -277,10 +278,17 @@ function clientSourceRoots(clientsCsv, options = {}) {
     ...simpleHostSourceRoots('claude', home)
       .map(([id, dir]) => [id, dir, null, true]));
   const codexHome = nonBlankEnvPath('CODEX_HOME', path.join(home, '.codex'), env);
+  const orcaCodexHomes = enabled.has('codex')
+    ? discoverOrcaCodexHomes({ ...options, homeDir: profile, env, platform })
+    : [];
   add(
     'codex',
     ['codex-sessions', path.join(codexHome, 'sessions')],
     ['codex-sessions', path.join(codexHome, 'archived_sessions')],
+    ...orcaCodexHomes.flatMap((dir) => [
+      ['codex-sessions', path.join(dir, 'sessions'), null, true],
+      ['codex-sessions', path.join(dir, 'archived_sessions'), null, true]
+    ]),
     ...tokscaleHeadlessRoots(home, env).map(({ dir, optional }) => ['codex-sessions', path.join(dir, 'codex'), null, optional])
   );
   if (enabled.has('hermes')) {

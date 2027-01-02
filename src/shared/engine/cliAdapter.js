@@ -6,6 +6,7 @@ const { throwIfAborted } = require('../abortSignal');
 const { tokscaleExtraDirsEnv } = require('../customScanPaths');
 const { tokscaleScanClientIds } = require('../tokscaleClientMapping');
 const { withCursorLifecycle } = require('../providers/cursor/lifecycle');
+const { discoverOrcaCodexHomes } = require('../providers/antigravity/acpPaths');
 const { spawnTokscaleJson } = require('../tokscaleProcess');
 
 /** @typedef {ReturnType<typeof tokscaleCommand>} Command */
@@ -77,10 +78,17 @@ function tokscaleEnvWithBlanksDropped(env, platform = process.platform) {
 /** @param {import('./index').Paths} [options] */
 function tokscaleCommand(options = {}) {
   const resolved = resolver.resolvePlatformBinary();
+  const platform = options.platform || process.platform;
+  const orcaCodexHomes = options.orcaCodexHomes ?? discoverOrcaCodexHomes({
+    homeDir: options.homeDir,
+    env: options.env,
+    platform,
+    useEnvRoot: options.useEnvRoot
+  });
   const customExtraDirs = tokscaleExtraDirsEnv(
     options.customScanPaths,
     process.env.TOKSCALE_EXTRA_DIRS,
-    { platform: options.platform || process.platform, home: options.homeDir, env: options.env, antigravityAcpPaths: options.antigravityAcpPaths }
+    { platform, home: options.homeDir, env: options.env, antigravityAcpPaths: options.antigravityAcpPaths, orcaCodexHomes }
   );
   const extraDirsEnv = customExtraDirs
     ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }

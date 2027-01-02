@@ -143,6 +143,36 @@ function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
       dirContains(canonicalDir(entry.dir, options), target, path.win32))) continue;
     if (!coveredByAntigravityExtension(target, options)) additions.push({ id: 'antigravity-cli', dir });
   }
+  const orcaCodexHomes = Array.isArray(options.orcaCodexHomes) ? options.orcaCodexHomes : [];
+  if (orcaCodexHomes.length > 0 && options.useEnvRoot !== false) {
+    const mod = platformPath(options.platform || process.platform);
+    const env = options.env || process.env;
+    const configuredCodex = typeof env.CODEX_HOME === 'string' && env.CODEX_HOME.trim()
+      ? env.CODEX_HOME.trim()
+      : '';
+    const primaryCodex = canonicalDir(configuredCodex || mod.join(options.home || os.homedir(), '.codex'), options);
+    const primaryCodexTranscriptRoots = [
+      canonicalDir(mod.join(primaryCodex, 'sessions'), options),
+      canonicalDir(mod.join(primaryCodex, 'archived_sessions'), options)
+    ];
+    const inheritedCodex = String(inherited || '').split(',').map((entry) => {
+      const separator = entry.indexOf(':');
+      return separator !== -1 && entry.slice(0, separator).trim() === 'codex'
+        ? entry.slice(separator + 1).trim() : '';
+    }).filter(Boolean).map((dir) => canonicalDir(dir, options));
+    for (const rawDir of orcaCodexHomes) {
+      const dir = typeof rawDir === 'string' ? rawDir.trim() : '';
+      if (!dir || /[,\0\r\n]/.test(dir)) continue;
+      const target = canonicalDir(dir, options);
+      // Primary Codex scans only `<CODEX_HOME>/sessions` and `<CODEX_HOME>/archived_sessions`,
+      // not arbitrary descendants, whereas extra-directory roots recurse.
+      if (target === primaryCodex || primaryCodexTranscriptRoots.some(root => dirContains(root, target, mod))) continue;
+      if (inheritedCodex.some(root => dirContains(root, target, mod))) continue;
+      if (additions.some(entry => entry.id === 'codex' &&
+        dirContains(canonicalDir(entry.dir, options), target, mod))) continue;
+      additions.push({ id: 'codex', dir });
+    }
+  }
   return [String(inherited || '').trim(), ...additions.map(({ id, dir }) => `${id}:${dir}`)].filter(Boolean).join(',');
 }
 

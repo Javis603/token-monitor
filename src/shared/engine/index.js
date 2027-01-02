@@ -6,8 +6,8 @@
  * across scans. The engine returns raw reports. A null windowed report asks
  * the collector for its serial compatibility path.
  * @typedef {{ name: string, since?: string, until?: string }} Window
- * @typedef {{ customScanPaths?: unknown, antigravityAcpPaths?: string[], homeDir?: string,
- *   env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform }} Paths
+ * @typedef {{ customScanPaths?: unknown, antigravityAcpPaths?: string[], orcaCodexHomes?: string[],
+ *   homeDir?: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform, useEnvRoot?: boolean }} Paths
  * @typedef {Paths & import('../tokscaleProcess').TerminationOptions & {
  *   clients: string, commandTimeoutMs: number, signal?: AbortSignal, offline?: boolean,
  *   cursorLifecycleHeld?: boolean, offlinePricing?: boolean, timeZone?: string
