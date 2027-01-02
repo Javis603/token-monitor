@@ -57,14 +57,16 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       if (device?.stale || (!device && !(id === localId && (stats.mode === 'local' || stats.localDeviceId === localId)))) continue;
       let reading = readings.get(id);
       if (!reading || reading.expiresAt <= now) {
+        let filteredExpiry = Infinity;
         const rows = dashboardModel.buildSessionList({
           // Match the Dashboard's live view, where all-time session detail is loaded separately.
           stats: { ...stats, periods: { today:stats.periods?.today, month:stats.periods?.month } },
-          selectedDeviceId:id, settings:{ deviceId:localId, hubMode, hubUrl }, nowMs:now
+          selectedDeviceId:id, settings:{ deviceId:localId, hubMode, hubUrl }, nowMs:now,
+          onFilteredActivityExpiry: expiresAt => { filteredExpiry = Math.min(filteredExpiry, expiresAt); }
         });
         const members = rows.flatMap(row => row.groupRows || [row]);
         const expiry = sessionLive.nextSessionStatusChangeAt(members.map(member => member.raw), now);
-        reading = { count:rows.filter(row => row.isActive).length, expiresAt:Math.min(expiry || Infinity, now+30000) };
+        reading = { count:rows.filter(row => row.isActive).length, expiresAt:Math.min(expiry || Infinity, filteredExpiry, now+30000) };
         readings.set(id, reading);
       }
       counts.set(id, reading.count);

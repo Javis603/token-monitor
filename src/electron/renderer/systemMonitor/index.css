@@ -155,12 +155,13 @@ system-meter .sm-fleet {
 #systemPane .sm-detail .sm-plot { display:flex; flex-direction:column; flex:1; min-height:165px; }
 #systemPane .sm-detail .sm-stage { flex:1; }
 #systemPane .sm-detail .sm-stage svg { position:absolute; inset:0; height:100%; }
-.sm-activity { display:flex; align-items:center; gap:10px; min-width:0; }
+.sm-activity { display:flex; align-items:center; gap:10px; min-width:0; font-size:12px; }
 .sm-activity-reading {
   display:inline-flex; align-items:center; gap:4px; flex:none;
   color:var(--text); font-size:16px; font-weight:550; line-height:1.25; white-space:nowrap;
 }
 .sm-activity-rate small { font-size:.75em; font-weight:450; color:var(--muted); }
+.sm-activity .sm-activity-reading,.sm-activity .sm-activity-rate small { font-size:inherit; }
 .sm-activity-idle { color:var(--muted); }
 .sm-activity-reading::before,
 .sm-pause::before {

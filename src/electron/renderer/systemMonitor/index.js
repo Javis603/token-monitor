@@ -619,7 +619,7 @@
       const count=fleetIds(devices().map(m=>m.deviceId),true).size;
       name.append(el('small','sm-dim',translate('dashboard.fleet.machineCount',{count})));
     }
-    if (row) name.append(el('small','sm-dim',id===localId?t('local'):new Date(row.at).toLocaleTimeString()));
+    if (row) name.append(el('small','sm-dim sm-device-updated',id===localId?t('local'):updatedAgo(row.at)));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
       const count=machine.activeSessionCount || 0;
@@ -670,6 +670,9 @@
       const oldIcon = oldName?.querySelector('.device-kind-icon');
       const nextIcon = name.querySelector('.device-kind-icon');
       if (oldIcon && nextIcon && oldIcon.className !== nextIcon.className) oldIcon.className = nextIcon.className;
+      const oldUpdated = oldName?.querySelector('.sm-device-updated');
+      const nextUpdated = name.querySelector('.sm-device-updated');
+      if (oldUpdated && nextUpdated) setText(oldUpdated,nextUpdated.textContent || '');
       if (oldName?.textContent!==name.textContent) {
         const openSessions = oldName?.querySelector('.sm-session-list:popover-open');
         const nextSessions = name.querySelector('.sm-session-list');
@@ -953,17 +956,15 @@
       const fleetView = enabled && scope==='all' && !selected &&
         (machines.some(m=>m.deviceId!==localId) || snapshot?.remote.length);
       const rank = !fleetView && local && rankingFields.includes(String(field));
-      const summaryVisible = visible.some(n=>{
-        const mode = n.getAttribute('mode');
-        return mode==='home' || (mode==='bubble' && n.dataset.key==='sysFleet');
-      });
+      const fleetActivity = visible.some(n=>n.getAttribute('mode')==='bubble' && n.dataset.key==='sysFleet');
+      const summaryVisible = fleetActivity || visible.some(n=>n.getAttribute('mode')==='home');
       // Network rates come from the basic counters on every platform.
       const needIo = enabled || summaryVisible || visible.some(n=>n.dataset.key==='sysGpu' || n.dataset.key==='sysDisk');
       /** @type {{revision?:number, icons?:number[]}} */
       const processRequest = enabled && rank ? panel.request() : {};
       const needStorage = (enabled && local) || summaryVisible || visible.some(n=>n.dataset.key==='sysStorage');
       const next = await api.systemRead({rank,field,needIo,needStorage,...processRequest,
-        fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),fleetActivity:metric==='sysFleet',since:snapshot?.local?.at});
+        fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),fleetActivity,since:snapshot?.local?.at});
       if (started === session && next && acceptGeneration(next.generation)) {
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;

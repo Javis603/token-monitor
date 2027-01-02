@@ -232,6 +232,35 @@ test('Fleet activity uses device-owned session rows and expires without another 
   assert.deepEqual((await read(true)).activeSessionsByDevice, { local: 1, peer: 0 });
 });
 
+test('Fleet activity counts a retained session as soon as its idle lease expires', async t => {
+  const now = Date.UTC(2026, 11, 15, 0, 0, 20);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const { app, handlers, electron } = electronFixture();
+  const frame = {};
+  const dockUrl = pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/edgeDock/index.html')).href;
+  const event = { senderFrame: frame, sender: { mainFrame: frame, getURL: () => dockUrl } };
+  const stats = {
+    localDeviceId: 'local',
+    devices: [{ deviceId: 'local', updatedAt: new Date(now).toISOString() }],
+    periods: { today: { sessions: {} }, month: { sessions: {
+      'claude:retained': {
+        client: 'claude', sessionId: 'retained', sourceDevice: { deviceId: 'local' },
+        lastUsedAt: new Date(now - 40000).toISOString(),
+        liveActivity: { state: 'idle', observedAt: new Date(now - 29500).toISOString() }
+      }
+    } } }
+  };
+  registerSystemMonitor({
+    settings: () => ({ hubMode: 'local' }), hub: () => ({ url: null, secret: '' }), device: () => 'local',
+    save: () => false, transport: async () => assert.fail('unexpected network request'), fleetStats: () => stats
+  }, electron);
+  t.after(() => app.emit('will-quit'));
+  const read = () => handlers.get('system:read')(event, { fleet: true, needIo: false, fleetActivity: true });
+  assert.deepEqual((await read()).activeSessionsByDevice, { local: 0 });
+  t.mock.timers.tick(500);
+  assert.deepEqual((await read()).activeSessionsByDevice, { local: 1 });
+});
+
 test('storage-only reads use the volume cache without starting a worker', async t => {
   const storage = require('../../src/shared/system/storage');
   const capacity = { total: 1000e9, free: 320e9 };

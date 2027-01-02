@@ -46,6 +46,7 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
   /** @type {typeof Meter} */
   let SystemMeter;
   const context = vm.createContext({
+    Date,
     HTMLElement: Meter,
     customElements: {
       /** @param {string} _name @param {typeof Meter} ctor */
@@ -305,6 +306,10 @@ test('only the Fleet bubble requests I/O, storage and active session counts', ()
     .map(({ fleet, needIo, needStorage, fleetActivity }) => ({ fleet, needIo, needStorage, fleetActivity }));
   assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true, needStorage: true, fleetActivity: true }]);
   assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false, needStorage: false, fleetActivity: false }]);
+  const cpu = { mode: 'bubble', key: 'sysCpu' };
+  const fleet = { mode: 'bubble', key: 'sysFleet' };
+  assert.equal(requestsFor([cpu, fleet])[0].fleetActivity, true);
+  assert.equal(requestsFor([cpu, { ...fleet, visible: false }])[0].fleetActivity, false);
 });
 
 test('Fleet bubble layouts share device identity and counts while showing different readings', async () => {
@@ -795,7 +800,7 @@ test('a scheduled local reply stays off the paused Dashboard until Resume', asyn
 });
 
 test('Dashboard omits duplicate headings when header owns the scope and uses the device icon on Fleet drill-down', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const pane = new FixtureElement('section', null);
   const machines = [
     { deviceId: 'local', name: 'Workstation', deviceKind: 'desktop', isLocal: true },
@@ -828,14 +833,16 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
   assert.match(drillHeading.querySelector('.sm-option').textContent, /system\.fleet/);
   assert.equal(drillHeading.querySelector('.device-kind-icon').className, 'device-kind-icon device-kind-server');
   assert.equal(drillHeading.querySelector('b').textContent, 't3os');
+  assert.equal(drillHeading.querySelector('.sm-device-updated').textContent, 'settings.age.justNow');
 
-  // Updating deviceKind in place updates the mounted drill-down icon even when text is unchanged.
+  // Device metadata and the relative age update without replacing the heading controls.
   machines[1] = { ...machines[1], deviceKind: 'cloud' };
   monitor.dashboard(true, 'all', machines);
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(pane.querySelector('.sm-heading'), drillHeading);
   assert.equal(pane.querySelector('.sm-heading .device-kind-icon').className, 'device-kind-icon device-kind-cloud');
+  assert.equal(drillHeading.querySelector('.sm-device-updated').textContent, 'system.updatedAgo');
 
   // Selecting the device directly in the header selector hides the duplicate heading and back button.
   monitor.dashboard(true, 't3os', machines);
