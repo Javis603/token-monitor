@@ -105,7 +105,7 @@ function diagnosticTokscaleInfo(getTokscaleStatus) {
     return {
       version: status.current?.version || 'unknown',
       source: status.current?.source || 'unknown',
-      build: status.bundledBuild?.releaseTag || null
+      build: status.bundledBuild?.engineHash || null
     };
   } catch (_) {
     return { version: 'unknown', source: 'unknown', build: null };

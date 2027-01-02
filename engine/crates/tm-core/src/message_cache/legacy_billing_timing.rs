@@ -33,6 +33,7 @@ impl From<TimingMessage> for UnifiedMessage {
         Self {
             qoder_prompt_tokens: None,
             codex_response_id: None,
+            codex_thread_confirmed: false,
             qoder_inclusive_output_tokens: None,
             client: message.client.into(),
             model_id: message.model_id.into(),
@@ -61,6 +62,7 @@ impl From<TimingMessage> for UnifiedMessage {
             pricing_model_id: None,
             estimate_status: crate::sessions::EstimateStatus::Unpriced,
             copilot_context: None,
+            copilot_request: None,
             gemini_stats_aggregate: false,
             cache_hit_rate_incomplete: false,
             hermes_last_active_ms: None,
@@ -134,6 +136,7 @@ impl From<BillingMessage> for UnifiedMessage {
         Self {
             qoder_prompt_tokens: None,
             codex_response_id: None,
+            codex_thread_confirmed: false,
             qoder_inclusive_output_tokens: None,
             client: message.client.into(),
             model_id: message.model_id.into(),
@@ -162,6 +165,7 @@ impl From<BillingMessage> for UnifiedMessage {
             estimate_status: message.estimate_status,
             grok_snapshot_updated_at: None,
             copilot_context: None,
+            copilot_request: None,
             gemini_stats_aggregate: false,
             cache_hit_rate_incomplete: false,
             hermes_last_active_ms: None,

@@ -29,9 +29,7 @@ const WIDGET_INPUTS = Object.freeze([
   'scripts/verify-macos-widget-app.js',
   'scripts/TokenMonitorWidgetReloader.swift',
   'scripts/electron-builder*.js',
-  'scripts/ensure-vendored-tokscale.js',
-  'scripts/vendoredTokscale.js',
-  'scripts/vendor/**',
+  'scripts/engine/**',
   'assets/**',
   '.github/workflows/ci.yml',
   'scripts/ci/**'

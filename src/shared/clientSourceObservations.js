@@ -66,8 +66,8 @@ function clientSourceChecks(clientsCsv, options = {}) {
   // no counted usage reads `waiting`, not `missing`.
   // A WSL-only install likewise has a source without any host path.
   if (Object.prototype.hasOwnProperty.call(checks, 'antigravity')) {
-    push('antigravity', 'antigravity-ide-source', antigravityDataPresent(os.homedir()));
-    push('antigravity', 'antigravity-cli-data', dirExists(antigravityCliDataDir()));
+    push('antigravity', 'antigravity-ide-source', antigravityDataPresent(options.homeDir || os.homedir()));
+    push('antigravity', 'antigravity-cli-data', dirExists(antigravityCliDataDir(options)));
   }
   for (const client of options.wslDetected || []) {
     if (Object.prototype.hasOwnProperty.call(checks, client)) push(client, 'wsl-home', true);
@@ -90,9 +90,11 @@ function visibleDiagnosticRoots(clientsCsv, options = {}) {
 function clientDiagnosticRoots(clientsCsv, options = {}) {
   const byClient = evaluatedClientSourceRoots(clientsCsv, options);
   if (byClient.antigravity) {
+    const ideDirs = antigravityDataRoots(options.homeDir || os.homedir());
+    const cliDir = antigravityCliDataDir(options);
     byClient.antigravity.unshift(
-      ...antigravityDataRoots().map((dir) => ({ id: 'antigravity-ide-source', dir, exists: dirExists(dir) })),
-      { id: 'antigravity-cli-data', dir: antigravityCliDataDir(), exists: dirExists(antigravityCliDataDir()) }
+      ...ideDirs.map((dir) => ({ id: 'antigravity-ide-source', dir, exists: dirExists(dir) })),
+      { id: 'antigravity-cli-data', dir: cliDir, exists: dirExists(cliDir) }
     );
   }
   return byClient;

@@ -851,6 +851,71 @@ test('a burning quota gets an early provider-scoped refresh before the base inte
   assert.deepEqual(clock.delays(), []);
 });
 
+for (const [provider, reason, profileNames] of [
+  ['cursor', 'reset-boundary'],
+  ['cursor', 'burn-rate'],
+  ['opencode', 'reset-boundary'],
+  ['opencode', 'burn-rate'],
+  // The first saved name is empty or indistinguishable from the second on the wire.
+  ['opencode', 'reset-boundary', ['🔧', 'work']],
+  ['opencode', 'reset-boundary', ['Work (US)', 'Work US']]
+]) {
+  const scenario = profileNames?.join(' and ') || 'two accounts';
+  test(`${provider} ${reason} refresh keeps both identities for ${scenario}`, async t => {
+    const clock = fakeClock(Date.parse('2026-07-21T00:00:00Z'));
+    const adaptive = reason === 'burn-rate';
+    const resetsAt = new Date(clock.now() + (adaptive ? 3_600_000 : 60_000)).toISOString();
+    const finished = [];
+    const calls = [];
+    let used = 90;
+    const reading = id => {
+      calls.push(id);
+      return id === 'a' ? { usedPercent: used, resetsAt } : { usedPercent: 25 };
+    };
+    const runtime = createLimitsRuntime({
+      limitProviders: [provider], limitsRefreshMode: adaptive ? 'adaptive' : 'fixed',
+      opencodeProfiles: {
+        ...(profileNames && { [profileNames[0]]: { enabled: true, apiKey: 'a' } }),
+        [profileNames?.[1] || 'work']: { enabled: true, apiKey: 'b' }
+      }
+    }, runtimeDeps({
+      autoStart: true, env: {}, now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+      onEvent: event => { if (event.type === 'probe-finish') finished.push(event.reason); },
+      // Cursor returns both accounts with the active one first.
+      listAccounts: () => ['a', 'b'].map(id => ({ id, sessionToken: id })),
+      probe: async id => {
+        const window = reading(id);
+        return {
+          ok: true, user: { email: `${id}@example.com` },
+          usage: { planPercent: window.usedPercent, planInfo: { isMerged: true, includedUsageResetsAt: window.resetsAt } }
+        };
+      },
+      opencodeReadGoApiKey: () => profileNames ? '' : 'a',
+      opencodeCollectGoApi: async ({ apiKey }) => ({
+        status: 'ok', windows: [{ kind: 'session', ...reading(apiKey) }]
+      })
+    }));
+    t.after(() => runtime.stop());
+    const readings = () => new Map(runtime.getSnapshot().providers.map(row => [row.accountKey, row.windows[0]?.usedPercent]));
+    await waitFor(() => finished.includes('startup'));
+    const expected = readings();
+    assert.deepEqual([...expected.values()].sort(), [25, 90]);
+    const [dueKey] = [...expected].find(([, percent]) => percent === 90);
+    if (adaptive) {
+      used = 95;
+      clock.advance(300_000);
+      await waitFor(() => finished.includes('interval'));
+    }
+    calls.length = 0;
+    used = adaptive ? 96 : 1;
+    clock.advance(adaptive ? 75_000 : 90_000);
+    await waitFor(() => finished.includes(reason), reason);
+    expected.set(dueKey, used);
+    assert.deepEqual(readings(), expected);
+    assert.deepEqual(calls.sort(), ['a', 'b']);
+  });
+}
+
 test('adaptive Antigravity refresh reads the local CLI again before the base interval', async t => {
   const clock = fakeClock(1_000);
   let remainingFraction = 0.32;

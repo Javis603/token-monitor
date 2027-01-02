@@ -1,12 +1,12 @@
 // @ts-check
 'use strict';
 
-const { createHash } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { TARGETS, assetName } = require('./targets');
-const { MANIFEST, SIGNATURE, verifyRelease } = require('./verify-release');
+const { MANIFEST, SIGNATURE, sha256, verifyManifest, verifyRelease } = require('./verify-release');
 
 const IMAGE = 'application/vnd.oci.image.manifest.v1+json';
 const ARTIFACT = 'application/vnd.token-monitor.engine.v1';
@@ -24,7 +24,7 @@ const MAX_BINARY = 256 * 1024 * 1024;
 
 /** @param {Buffer} bytes */
 function digest(bytes) {
-  return 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+  return 'sha256:' + sha256(bytes);
 }
 
 /** @param {Buffer} bytes @param {string} mediaType */
@@ -128,7 +128,8 @@ async function expectStatus(response, operation, status, missing = []) {
   const errors = body?.length ? parseJson(body, message)?.errors : [];
   if (!Array.isArray(errors)) throw new Error(message);
   const codes = errors.map(entry => entry?.code);
-  if (response.status === 404 && missing.length && codes.every(code => missing.includes(code))) return false;
+  if (response.status === 404 && missing.length && (codes.length > 0 || operation === 'blob lookup') &&
+      codes.every(code => missing.includes(code))) return false;
   if ((operation === 'token exchange' || operation === 'manifest lookup') &&
       (response.status === 401 || response.status === 403) &&
       codes.length && codes.every(code => code === 'UNAUTHORIZED' || code === 'DENIED')) {
@@ -138,8 +139,18 @@ async function expectStatus(response, operation, status, missing = []) {
 }
 
 /** @param {URL} url @param {RequestInit} [options] */
-function request(url, options = {}) {
-  return fetch(url, { ...options, redirect: 'manual', signal: AbortSignal.timeout(120000) });
+async function request(url, options = {}) {
+  const retries = ['GET', 'HEAD'].includes(options.method || 'GET') ? 2 : 0;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(url, { ...options, redirect: 'manual', signal: AbortSignal.timeout(120000) });
+      if (response.status < 500 || attempt === retries) return response;
+      await response.body?.cancel();
+    } catch (error) {
+      if (attempt === retries) throw error;
+    }
+    await delay(200 * (attempt + 1));
+  }
 }
 
 /** @param {Response} response @param {URL} base */
@@ -214,6 +225,21 @@ function createRegistry({ repository, actor, token, push = false, origin = 'http
     return bytes;
   }
 
+  /** @param {string} hash @param {string} target @param {PublicKey} [key] */
+  async function pullTarget(hash, target, key) {
+    const asset = assetName(target);
+    const layers = await getManifest(hash);
+    if (!layers) return null;
+    /** @param {string} name */
+    const download = name => getBlob(/** @type {Layer} */ (layers.get(name)));
+    const bytes = await download(MANIFEST);
+    const signature = await download(SIGNATURE);
+    const manifest = verifyManifest(bytes, signature, hash, key);
+    const binary = await download(asset);
+    if (sha256(binary) !== manifest.targets[target].sha256) throw new Error('Signed SHA-256 mismatch for ' + target);
+    return { bytes, signature, binary };
+  }
+
   /** @param {string} hash @param {PublicKey} [key] */
   async function checkPublished(hash, key) {
     const layers = await getManifest(hash);
@@ -277,7 +303,7 @@ function createRegistry({ repository, actor, token, push = false, origin = 'http
     if (!await checkPublished(hash, key)) await put(url, manifest, IMAGE);
   }
 
-  return { getManifest, getBlob, checkPublished, publish };
+  return { getManifest, getBlob, pullTarget, checkPublished, publish };
 }
 
 module.exports = { createRegistry, LookupDenied, parseManifest };

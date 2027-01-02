@@ -13,28 +13,27 @@
 // once as "reasoning". Same fixture as tokscale's own
 // test_dsh_zstd_transcript_counts_identically_cold_and_warm_cache.
 //
-// This checks DSH and registered client parsing semantics. Whether every DEFAULT_CLIENTS
-// entry is a client the vendored binary recognizes at all is a separate,
-// generic concern — see verify-vendored-tokscale-clients.js.
-//
-// mode "override" (the default): verify the pinned fork build installed by
-// ensure-vendored-tokscale.js. mode "upstream": verify the npm-installed binary
-// instead. Both must preserve the same output contract when changing sources.
-//
 // The child process must be hermetic: without pinning HOME/XDG_*/config dirs
 // and clearing scan-path env vars, a run on a machine (or CI runner) that
 // happens to have its own tokscale config, DSH_HOME, or TOKSCALE_EXTRA_DIRS
 // set could read real data instead of the fixture and pass or fail for the
 // wrong reason, or hit the network for pricing and flake on a slow/blocked
 // runner. This mirrors tokscale's own cmd_with_home()/prime_pricing_cache()
-// in crates/tokscale-cli/tests/cli_tests.rs — same guarantees, ported to JS.
+// in crates/tm-cli/tests/cli_tests.rs — same guarantees, ported to JS.
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { loadManifest, manifestMode, resolveManifestEntry, resolveTargetBinPath } = require('./vendoredTokscale');
-const { extractUsageFromTokscale } = require('../src/shared/usage');
+const { extractUsageFromTokscale } = require('../../src/shared/usage');
+
+function parityBinary(targetDir = path.resolve(__dirname, '../../engine/target')) {
+  // resolvePrepared also honors TM_ENGINE_BIN before considering any cache.
+  const selected = require('../../scripts/engine/ensure').resolvePrepared();
+  if (selected.source !== 'missing') return selected.path;
+  const binary = process.platform === 'win32' ? 'tm-engine.exe' : 'tm-engine';
+  return ['release', 'debug'].map(profile => path.join(targetDir, profile, binary)).find(file => fs.existsSync(file));
+}
 
 const FIXTURE_CLIENT = 'dsh';
 const FIXTURE_SESSION_ID = '96cf59c9-b347-48b9-b234-a5200913ad05';
@@ -240,7 +239,7 @@ const TOKEN_CONTRACT_CASES = Object.freeze([
     expectedPeriod: { totalTokens: 1540, clientTokens: 1540, clientOutputTokens: 340 },
     expectedSession: { id: 'goose-contract', totalTokens: 1540, outputTokens: 340, reasoningTokens: 60 },
     writeFixture(home) {
-      const { writeGooseDatabase } = require('../tests/fixtures/goose');
+      const { writeGooseDatabase } = require('../fixtures/goose');
       writeGooseDatabase(path.join(home, '.local', 'share', 'goose', 'sessions', 'sessions.db'));
     }
   },
@@ -356,7 +355,7 @@ const TOKEN_CONTRACT_CASES = Object.freeze([
     expectedPeriod: { totalTokens: 18, clientTokens: 18, clientOutputTokens: 7 },
     expectedSession: { id: 'session-2', totalTokens: 18, outputTokens: 7, reasoningTokens: 5 },
     writeFixture(home) {
-      const { cases } = require('../tests/fixtures/tencentBuddyUsage.json');
+      const { cases } = require('../fixtures/tencentBuddyUsage.json');
       const fixture = cases.find(({ name }) => name === 'parse_jsonl_file_keeps_ambiguous_raw_usage_input_unchanged');
       const dir = path.join(home, `.${client}`, 'projects', 'tm-contract');
       fs.mkdirSync(dir, { recursive: true });
@@ -404,17 +403,12 @@ const TOKEN_CONTRACT_CASES = Object.freeze([
   },
   {
     client: 'fx',
-    // fx writes one aggregate snapshot per session at
-    // `~/.fx/sessions/<id>/usage-v2.json`; the sibling `session.json` carries
-    // the workspace root and `sessions/index.json` the title. Unlike DSH/Muse
-    // its `output` stays reasoning-inclusive (the wire schema validates
-    // reasoning <= output and the parser emits both verbatim), so `fx` is
-    // deliberately NOT in TOKSCALE_DISJOINT_REASONING_CLIENTS — the separate
-    // `reasoning` bucket is informational, not additive.
-    expectedRow: { model: 'glm-5.2', input: 1200, output: 340, cacheRead: 500, cacheWrite: 80, reasoning: 60 },
+    // Fx snapshots include cache in input and reasoning in output. The
+    // engine splits both overlaps out before reporting the five buckets.
+    expectedRow: { model: 'glm-5.2', input: 620, output: 280, cacheRead: 500, cacheWrite: 80, reasoning: 60 },
     hasExplicitTotal: false,
-    expectedPeriod: { totalTokens: 2120, clientTokens: 2120, clientOutputTokens: 340 },
-    expectedSession: { id: FX_SESSION_ID, totalTokens: 2120, outputTokens: 340, reasoningTokens: 60 },
+    expectedPeriod: { totalTokens: 1540, clientTokens: 1540, clientOutputTokens: 340 },
+    expectedSession: { id: FX_SESSION_ID, totalTokens: 1540, outputTokens: 340, reasoningTokens: 60 },
     writeFixture(home) {
       const sessionDir = path.join(home, '.fx', 'sessions', FX_SESSION_ID);
       fs.mkdirSync(sessionDir, { recursive: true });
@@ -563,7 +557,7 @@ const TOKEN_CONTRACT_CASES = Object.freeze([
     }
   },
   {
-    // The fork's `mcode` supplement (crates/tokscale-core/src/token_monitor/
+    // The fork's `mcode` supplement (engine/crates/tm-core/src/token_monitor/
     // mcode.rs) reads MiniMax Code's runtime store. Pi usage keeps cache reads
     // out of `input`, and a message retained across compaction appears in both
     // the snapshot and the active history but is counted once.
@@ -652,14 +646,7 @@ const TOKEN_CONTRACT_CASES = Object.freeze([
   }
 ]);
 
-// Second capability this fixture proves: the collector asks for the fork's
-// workspace-joined grouping so one scan can attribute sessions to projects. A
-// pin that quietly loses that patch would still parse DSH correctly and still
-// report the right totals — the collector would just fall back and projects
-// would go back to being re-derived by reopening every transcript, which no
-// other test can see. Under `upstream` mode the assertion inverts: the binary
-// is not expected to carry a downstream patch, so what gets pinned instead is
-// the rejection the fallback keys on.
+// The joined grouping must return project metadata without a second transcript read.
 const SESSION_GROUP_BY = 'client,workspace,session,model';
 const EXPECTED_SESSION = {
   client: FIXTURE_CLIENT,
@@ -668,9 +655,6 @@ const EXPECTED_SESSION = {
   lastActiveMs: 1785730448979
 };
 const EXPECTED_WORKSPACE = { workspaceKey: '/tmp/dsh-workspace', label: 'dsh-workspace' };
-// isUnknownTokscaleGroupByError() in src/shared/collector.js matches this.
-const GROUP_BY_REJECTION = /invalid group-by value/i;
-
 // Guaranteed-unreachable loopback port (nothing listens on 9/discard), used
 // as an offline guarantee for pricing lookups even if TOKSCALE_PRICING_CACHE_ONLY
 // is ever bypassed by a future code path — same technique tokscale's own
@@ -874,7 +858,7 @@ function assertExpected(parsed, expected = EXPECTED) {
   if (mismatches.length > 0) {
     throw new Error(
       `DSH fixture mismatch — expected ${JSON.stringify(expected)}, got ${JSON.stringify(entry)}. ` +
-        'If this is a legitimate upstream behavior change, update EXPECTED and scripts/vendor/tokscale.json together, do not just silence this check.'
+        'If this is a legitimate upstream behavior change, update EXPECTED with the parser, do not just silence this check.'
     );
   }
 }
@@ -942,20 +926,9 @@ function assertSessionMetadata(parsed) {
   }
 }
 
-function assertGroupByRejected(result) {
-  const output = `${result.stderr || ''}${result.stdout || ''}`;
-  if (result.status === 0 || !GROUP_BY_REJECTION.test(output)) {
-    throw new Error(
-      `Expected an upstream binary to reject '${SESSION_GROUP_BY}' with the message the collector's fallback matches, ` +
-        `got exit ${result.status}: ${output.trim() || '(no output)'}. If upstream now accepts it, the collector's ` +
-        'fallback and this check should be revisited together.'
-    );
-  }
-}
-
 function verifyGooseScannerContract(binPath) {
   const assert = require('node:assert/strict');
-  const { writeGooseDatabase, insertGooseRow } = require('../tests/fixtures/goose');
+  const { writeGooseDatabase, insertGooseRow } = require('../fixtures/goose');
   const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-goose-contract-'));
   const env = hermeticEnv(home);
   // Pin local date boundaries as well as the fixture clock.
@@ -974,7 +947,7 @@ function verifyGooseScannerContract(binPath) {
       encoding: 'utf8', timeout: 15_000, env
     });
     assert.equal(graphResult.status, 0, graphResult.stderr);
-    const { parseGraphResult, normalizeHistory } = require('../src/shared/history');
+    const { parseGraphResult, normalizeHistory } = require('../../src/shared/history');
     return normalizeHistory(parseGraphResult(JSON.parse(graphResult.stdout)), { todayKey });
   };
   const xdg = path.join(home, '.local', 'share', 'goose', 'sessions', 'sessions.db');
@@ -1112,7 +1085,7 @@ function verifyBuddyTimingContract(binPath) {
 
 function verifyCodexOutputRateContract(binPath) {
   const assert = require('node:assert/strict');
-  const { createLiveTokenRateTracker } = require('../src/electron/renderer/tokenRatePresentation');
+  const { createLiveTokenRateTracker } = require('../../src/electron/renderer/tokenRatePresentation');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-codex-rate-contract-'));
   const file = path.join(home, '.codex', 'sessions', 'rate.jsonl');
   const row = (second, type, payload) => JSON.stringify({ timestamp: `2040-01-01T00:00:${String(second).padStart(2, '0')}Z`, type, payload });
@@ -1200,7 +1173,7 @@ function verifyCodexOutputRateContract(binPath) {
 // Exercise the same growing journal through both the scanner and saved History.
 function verifyVibeArchiveContract(binPath) {
   const assert = require('node:assert/strict');
-  const { captureDailyHistoryArchive, graphFromDailyHistoryArchive } = require('../src/shared/dailyHistoryArchive');
+  const { captureDailyHistoryArchive, graphFromDailyHistoryArchive } = require('../../src/shared/dailyHistoryArchive');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-vibe-archive-'));
   const env = hermeticEnv(home);
   const id = '019e1e27-6f8e-73cb-b0eb-78da684e5111';
@@ -1340,46 +1313,15 @@ function verifyCursorCommands(binPath) {
   }
 }
 
-function main() {
-  const manifest = loadManifest();
-  const isUpstream = manifestMode(manifest) === 'upstream';
-  const { key, entry } = resolveManifestEntry(manifest);
-  const binPath = resolveTargetBinPath(entry);
-  if (!fs.existsSync(binPath)) {
-    throw new Error(
-      isUpstream
-        ? `No binary at ${binPath} for ${key} — is the tokscale npm dependency installed?`
-        : `No binary at ${binPath} for ${key} — run ensure-vendored-tokscale.js first`
-    );
-  }
-
-  // Parse the collector option without contacting a running IDE.
-  const syncHelp = spawnSync(binPath, ['antigravity', 'sync', '--budget-ms', '25000', '--help'], {
-    encoding: 'utf8', timeout: 15_000
-  });
-  if (syncHelp.status !== 0 || !syncHelp.stdout.includes('--budget-ms')) {
-    throw new Error('Bundled Tokscale lacks the Antigravity sync checkpoint budget');
-  }
+function verifyAdditionalContracts(binPath) {
   verifyCursorCommands(binPath);
-  verifyVibeArchiveContract(binPath);
-  verifyReportTimezoneContract(binPath);
-  verifyClaudeCompressedTranscript(binPath);
-  verifyKimiTimingContracts(binPath);
-  verifyGooseScannerContract(binPath);
   verifyBuddyTimingContract(binPath);
-  verifyCodexOutputRateContract(binPath);
-
   const home = writeFixtureHome();
   try {
-    const parsed = runAgainstFixture(binPath, home);
-    assertExpected(parsed);
-    if (isUpstream) {
-      assertGroupByRejected(spawnFixture(binPath, home, SESSION_GROUP_BY));
-    } else {
-      assertSessionMetadata(runAgainstFixture(binPath, home, SESSION_GROUP_BY));
-    }
-    for (const contract of applicableTokenContracts()) {
-      for (let scan = 0; scan < (['qoder', 'qodercn'].includes(contract.client) ? 2 : 1); scan += 1) {
+    assertExpected(runAgainstFixture(binPath, home));
+    assertSessionMetadata(runAgainstFixture(binPath, home, SESSION_GROUP_BY));
+    for (const contract of applicableTokenContracts().filter(item => ['qoder', 'qodercn'].includes(item.client))) {
+      for (let scan = 0; scan < 2; scan++) {
         assertTokenContract(runAgainstFixture(binPath, home, 'client,session,model', contract.scanClient || contract.client), contract);
       }
     }
@@ -1396,19 +1338,6 @@ function main() {
       if (period.totalTokens !== 2910 || period.clientOutputs.dsh !== 25) throw new Error('DSH model attribution changed token accounting');
     } finally { fs.rmSync(modelHome, { recursive: true, force: true }); }
   }
-
-  console.log(
-    `Verified ${isUpstream ? 'npm-installed' : 'vendored'} tokscale (${key}): Goose ledger/legacy/path/WAL contracts, DSH and ${applicableTokenContracts().length} tracked-client token contract fixture(s) applicable to ${process.platform} parse correctly, and ${isUpstream ? `'${SESSION_GROUP_BY}' is rejected as the collector's fallback expects` : 'the joined grouping reports session and workspace metadata'}.`
-  );
 }
 
-if (require.main === module) {
-  try {
-    main();
-  } catch (error) {
-    console.error(`verify-vendored-tokscale failed: ${error.message}`);
-    process.exit(1);
-  }
-}
-
-module.exports = { main, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract, verifyClaudeCompressedTranscript };
+module.exports = { parityBinary, verifyAdditionalContracts, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract, verifyClaudeCompressedTranscript };

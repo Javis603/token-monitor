@@ -4,6 +4,7 @@ const { orderAccountRows, defaultIdentityKey, configuredMultiAccountProviders, n
 const { alibabaVariantIdentityPart, alibabaRetiredVariantScopes } = require('../providers/alibaba/runtimeIdentity');
 const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../providers/antigravity/quotaSource');
 const { LIMIT_PROVIDER_REGISTRY, limitProviderEntry } = require('./registry');
+const { limitAccountRefreshScope } = require('./accounts');
 
 const crypto = require('node:crypto');
 const { hashKey } = require('../hashKey');
@@ -71,6 +72,11 @@ const COOLDOWN_BYPASS_REASONS = new Set([
   'settings-change',
   'system-account-switch'
 ]);
+
+// A refresh the user asked for. It waits out a provider's rate limit, but not a
+// backoff the provider module imposed on a local source by itself.
+const USER_REFRESH_REASONS = new Set(['manual', 'account-panel']);
+const RATE_LIMIT_STATUSES = new Set(['rateLimited', 'sourceRateLimited']);
 
 function cloneValue(value) {
   if (Array.isArray(value)) return value.map(cloneValue);
@@ -209,6 +215,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         retryAttempt: 0,
         retryNotBefore: 0,
         retryScope: null,
+        retryRateLimited: false,
         retryTimer: null,
         failureDetail: null
       });
@@ -237,6 +244,8 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
   }
 
   function noteFailure(dispatch, error, meta) {
+    // A retained reading from another source can hide this from the row status.
+    if (RATE_LIMIT_STATUSES.has(error?.status)) dispatch.rateLimited = true;
     if (NON_FAILURE_STATUSES.has(error?.status || providerStatusFromError(error))) return;
     addFailureDetail(dispatch, limitFailureDetail(error, meta));
   }
@@ -293,6 +302,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     lane.retryAttempt = 0;
     lane.retryNotBefore = 0;
     lane.retryScope = null;
+    lane.retryRateLimited = false;
   }
 
   function scheduleRetryTimer(lane) {
@@ -316,7 +326,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return rows.map((row) => String(row?.status || '')).find(isRetryableLimitStatus) || '';
   }
 
-  function applyRetryPolicy(lane, intent, rawRows, error, retryAfterMs) {
+  function applyRetryPolicy(lane, dispatch, intent, rawRows, error, retryAfterMs) {
     const status = retryStatus(rawRows, error);
     if (!status) {
       resetRetryPolicy(lane);
@@ -331,6 +341,8 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     });
     lane.retryNotBefore = now() + delayMs;
     lane.retryScope = cloneValue(intent.scope);
+    lane.retryRateLimited = dispatch.rateLimited || Number(retryAfterMs) > 0 || RATE_LIMIT_STATUSES.has(status)
+      || rawRows.some(row => RATE_LIMIT_STATUSES.has(row?.status));
     scheduleRetryTimer(lane);
     emitEvent('retry-scheduled', lane.provider, {
       attempt: lane.retryAttempt,
@@ -452,17 +464,26 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return normalized;
   }
 
-  function canRefreshScheduledScope(scope) {
+  function scheduledProbeScope(input) {
+    const scope = normalizeRefreshScope(input);
     const provider = scope.provider;
-    if (!configuredProviders.has(provider)) return false;
-    if (provider === 'muse' || clean(scope.accountKey || scope.accountEmail || scope.accountName)) return true;
+    if (!configuredProviders.has(provider)) return null;
+    // Cursor always returns every account. OpenCode scopes by a saved profile's
+    // original name, which a published row cannot recover. A local estimate
+    // keeps its scope so a new OAuth login cannot replace it on a timer.
+    if (provider === 'cursor' || (provider === 'opencode' && !snapshot.providers.some(row =>
+      row.provider === provider && row.source === 'local' && rowMatchesScope(row, scope)))) {
+      return limitAccountRefreshScope(provider, scope);
+    }
+    if (provider === 'muse' || clean(scope.accountKey || scope.accountEmail || scope.accountName)) return scope;
     const rows = snapshot.providers.filter(row => row.provider === provider);
     // A cached CLI report can share the snapshot with cached RPC readings
     // during an outage. One provider-wide probe owns both local readers.
-    return rows.length <= 1
+    const allowed = rows.length <= 1
       || (provider === 'opencode' && rows.some(row => row.source === 'oauth'))
       || (provider === 'antigravity' && rows.some(row => row.source === 'cli')
         && rows.every(row => row.source === 'cli' || row.source === 'rpc'));
+    return allowed ? scope : null;
   }
 
   function scheduleResetTimer() {
@@ -476,14 +497,12 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     resetTimer = setTimer(() => {
       resetTimer = null;
       for (const key of next.keys || []) attemptedResetBoundaries.add(key);
-      const scopes = new Map((next.scopes || []).map((scope) => {
-        const normalized = normalizeRefreshScope(scope);
-        return [JSON.stringify(normalized), normalized];
-      }));
-      for (const scope of scopes.values()) {
-        if (!canRefreshScheduledScope(scope)) continue;
-        void refresh(scope, 'reset-boundary');
+      const scopes = new Map();
+      for (const input of next.scopes || []) {
+        const scope = scheduledProbeScope(input);
+        if (scope) scopes.set(JSON.stringify(scope), scope);
       }
+      for (const scope of scopes.values()) void refresh(scope, 'reset-boundary');
       scheduleResetTimer();
     }, next.delayMs);
   }
@@ -538,8 +557,8 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       // skipped below still consumes its deadline instead of re-firing at once.
       recordLimitsUrgencyAttempt(burnState, due.keys, now());
       for (const [index, inputScope] of (due.scopes || []).entries()) {
-        const scope = normalizeRefreshScope(inputScope);
-        if (!canRefreshScheduledScope(scope)) continue;
+        const scope = scheduledProbeScope(inputScope);
+        if (!scope) continue;
         // A lane already running a probe is skipped whatever queued it: an
         // intent superseded by another refresh resolves its promise at once
         // while the physical probe keeps running, so inFlight alone would let an
@@ -934,6 +953,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       accountRevisions: new Map(lane.accountRevisions),
       expectedIdentityKeys: [...lane.identities.keys()],
       failures: [],
+      rateLimited: false,
       httpStatuses: new Set(),
       networkCodes: new Set()
     };
@@ -984,11 +1004,11 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         { deadlineMs }
       );
       const committed = commitRows(lane, dispatch, rows);
-      if (committed) applyRetryPolicy(lane, intent, committed, null, reportedRetryAfterMs);
+      if (committed) applyRetryPolicy(lane, dispatch, intent, committed, null, reportedRetryAfterMs);
       finishIntent(intent, { superseded: !committed, snapshot: getSnapshot() });
     } catch (error) {
       const committed = commitRows(lane, dispatch, [], error);
-      if (committed) applyRetryPolicy(lane, intent, [], error, reportedRetryAfterMs || error?.retryAfterMs);
+      if (committed) applyRetryPolicy(lane, dispatch, intent, [], error, reportedRetryAfterMs || error?.retryAfterMs);
       finishIntent(intent, { superseded: !committed, error, snapshot: getSnapshot() });
     } finally {
       if (lane.active?.intent === intent) lane.active = null;
@@ -1020,7 +1040,12 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       return Promise.resolve({ superseded: true, reason: 'disabled' });
     }
     const lane = laneFor(provider);
-    if (bypassesProviderCooldown(reason)) {
+    const bypass = bypassesProviderCooldown(reason);
+    // Cleared on request rather than at dispatch, so a newer automatic refresh
+    // that supersedes this one still probes.
+    const endedLocalBackoff = (bypass || USER_REFRESH_REASONS.has(reason))
+      && limitProviderEntry(provider)?.limits.endLocalBackoff?.(providerRuntimeState);
+    if (bypass || (endedLocalBackoff && !lane.retryRateLimited)) {
       resetRetryPolicy(lane);
     } else if (lane.retryNotBefore > now()) {
       scheduleRetryTimer(lane);

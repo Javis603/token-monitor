@@ -33,6 +33,10 @@ libc.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 cbc.workspace = true
 
+# DPAPI for the explicit Cursor desktop import. tokio and mio already lock 0.61.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
 # Only Cursor opts into native TLS. Android uses rustls because vendored
 # OpenSSL for Android lacks CA file loading. Cross builds vendor OpenSSL.
 [target.'cfg(not(target_os = "android"))'.dependencies]

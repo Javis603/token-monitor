@@ -226,7 +226,11 @@
    * @param {string} periodKey
    * @param {any} aggregatePeriod
    * @param {number} nowMs
-   * @param {{ includeNative?: boolean, activeNativeOnly?: boolean }} [options]
+   * @param {{
+   *   includeNative?: boolean,
+   *   activeNativeOnly?: boolean,
+   *   onFilteredActivityExpiry?: (expiresAt: number, session: any, isNativeLocal: boolean) => void
+   * }} [options]
    * @returns {Array<[string, any, boolean, string]>}
    */
   function collectPeriodSessionEntries(stats, periodKey, aggregatePeriod, nowMs, options = {}) {
@@ -242,6 +246,18 @@
         : rawSession
     );
 
+    /** @param {any} session @param {boolean} isNativeLocal */
+    const isActiveCandidate = (session, isNativeLocal) => {
+      const state = sessionLive?.sessionActivityState?.(session, nowMs);
+      if (state === 'running' || state === 'waiting') return true;
+      if (options.onFilteredActivityExpiry && state === 'idle' && session.liveActivity?.state === 'idle') {
+        // An idle lease can mask timestamp-based activity until it expires.
+        const expiry = sessionLive?.liveActivityExpiryAt?.(session, nowMs);
+        if (expiry) options.onFilteredActivityExpiry(expiry, session, isNativeLocal);
+      }
+      return false;
+    };
+
     for (const [key, rawSession] of Object.entries(aggregatePeriod?.sessions || {})) {
       if (!rawSession || typeof rawSession !== 'object' || seen.has(key)) continue;
       if (reasonixSessionGuard?.isReasonixSyntheticSession?.(rawSession, key)) continue;
@@ -254,7 +270,7 @@
         if (!rawSession || typeof rawSession !== 'object' || seen.has(key)) continue;
         if (reasonixSessionGuard?.isReasonixSyntheticSession?.(rawSession, key)) continue;
         const resolved = resolveSession(key, rawSession, aggregatePeriod);
-        if (options.activeNativeOnly && !['running', 'waiting'].includes(sessionLive?.sessionActivityState?.(resolved, nowMs))) continue;
+        if (options.activeNativeOnly && !isActiveCandidate(resolved, true)) continue;
         seen.add(key);
         collected.push([key, resolved, true, periodKey]);
       }
@@ -269,8 +285,7 @@
           if (reasonixSessionGuard?.isReasonixSyntheticSession?.(rawSession, key)) continue;
           if (rawSession.sessionKind === 'background-review') continue;
           const resolved = resolveSession(key, rawSession, retainedPeriod);
-          const activityState = sessionLive?.sessionActivityState?.(resolved, nowMs) || 'idle';
-          if (activityState !== 'running' && activityState !== 'waiting') continue;
+          if (!isActiveCandidate(resolved, false)) continue;
           seen.add(key);
           collected.push([
             key,
@@ -1141,6 +1156,7 @@
    *   settings?: any,
    *   statsMode?: string,
    *   accountingExpired?: boolean,
+   *   onFilteredActivityExpiry?: (expiresAt: number) => void,
    *   labels?: {
    *     subagent?: string,
    *     subagentCount?: (count: number) => string,
@@ -1171,10 +1187,17 @@
     const nativeDevice = includeNative && (selectedDevice
       || stats?.devices?.find((/** @type {any} */ device) => String(device.deviceId || device.id || '').trim() === localId)
       || (!stats?.devices?.length ? stats : null));
+    const synced = isSyncedStatsContext(stats, options.settings, options.statsMode);
+    const onFilteredActivityExpiry = options.onFilteredActivityExpiry;
     // During rollover, keep live native rows and Today's zero-usage carryovers.
     const collectedSessions = collectPeriodSessionEntries(stats, periodKey, expired ? null : aggregatePeriod, nowMs, {
       includeNative,
-      activeNativeOnly: expired || isDevicePeriodExpired(nativeDevice, periodKey, nowMs)
+      activeNativeOnly: expired || isDevicePeriodExpired(nativeDevice, periodKey, nowMs),
+      onFilteredActivityExpiry: onFilteredActivityExpiry && ((expiresAt, session, isNativeLocal) => {
+        if (selectedDeviceId === 'all' || resolveOwnedSessionDeviceId(session, { isNativeLocal, localId, synced }) === selectedDeviceId) {
+          onFilteredActivityExpiry(expiresAt);
+        }
+      })
     });
 
     /** @type {Map<string, { name: string, deviceKind: string, isLocal: boolean }>} */
@@ -1193,7 +1216,6 @@
       });
     }
 
-    const synced = isSyncedStatsContext(stats, options.settings, options.statsMode);
     const isGrokBotFn = sessionRowsApi?.isGrokBotSession || sessionLive?.isGrokBotSession;
     const periodSessionMap = Object.fromEntries(collectedSessions.map(([k, s]) => [k, s]));
     const botIdSet = new Set(

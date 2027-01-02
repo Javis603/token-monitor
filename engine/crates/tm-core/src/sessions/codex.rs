@@ -15,6 +15,7 @@ use super::utils::{
     read_bounded_jsonl_line, session_id_from_path, BoundedJsonlRead,
 };
 use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
+use crate::message_cache::{CodexArchiveReader, SourceFingerprint};
 use crate::provider_identity::inferred_provider_from_model;
 use crate::TokenBreakdown;
 use serde::Deserialize;
@@ -113,7 +114,7 @@ pub struct CodexPayload {
     pub source: Option<Value>,
     /// Thread origin from session_meta. `"user"` marks a human-initiated fork
     /// (e.g. a VS Code "fork conversation"), which replays parent history but
-    /// never emits a `task_started` for the child's own turn.
+    /// may omit a `task_started` for the child's own turn.
     pub thread_source: Option<String>,
     /// Current working directory from session_meta.
     pub cwd: Option<String>,
@@ -410,6 +411,10 @@ pub(crate) struct CodexParseState {
     pub session_parent_thread_id: Option<String>,
     pub forked_child_session_id: Option<String>,
     pub forked_child_replay_session_id: Option<String>,
+    /// A copied task can precede a user fork even without a second session_meta.
+    /// Keep its ID across incremental reads and repeated turn_context rows.
+    #[serde(default)]
+    pub forked_child_pre_fork_task: Option<String>,
     pub session_provider: Option<String>,
     pub session_agent: Option<String>,
     /// Model/provider hints written by `tokscale headless codex` from explicit
@@ -439,7 +444,7 @@ pub(crate) struct CodexParseState {
     #[serde(default)]
     pub forked_child_task_started_turn_ids: std::collections::HashSet<String>,
     /// Set when the active forked child is a human-initiated (`thread_source:
-    /// "user"`) fork. Such forks replay parent history but never emit a
+    /// "user"`) fork. Such forks replay parent history but may omit their own
     /// `task_started`, so the same-millisecond gate cannot lean on
     /// `task_started` to recognize the child's own turn — there the millisecond
     /// prefix tie is enough (a user fork's replayed parent turns carry the
@@ -679,28 +684,48 @@ pub(crate) const OPENCLAW_CLIENT_ID: &str = "openclaw";
 pub(crate) const MAX_CODEX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_CODEX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
-/// Codex thread id from a rollout filename, `rollout-<timestamp>-<uuid>.jsonl`.
+/// Codex thread id from an ordinary rollout filename, `rollout-<timestamp>-<uuid>.jsonl`.
 ///
-/// Used where a rollout's ownership comes from its location rather than its
-/// `session_meta.originator`, so the parser did not already put the thread id
-/// on its messages. Returns `None` for any other spelling rather than guessing.
+/// Used for usage attribution when ownership comes from the rollout location.
 pub(crate) fn thread_id_from_rollout_path(path: &Path) -> Option<String> {
+    let candidate = rollout_filename_ids(path)?;
+    is_rollout_uuid(candidate).then(|| candidate.to_string())
+}
+
+/// Codex thread id for index coverage, including reverted threads whose
+/// filenames append `_<rollout-uuid>` after the stable thread UUID.
+pub(crate) fn index_thread_id_from_rollout_path(path: &Path) -> Option<String> {
+    let ids = rollout_filename_ids(path)?;
+    let thread_id = if let Some((thread_id, rollout_id)) = ids.split_once('_') {
+        if !is_rollout_uuid(rollout_id) {
+            return None;
+        }
+        thread_id
+    } else {
+        ids
+    };
+    is_rollout_uuid(thread_id).then(|| thread_id.to_string())
+}
+
+fn rollout_filename_ids(path: &Path) -> Option<&str> {
     let mut stem = path.file_stem()?.to_str()?;
     if is_zst_path(path) {
         stem = Path::new(stem).file_stem()?.to_str()?;
     }
     let stem = stem.strip_prefix("rollout-")?;
-    // `2026-08-30T10-00-00-` is 20 chars; everything after is the thread id.
-    let candidate = stem.get(20..)?;
-    let is_uuid = candidate.len() == 36
+    // `2026-08-30T10-00-00-` is 20 bytes; the IDs follow.
+    stem.get(20..)
+}
+
+fn is_rollout_uuid(candidate: &str) -> bool {
+    candidate.len() == 36
         && candidate
             .bytes()
             .enumerate()
             .all(|(index, byte)| match index {
                 8 | 13 | 18 | 23 => byte == b'-',
                 _ => byte.is_ascii_hexdigit(),
-            });
-    is_uuid.then(|| candidate.to_string())
+            })
 }
 
 /// True when a `session_meta.originator` identifies OpenClaw as the client
@@ -811,6 +836,8 @@ pub(crate) struct ParsedCodexFile {
     pub skipped_oversized_records: u64,
     /// True when model-less token_count rows were emitted without a later model.
     pub unresolved_model_events: bool,
+    /// Fingerprint of the exact `.zst` bytes that were decoded.
+    pub archive_fingerprint: Option<SourceFingerprint>,
     pub state: CodexParseState,
 }
 
@@ -1378,6 +1405,7 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
                     {
                         state.forked_child_waiting_for_turn_context = false;
                         state.forked_child_replay_session_id = None;
+                        state.forked_child_pre_fork_task = None;
                         state.forked_child_task_started_turn_ids.clear();
                         state.forked_child_is_user_fork = false;
                         if let Some(ref id) = state.forked_child_session_id {
@@ -1398,11 +1426,29 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
                             // timestamp places it at/after the child session.
                             // Nested child logs can replay ancestor task_started
                             // events before the child's live turn.
-                            if forked_child_task_starts_own_session(
+                            let own_task = forked_child_task_starts_own_session(
                                 &state,
                                 payload.turn_id.as_deref(),
                                 payload.started_at,
-                            ) {
+                            );
+                            if state.forked_child_is_user_fork {
+                                // Only a v7 child ID can place a task before the fork.
+                                // Without one, or without task timing, keep the legacy
+                                // fallback. Replayed event timestamps can be child-local.
+                                let has_child_v7_anchor = state
+                                    .forked_child_session_id
+                                    .as_deref()
+                                    .and_then(codex_uuid_v7_order_key)
+                                    .is_some();
+                                state.forked_child_pre_fork_task =
+                                    payload.turn_id.clone().filter(|id| {
+                                        !own_task
+                                            && has_child_v7_anchor
+                                            && (payload.started_at.is_some_and(|t| t > 0)
+                                                || codex_uuid_v7_order_key(id).is_some())
+                                    });
+                            }
+                            if own_task {
                                 // Safety of this branch is coupled to
                                 // `forked_child_task_starts_own_session`
                                 // returning false when `turn_id` is `None`.
@@ -1546,6 +1592,7 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
                         if !repeated_active_child_meta {
                             state.forked_child_waiting_for_turn_context = true;
                             state.forked_child_replay_session_id = None;
+                            state.forked_child_pre_fork_task = None;
                             state.forked_child_inherited_baseline = None;
                             state.forked_child_inherited_reported_total = None;
                             state.forked_child_task_started_turn_ids.clear();
@@ -1897,6 +1944,13 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
                         timestamp,
                         tokens,
                     );
+                    // A row without a cumulative total cannot confirm a host's
+                    // thread ID.
+                    message.codex_thread_confirmed = confirmed_response.is_some()
+                        && total_usage.is_some()
+                        && state.session_id_from_meta.is_some()
+                        && state.session_id_from_meta
+                            == thread_id_from_rollout_path(Path::new(session_id));
                     message.codex_response_id = confirmed_response;
                     message.service_tier = state
                         .request_service_tier
@@ -2008,15 +2062,23 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
             continue;
         }
 
-        if state.forked_child_waiting_for_turn_context {
-            let mut json_probe = trimmed.as_bytes().to_vec();
-            if simd_json::from_slice::<Value>(&mut json_probe).is_ok() {
-                continue;
-            }
+        // Decode the fallback once. A valid non-usage row (often a large
+        // tool result) used to be materialized again purely to check validity.
+        buffer.clear();
+        buffer.extend_from_slice(trimmed.as_bytes());
+        let value = simd_json::from_slice::<Value>(&mut buffer);
+        if state.forked_child_waiting_for_turn_context && value.is_ok() {
+            continue;
         }
-
-        let headless_message =
-            parse_codex_headless_line(trimmed, session_id, &mut state, fallback_timestamp);
+        let headless_message = match value {
+            Ok(value) => {
+                parse_codex_headless_value(&value, session_id, &mut state, fallback_timestamp)
+            }
+            Err(_) => {
+                parse_succeeded = false;
+                None
+            }
+        };
         if !pending_model_messages.is_empty() {
             if let Some(model) = state.current_model.clone() {
                 flush_pending_model_messages(
@@ -2044,13 +2106,6 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
             if used_fallback_timestamp {
                 fallback_timestamp_indices.push(messages.len() - 1);
             }
-            continue;
-        }
-
-        let mut json_probe = trimmed.as_bytes().to_vec();
-        if simd_json::from_slice::<Value>(&mut json_probe).is_err() {
-            parse_succeeded = false;
-            continue;
         }
     }
 
@@ -2070,6 +2125,7 @@ fn parse_codex_reader_with_record_limit<R: BufRead>(
         reader_error,
         skipped_oversized_records,
         unresolved_model_events,
+        archive_fingerprint: None,
         state,
     }
 }
@@ -2255,6 +2311,9 @@ fn forked_from_id_from_source(source: Option<&Value>) -> Option<&str> {
 }
 
 fn forked_child_turn_starts_own_session(state: &CodexParseState, turn_id: Option<&str>) -> bool {
+    if turn_id.is_some() && turn_id == state.forked_child_pre_fork_task.as_deref() {
+        return false;
+    }
     if state.forked_child_replay_session_id.is_none() {
         return true;
     }
@@ -2268,8 +2327,8 @@ fn forked_child_turn_starts_own_session(state: &CodexParseState, turn_id: Option
             let Some(turn_key) = codex_uuid_v7_order_key(turn_id) else {
                 // Nested child logs can replay legacy UUID v4 turns from an
                 // ancestor. Only a child-local task_started event may end the
-                // replay gate for a non-v7 subagent turn. Human forks do not
-                // emit task_started, so retain their existing fallback.
+                // replay gate for a non-v7 subagent turn. Human forks may
+                // omit task_started, so retain their existing fallback.
                 return state.forked_child_is_user_fork
                     || state.forked_child_task_started_turn_ids.contains(turn_id);
             };
@@ -2289,7 +2348,7 @@ fn forked_child_turn_starts_own_session(state: &CodexParseState, turn_id: Option
                 // replayed parent turns are not, so only a task-started turn_id
                 // ends the skip there — otherwise an equal-prefix replayed parent
                 // turn would be miscounted as child-local. A human (`thread_source:
-                // "user"`) fork never emits `task_started`, but its replayed
+                // "user"`) fork may omit `task_started`, but its replayed
                 // parent turns carry the *parent's* millisecond prefix rather
                 // than the child's, so reaching this equal-prefix branch already
                 // means the turn shares the child's fork millisecond and is the
@@ -2302,7 +2361,7 @@ fn forked_child_turn_starts_own_session(state: &CodexParseState, turn_id: Option
                 // this branch would end the skip one turn early. That requires a
                 // sub-millisecond, human-paced fork coincidence and is accepted;
                 // subagent forks are hardened separately via `task_started`,
-                // which user forks do not emit.
+                // which user forks may omit.
                 std::cmp::Ordering::Equal => {
                     state.forked_child_is_user_fork
                         || state.forked_child_task_started_turn_ids.contains(turn_id)
@@ -2558,6 +2617,7 @@ fn failed_codex_parse(
         reader_error: None,
         skipped_oversized_records: 0,
         unresolved_model_events: false,
+        archive_fingerprint: None,
         state,
     }
 }
@@ -2578,16 +2638,45 @@ pub(crate) fn parse_codex_file_incremental(
     start_offset: u64,
     state: CodexParseState,
 ) -> ParsedCodexFile {
+    parse_codex_file_snapshot(path, start_offset, state, None)
+}
+
+/// Limit plain rollouts to the byte range the cache observed. A busy writer
+/// cannot move EOF ahead of this reader or tag later rows with an older offset.
+pub(crate) fn parse_codex_file_snapshot(
+    path: &Path,
+    start_offset: u64,
+    state: CodexParseState,
+    snapshot: Option<(u64, i64)>,
+) -> ParsedCodexFile {
+    parse_codex_file_incremental_inner(path, start_offset, state, snapshot, false)
+}
+
+pub(crate) fn parse_codex_file_for_cache(
+    path: &Path,
+    snapshot: Option<(u64, i64)>,
+) -> ParsedCodexFile {
+    parse_codex_file_incremental_inner(path, 0, CodexParseState::default(), snapshot, true)
+}
+
+fn parse_codex_file_incremental_inner(
+    path: &Path,
+    start_offset: u64,
+    state: CodexParseState,
+    snapshot: Option<(u64, i64)>,
+    capture_archive_fingerprint: bool,
+) -> ParsedCodexFile {
     let session_id = session_id_from_path(path);
-    let fallback_timestamp = file_modified_timestamp_ms(path);
+    let (end, fallback_timestamp) =
+        snapshot.unwrap_or_else(|| (u64::MAX, file_modified_timestamp_ms(path)));
 
     if is_zst_path(path) {
         if start_offset != 0 {
             return failed_codex_parse(state, start_offset, None);
         }
 
-        let file = match std::fs::File::open(path) {
-            Ok(file) => file,
+        let archive = match CodexArchiveReader::open(path) {
+            Ok(archive) => archive,
             Err(error) => {
                 return failed_codex_parse(state, 0, Some(CodexArchiveFailure::open(path, error)));
             }
@@ -2597,10 +2686,12 @@ pub(crate) fn parse_codex_file_incremental(
         // Large archives with no declared size can spend the entire decoded
         // budget allocating JSON and usage rows that must then be discarded.
         // Probe only when the compressed file itself reaches that budget.
-        let probe_size = file
-            .metadata()
-            .is_ok_and(|metadata| metadata.len() >= archive_limit);
-        let mut reader = BufReader::with_capacity(zstd::zstd_safe::DCtx::in_size(), file);
+        let probe_size = archive
+            .opened_size()
+            .is_some_and(|size| size >= archive_limit);
+        let buffered =
+            |archive| BufReader::with_capacity(zstd::zstd_safe::DCtx::in_size(), archive);
+        let mut reader = buffered(archive);
         let declared_size = match reader.fill_buf() {
             Ok(header) => zstd::zstd_safe::get_frame_content_size(header)
                 .ok()
@@ -2671,15 +2762,15 @@ pub(crate) fn parse_codex_file_incremental(
                 return failed;
             }
             // An in-budget or inconclusive probe uses the canonical parser.
-            let mut reader = decoder.finish();
-            if let Err(error) = reader.rewind() {
+            let mut archive = decoder.finish().into_inner();
+            if let Err(error) = archive.rewind() {
                 return failed_codex_parse(
                     state,
                     0,
                     Some(CodexArchiveFailure::decode(path, error)),
                 );
             }
-            decoder = match make_decoder(reader) {
+            decoder = match make_decoder(buffered(archive)) {
                 Ok(decoder) => decoder,
                 Err(error) => {
                     return failed_codex_parse(
@@ -2691,16 +2782,19 @@ pub(crate) fn parse_codex_file_incremental(
             };
         }
 
-        let reader = BufReader::new(decoder.take(max_decoded_bytes));
+        let mut limited = decoder.by_ref().take(max_decoded_bytes);
         let mut parsed = parse_codex_reader_with_record_limit(
-            reader,
+            BufReader::new(&mut limited),
             &session_id,
             fallback_timestamp,
             0,
             state,
             max_record_bytes,
         );
-        parsed.archive_failure = if parsed.consumed_offset > archive_limit {
+        // Ask the bounded reader rather than `consumed_offset`: a cut inside a
+        // multi-byte character fails the last line's UTF-8 check, so that line
+        // is never counted and an oversized archive would look corrupt.
+        parsed.archive_failure = if limited.limit() == 0 {
             Some(CodexArchiveFailure::decoded_size_limit(path, archive_limit))
         } else if let Some((kind, message)) = parsed.reader_error.take() {
             // Corrupt and truncated frames surface while the decoder is read.
@@ -2713,6 +2807,9 @@ pub(crate) fn parse_codex_file_incremental(
             parsed.messages.clear();
             parsed.fallback_timestamp_indices.clear();
             parsed.parse_succeeded = false;
+        } else if capture_archive_fingerprint {
+            parsed.archive_fingerprint =
+                SourceFingerprint::from_codex_archive(path, decoder.finish().into_inner());
         }
         return parsed;
     }
@@ -2727,8 +2824,11 @@ pub(crate) fn parse_codex_file_incremental(
         // Hints are reconstructed from the capture header on append, keeping
         // the serialized Codex cache layout compatible with existing shards.
         let mut header = String::new();
+        // An oversized first record must not cause an unbounded drain on
+        // every append. Read one byte past the limit to reject that header.
+        let limit = record_limit_for_path(path);
         if matches!(
-            read_bounded_jsonl_line(&mut reader, &mut header, record_limit_for_path(path)),
+            read_bounded_jsonl_line(&mut reader.by_ref().take(limit as u64 + 1), &mut header, limit),
             Ok(BoundedJsonlRead::Line(bytes_read)) if bytes_read <= start_offset
         ) {
             read_headless_hints(header.trim(), &mut state);
@@ -2739,7 +2839,7 @@ pub(crate) fn parse_codex_file_incremental(
     }
 
     parse_codex_reader_with_record_limit(
-        reader,
+        reader.take(end - start_offset),
         &session_id,
         fallback_timestamp,
         start_offset,
@@ -2829,16 +2929,13 @@ struct CodexHeadlessUsage {
     timestamp_ms: Option<i64>,
 }
 
-fn parse_codex_headless_line(
-    line: &str,
+fn parse_codex_headless_value(
+    value: &Value,
     session_id: &str,
     state: &mut CodexParseState,
     fallback_timestamp: i64,
 ) -> Option<(UnifiedMessage, bool)> {
-    let mut bytes = line.as_bytes().to_vec();
-    let value: Value = simd_json::from_slice(&mut bytes).ok()?;
-
-    if let Some(model) = extract_model_from_value(&value) {
+    if let Some(model) = extract_model_from_value(value) {
         state.current_model = Some(model);
     }
 
@@ -2850,7 +2947,7 @@ fn parse_codex_headless_line(
         state.remember_own_activity(None);
     }
 
-    let usage = extract_headless_usage(&value)?;
+    let usage = extract_headless_usage(value)?;
     state.saw_own_usage_event = true;
     let usage_event_ordinal = state.next_usage_event_ordinal();
     state.has_supported_usage |= usage.has_supported_counters;
@@ -2924,38 +3021,32 @@ fn extract_headless_usage(value: &Value) -> Option<CodexHeadlessUsage> {
 
     let input_tokens = extract_i64(usage.get("input_tokens"))
         .or_else(|| extract_i64(usage.get("prompt_tokens")))
-        .or_else(|| extract_i64(usage.get("input")))
-        .unwrap_or(0);
+        .or_else(|| extract_i64(usage.get("input")));
     let output_tokens = extract_i64(usage.get("output_tokens"))
         .or_else(|| extract_i64(usage.get("completion_tokens")))
-        .or_else(|| extract_i64(usage.get("output")))
-        .unwrap_or(0);
-    let cached_tokens = extract_i64(usage.get("cached_input_tokens"))
+        .or_else(|| extract_i64(usage.get("output")));
+    let cached = extract_i64(usage.get("cached_input_tokens"))
         .or_else(|| extract_i64(usage.get("cache_read_input_tokens")))
         .or_else(|| extract_i64(usage.get("cached_tokens")))
-        .unwrap_or(0);
+        .or_else(|| extract_i64(usage.pointer("/input_tokens_details/cached_tokens")))
+        .or_else(|| extract_i64(usage.pointer("/prompt_tokens_details/cached_tokens")));
+
+    // Cached tokens are a subset of the prompt. A cache-only report has no
+    // prompt total to bound it, unlike an explicit zero.
+    let prompt = input_tokens.or(cached).unwrap_or(0).max(0);
+    let cache_read = cached.unwrap_or(0).clamp(0, prompt);
 
     let model = extract_model_from_value(value)
         .or_else(|| value.get("data").and_then(extract_model_from_value));
     let timestamp_ms = extract_timestamp_from_value(value);
 
     Some(CodexHeadlessUsage {
-        has_supported_counters: [
-            "input_tokens",
-            "prompt_tokens",
-            "input",
-            "output_tokens",
-            "completion_tokens",
-            "output",
-            "cached_input_tokens",
-            "cache_read_input_tokens",
-            "cached_tokens",
-        ]
-        .iter()
-        .any(|key| extract_i64(usage.get(*key)).is_some()),
-        input: input_tokens.saturating_sub(cached_tokens),
-        output: output_tokens,
-        cached: cached_tokens,
+        has_supported_counters: input_tokens.is_some()
+            || output_tokens.is_some()
+            || cached.is_some(),
+        input: prompt - cache_read,
+        output: output_tokens.unwrap_or(0),
+        cached: cache_read,
         model,
         timestamp_ms,
     })
@@ -3507,6 +3598,62 @@ mod tests {
         assert_eq!(messages[0].tokens.input, 100);
         assert_eq!(messages[0].tokens.output, 30);
         assert_eq!(messages[0].tokens.cache_read, 20);
+    }
+
+    #[test]
+    fn headless_usage_keeps_nested_cached_input() {
+        for content in [
+            r#"{"type":"response.completed","response":{"model":"fixture-model","usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":20},"output_tokens":30}}}"#,
+            r#"{"model":"fixture-model","usage":{"prompt_tokens":120,"prompt_tokens_details":{"cached_tokens":20},"completion_tokens":30}}"#,
+        ] {
+            let file = create_test_file(content);
+            let messages = parse_codex_file(file.path());
+
+            assert_eq!(messages.len(), 1);
+            let tokens = &messages[0].tokens;
+            assert_eq!(
+                (tokens.input, tokens.cache_read, tokens.output),
+                (100, 20, 30)
+            );
+            assert_eq!(tokens.total(), 150);
+        }
+    }
+
+    #[test]
+    fn headless_usage_bounds_cache_reads_by_the_reported_prompt() {
+        for (usage, input, cache_read) in [
+            (
+                serde_json::json!({"input_tokens":50,"input_tokens_details":{"cached_tokens":100}}),
+                0,
+                50,
+            ),
+            (
+                serde_json::json!({"prompt_tokens":50,"prompt_tokens_details":{"cached_tokens":-10}}),
+                50,
+                0,
+            ),
+            (
+                serde_json::json!({"input_tokens":0,"cached_input_tokens":20}),
+                0,
+                0,
+            ),
+            (serde_json::json!({"cached_input_tokens":20}), 0, 20),
+        ] {
+            let row = serde_json::json!({"usage": usage});
+            let parsed = extract_headless_usage(&row).unwrap();
+            assert_eq!((parsed.input, parsed.cached), (input, cache_read), "{row}");
+        }
+    }
+
+    #[test]
+    fn headless_usage_keeps_explicit_flat_cached_input() {
+        let content = r#"{"type":"turn.completed","model":"fixture-model","usage":{"input_tokens":120,"cached_input_tokens":0,"input_tokens_details":{"cached_tokens":20},"output_tokens":30}}"#;
+        let file = create_test_file(content);
+        let messages = parse_codex_file(file.path());
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].tokens.input, 120);
+        assert_eq!(messages[0].tokens.cache_read, 0);
     }
 
     #[test]
@@ -5016,7 +5163,7 @@ mod tests {
         // Human (`thread_source:"user"`) fork where the child session_meta and
         // the child's own first turn_context are minted in the SAME millisecond,
         // so both UUID v7 ids share the 48-bit prefix (`22222222-2222`). A user
-        // fork never emits a `task_started`, so a same-millisecond gate that
+        // fork may omit its `task_started`, so a same-millisecond gate that
         // requires `task_started` would keep skipping forever and drop the
         // child's own turn (0 messages). The replayed parent turn carries the
         // *parent's* millisecond prefix (`11111111`), so it sorts strictly
@@ -5054,8 +5201,8 @@ mod tests {
     fn test_user_fork_replayed_parent_shares_child_ms_ends_skip_early() {
         // Documents (locks) the accepted residual called out at the Equal branch:
         // a human (`thread_source:"user"`) fork resolves a same-millisecond tie on
-        // the millisecond prefix alone, because user forks never emit a
-        // `task_started` to harden the gate. Here the *replayed parent* turn is
+        // the millisecond prefix alone, because user forks may omit the
+        // `task_started` that would harden the gate. Here the *replayed parent* turn is
         // (pathologically) minted within the exact same 1ms as the child's fork
         // session_meta, so it shares the *child's* prefix (`22222222-2222`) rather
         // than the parent's. Because the gate cannot distinguish it from the
@@ -5331,6 +5478,77 @@ mod tests {
         assert_eq!(parsed.messages.len(), 1);
         assert_eq!(parsed.messages[0].tokens.input, 20);
         assert_eq!(parsed.messages[0].tokens.output, 2);
+    }
+
+    #[test]
+    fn user_fork_skips_pre_fork_tasks_without_embedded_parent_metadata() {
+        // Copied rows can have child-local timestamps. Their original turn
+        // IDs (v7) or task start seconds (v4) still predate the fork.
+        let child = create_test_file(
+            r#"{"type":"session_meta","payload":{"id":"019e5c03-1e99-7000-8000-000000000001","forked_from_id":"019e5b00-0000-7000-8000-000000000001","thread_source":"user"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"019e5b00-0001-7000-8000-000000000001"}}
+{"type":"turn_context","payload":{"turn_id":"019e5b00-0001-7000-8000-000000000001","model":"gpt-5.4"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100},"last_token_usage":{"input_tokens":100}}}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"12345678-0001-4000-8000-000000000001","started_at":1700000000}}
+{"type":"turn_context","payload":{"turn_id":"12345678-0001-4000-8000-000000000001","model":"gpt-5.4"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120},"last_token_usage":{"input_tokens":20}}}}
+{"type":"turn_context","payload":{"turn_id":"019e5c03-6425-7000-8000-000000000001","model":"gpt-5.4"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":127},"last_token_usage":{"input_tokens":7}}}}
+"#,
+        );
+        let messages = parse_codex_file(child.path());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].tokens.input, 7);
+
+        // A checkpoint can land between a copied task_started and its
+        // turn_context, so every split must survive the cache encoding.
+        let content = std::fs::read_to_string(child.path()).unwrap();
+        for (split, _) in content.match_indices('\n') {
+            let split = split + 1;
+            let mut file = create_test_file(&content[..split]);
+            let prefix = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+            let encoded = bincode::serialize(&prefix.state).unwrap();
+            let state = bincode::deserialize(&encoded).unwrap();
+            file.seek(SeekFrom::End(0)).unwrap();
+            file.write_all(&content.as_bytes()[split..]).unwrap();
+            file.flush().unwrap();
+            let suffix = parse_codex_file_incremental(file.path(), split as u64, state);
+            let input: Vec<_> = prefix
+                .messages
+                .iter()
+                .chain(&suffix.messages)
+                .map(|message| message.tokens.input)
+                .collect();
+            assert_eq!(input, [7], "split at byte {split}");
+        }
+    }
+
+    #[test]
+    fn user_fork_without_session_id_counts_its_own_task() {
+        // Without a child ID nothing can place a task before the fork, so
+        // neither a v7 turn ID nor started_at may hold the replay gate shut.
+        for (turn_id, started_at) in [
+            ("019e5c03-6425-7000-8000-000000000001", ""),
+            (
+                "019e5c03-6425-7000-8000-000000000001",
+                r#","started_at":1779660187"#,
+            ),
+            (
+                "12345678-0001-4000-8000-000000000001",
+                r#","started_at":1779660187"#,
+            ),
+        ] {
+            let child = create_test_file(&format!(
+                r#"{{"type":"session_meta","payload":{{"forked_from_id":"019e5b00-0000-7000-8000-000000000001","thread_source":"user"}}}}
+{{"type":"event_msg","payload":{{"type":"task_started","turn_id":"{turn_id}"{started_at}}}}}
+{{"type":"turn_context","payload":{{"turn_id":"{turn_id}","model":"gpt-5.4"}}}}
+{{"type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":7}},"last_token_usage":{{"input_tokens":7}}}}}}}}
+"#
+            ));
+            let messages = parse_codex_file(child.path());
+            assert_eq!(messages.len(), 1, "turn {turn_id}{started_at}");
+            assert_eq!(messages[0].tokens.input, 7);
+        }
     }
 
     #[test]
@@ -5883,6 +6101,24 @@ mod tests {
     }
 
     #[test]
+    fn index_thread_id_accepts_reverted_rollouts_only_with_two_uuids() {
+        let thread = "550e8400-e29b-41d4-a716-446655440000";
+        let rollout = "550e8400-e29b-41d4-a716-446655440001";
+        for ext in ["jsonl", "jsonl.zst"] {
+            let name = format!("rollout-2026-08-30T10-00-00-{thread}_{rollout}.{ext}");
+            assert_eq!(
+                index_thread_id_from_rollout_path(Path::new(&name)).as_deref(),
+                Some(thread)
+            );
+            assert_eq!(thread_id_from_rollout_path(Path::new(&name)), None);
+        }
+        for ids in [format!("{thread}_not-a-uuid"), format!("bad_{rollout}")] {
+            let name = format!("rollout-2026-08-30T10-00-00-{ids}.jsonl");
+            assert_eq!(index_thread_id_from_rollout_path(Path::new(&name)), None);
+        }
+    }
+
+    #[test]
     fn fallback_usage_dedup_keys_are_copy_stable_and_event_specific() {
         let dir = TempDir::new().unwrap();
         let content = concat!(
@@ -6320,6 +6556,43 @@ mod tests {
         assert!(parsed.parse_succeeded);
         assert!(parsed.archive_failure.is_none());
         assert!(parsed.consumed_offset > SIMULATED_LEGACY_LIMIT);
+        assert_eq!(parsed.messages.len(), 1);
+        assert_eq!(parsed.messages[0].tokens.total(), 160);
+    }
+
+    #[test]
+    fn compressed_archive_over_limit_reports_size_when_the_cut_splits_a_character() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("multibyte-at-limit.jsonl.zst");
+        let record_prefix = concat!(
+            r#"{"timestamp":"2026-10-01T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","#,
+            r#""content":[{"type":"input_text","text":""#,
+        );
+        let content = format!(
+            "{COMPRESSED_TURN_CONTEXT}\n{record_prefix}{}\"}}]}}}}\n{COMPRESSED_USAGE}\n",
+            "\u{d55c}".repeat(16)
+        );
+        std::fs::write(&path, zstd::encode_all(content.as_bytes(), 0).unwrap()).unwrap();
+
+        // Every cut inside the text, on and between character boundaries,
+        // describes the same problem: the archive is larger than the limit.
+        let text_start = COMPRESSED_TURN_CONTEXT.len() + 1 + record_prefix.len();
+        for limit_bytes in (text_start..text_start + 6).map(|offset| offset as u64) {
+            let _limit = register_archive_limit_override(&path, limit_bytes);
+            let parsed = parse_codex_file_incremental(&path, 0, CodexParseState::default());
+
+            assert!(!parsed.parse_succeeded);
+            assert!(parsed.messages.is_empty());
+            assert_eq!(
+                parsed.archive_failure.expect("decoded-size failure").cause,
+                CodexArchiveFailureCause::DecodedSizeLimit { limit_bytes }
+            );
+        }
+
+        // At its exact size the archive is within the limit and keeps its usage.
+        let _limit = register_archive_limit_override(&path, content.len() as u64);
+        let parsed = parse_codex_file_incremental(&path, 0, CodexParseState::default());
+        assert!(parsed.archive_failure.is_none());
         assert_eq!(parsed.messages.len(), 1);
         assert_eq!(parsed.messages[0].tokens.total(), 160);
     }

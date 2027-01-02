@@ -216,19 +216,19 @@ fn max_tokens(dst: &mut TokenBreakdown, src: &TokenBreakdown) {
         .min(dst.cache_write);
 }
 
-fn subtract(total: &TokenBreakdown, observed: &TokenBreakdown) -> TokenBreakdown {
+fn subtract(total: &TokenBreakdown, observed: &TokenBreakdown, bare_input: i64) -> TokenBreakdown {
+    // A transcript without a cache split can put the entire prompt in input.
+    // Only its excess over cumulative uncached input can cover cache buckets.
+    let overlap = (observed.input - total.input).clamp(0, bare_input);
+    let unread = (total.cache_read - observed.cache_read).max(0);
+    let cache_write =
+        ((total.cache_write - observed.cache_write).max(0) - (overlap - unread).max(0)).max(0);
     TokenBreakdown {
-        input: total.input.saturating_sub(observed.input).max(0),
-        output: total.output.saturating_sub(observed.output).max(0),
-        cache_read: total.cache_read.saturating_sub(observed.cache_read).max(0),
-        cache_write: total
-            .cache_write
-            .saturating_sub(observed.cache_write)
-            .max(0),
-        cache_write_1h: total
-            .cache_write_1h
-            .saturating_sub(observed.cache_write_1h)
-            .max(0),
+        input: (total.input - observed.input).max(0),
+        output: (total.output - observed.output).max(0),
+        cache_read: (unread - overlap).max(0),
+        cache_write,
+        cache_write_1h: (total.cache_write_1h - observed.cache_write_1h).clamp(0, cache_write),
         reasoning: 0,
     }
 }
@@ -462,7 +462,7 @@ impl DesktopUsage {
             summaries.insert(conversation.session.clone(), conversation);
         }
         for conversation in summaries.into_values() {
-            let mut observed: BTreeMap<String, TokenBreakdown> = BTreeMap::new();
+            let mut observed: BTreeMap<String, (TokenBreakdown, i64)> = BTreeMap::new();
             for message in existing.iter() {
                 if !message
                     .dedup_key
@@ -474,17 +474,16 @@ impl DesktopUsage {
                     && (conversation.last_snapshot == 0
                         || message.timestamp <= conversation.last_snapshot)
                 {
-                    observed
-                        .entry(model_id(&message.model_id))
-                        .or_default()
-                        .add_assign_saturating(&message.tokens);
+                    let (tokens, bare) = observed.entry(model_id(&message.model_id)).or_default();
+                    tokens.add_assign_saturating(&message.tokens);
+                    if message.tokens.cache_read == 0 && message.tokens.cache_write == 0 {
+                        *bare = bare.saturating_add(message.tokens.input);
+                    }
                 }
             }
             for (model, total) in conversation.totals {
-                let remaining = subtract(
-                    &total,
-                    observed.get(&model).unwrap_or(&TokenBreakdown::default()),
-                );
+                let (seen, bare) = observed.remove(&model).unwrap_or_default();
+                let remaining = subtract(&total, &seen, bare);
                 if remaining.total() == 0 {
                     continue;
                 }
@@ -554,6 +553,30 @@ mod tests {
             511
         );
         assert!(existing.iter().all(|m| m.tokens.reasoning == 0));
+    }
+
+    #[test]
+    fn bare_prompt_consumes_the_cached_part_of_the_snapshot() {
+        let mut bare = assistant("bare", 40);
+        bare["payload"]["message"]["usage"] = json!({"input_tokens":420,"output_tokens":40});
+        let mut local = parse_tree(
+            &tree(json!([bare, assistant("split", 20)])),
+            &mut Coverage::default(),
+        )
+        .messages;
+        let summary = parse_tree(&tree(json!([result(100)])), &mut Coverage::default());
+        DesktopUsage {
+            conversations: vec![summary],
+            coverage: Coverage::default(),
+        }
+        .merge_into(&mut local);
+        let balance = local
+            .iter()
+            .find(|m| is_undated_balance(m) && m.model_id == "claude-future-99")
+            .unwrap();
+        assert_eq!(balance.tokens.total(), 40);
+        assert_eq!(balance.tokens.output, 40);
+        assert_eq!(local.iter().map(|m| m.tokens.total()).sum::<i64>(), 641);
     }
 
     #[test]

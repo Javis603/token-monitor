@@ -10,9 +10,8 @@
 //     accountMode: 'active' | 'lowest' | 'specific', accountKey?,
 //     windowKey: '' | limitWindowKey(window) | antigravityGroupKey(window) }
 //   { type: 'stat', metric }   metric: a usage period, 'liveRate', 'sessions',
-//                              or 'cacheHit'
-//                              ('sessions' additionally carries runningOnly
-//                              and groupBy; see normalizeItem)
+//                              'cacheHit', or a system metric
+//                              (sessions carries display options)
 //   { type: 'plugin', ref }    a plugin view (`<pluginId>/<viewId>`); kept when
 //                              the plugin is missing so reinstalling restores it
 (function exposeEdgeDockItems(root, factory) {

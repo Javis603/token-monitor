@@ -10,6 +10,7 @@ description = "Session parsing, scanning, aggregation and pricing"
 [dependencies]
 rayon.workspace = true
 simd-json.workspace = true
+memchr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bincode.workspace = true
@@ -30,6 +31,7 @@ libc.workspace = true
 fs2.workspace = true
 leveldb-core = "0.1.2"
 snap = "1"
+flate2 = "1"
 crc32c = "0.6"
 
 [dev-dependencies]

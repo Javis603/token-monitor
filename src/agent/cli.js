@@ -125,7 +125,7 @@ See ${installed ? 'the package README' : 'docs/headless-agent.md'} for configura
 
   require('../shared/usage/collectorLock').claimCollector();
   // Only collection needs the pinned binary. Keep preview stdout machine-readable.
-  const { ensureVendoredTokscale } = require('../../scripts/ensure-vendored-tokscale');
+  const { ensureEngine } = require('../../scripts/engine/ensure');
   const dashboard = !argv.length && interactive && process.env.TERM !== 'dumb';
   const preparing = dashboard && process.stdout.columns >= 40;
   if (preparing) process.stdout.write(agentTitle() + '  /  Preparing scanner…');
@@ -135,13 +135,7 @@ See ${installed ? 'the package README' : 'docs/headless-agent.md'} for configura
       process.stdout.clearLine(0);
     }
   };
-  const scanner = await ensureVendoredTokscale({
-    log: dashboard ? () => {} : console.error,
-    cacheDir: installed ? require('../shared/config').sharedDataDir() : undefined
-  }).finally(clearProgress);
-  if (installed && scanner.targetBinPath) {
-    require('../shared/collector').useAgentScanner(scanner.targetBinPath);
-  }
+  await ensureEngine().finally(clearProgress);
   if (localDevice) await require('./hubCli').startHub([], localDevice);
   try { require('./agent'); } catch (error) {
     if (localDevice) await require('./hubCli').getCombined().info.hub.stop();

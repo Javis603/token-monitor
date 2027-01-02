@@ -1,6 +1,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathRoot {
     Home,
+    GeminiHome,
     ReasonixHome,
     EmpryoConfig,
     XdgData,
@@ -99,6 +100,22 @@ impl PathRoot {
     pub fn resolve_with_env_strategy(&self, home_dir: &str, use_env_roots: bool) -> String {
         match self {
             PathRoot::Home => home_dir.to_string(),
+            PathRoot::GeminiHome => {
+                let Some(home) = std::env::var("GEMINI_CLI_HOME")
+                    .ok()
+                    .filter(|value| use_env_roots && !value.trim().is_empty())
+                else {
+                    return join_home(home_dir, ".gemini");
+                };
+
+                // Older Tokscale versions treated the override as .gemini itself.
+                let root = std::path::Path::new(&home);
+                let gemini = root.join(".gemini");
+                if !gemini.join("tmp").is_dir() && root.join("tmp").is_dir() {
+                    return home;
+                }
+                gemini.to_string_lossy().into_owned()
+            }
             PathRoot::ReasonixHome => {
                 if use_env_roots {
                     if let Some(state_home) =
@@ -133,7 +150,9 @@ impl PathRoot {
             PathRoot::XdgData => {
                 if use_env_roots {
                     std::env::var("XDG_DATA_HOME")
-                        .unwrap_or_else(|_| join_home(home_dir, ".local/share"))
+                        .ok()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_else(|| join_home(home_dir, ".local/share"))
                 } else {
                     join_home(home_dir, ".local/share")
                 }
@@ -479,10 +498,7 @@ define_clients!(
     Gemini = 4 => {
         id: "gemini",
         display: "Gemini CLI",
-        logo: Some("https://tokscale.ai/assets/logos/gemini.png"),root: PathRoot::EnvVar {
-            var: "GEMINI_CLI_HOME",
-            fallback_relative: ".gemini",
-        },
+        logo: Some("https://tokscale.ai/assets/logos/gemini.png"),root: PathRoot::GeminiHome,
         relative: "tmp",
         pattern: "*.json|*.jsonl",
         headless: false,
@@ -1279,6 +1295,55 @@ define_clients!(
         // already logs locally, so a default submit would double-count.
         // Include explicitly with --client factory-cloud to submit them.
         submit_default: false
+    },
+    // Sable appends one counts-only record per model turn to a single
+    // append-only log in its config directory; `SABLE_HOME` relocates that
+    // directory, so it is the scan root and the log is its direct child.
+    Sable = 66 => {
+        id: "sable",
+        display: "Sable",
+        logo: Some("https://raw.githubusercontent.com/junhoyeo/tokscale/main/.github/assets/client-sable.png"),
+        root: PathRoot::EnvVar {
+            var: "SABLE_HOME",
+            fallback_relative: ".sable",
+        },
+        relative: "",
+        pattern: "usage.jsonl",
+        headless: false,
+        parse_local: true,
+        submit_default: true
+    },
+    // Code AF appends one counts-only record per model turn to a single
+    // append-only log under `v3` of its data directory; `CODEAF_HOME`
+    // relocates that directory. The resolved scan root includes v3.
+    Codeaf = 67 => {
+        id: "codeaf",
+        display: "Code AF",
+        logo: Some("https://raw.githubusercontent.com/junhoyeo/tokscale/main/.github/assets/client-codeaf.png"),
+        root: PathRoot::EnvVar {
+            var: "CODEAF_HOME",
+            fallback_relative: ".codeaf",
+        },
+        relative: "v3",
+        pattern: "usage.jsonl",
+        headless: false,
+        parse_local: true,
+        submit_default: true
+    },
+    Vllm = 68 => {
+        id: "vllm",
+        display: "vLLM",
+        logo: Some("https://github.com/vllm-project.png"),
+        root: PathRoot::EnvVar {
+            var: "VLLM_USAGE_HOME",
+            fallback_relative: ".vllm",
+        },
+        relative: "usage",
+        pattern: "*.jsonl",
+        headless: false,
+        parse_local: true,
+        // Endpoint receipts can repeat usage already logged by agent clients.
+        submit_default: false
     }
 );
 
@@ -1397,6 +1462,14 @@ mod tests {
         for (index, client) in ClientId::iter().enumerate() {
             assert_eq!(client as usize, index, "{client:?}");
         }
+    }
+
+    #[test]
+    fn test_vllm_client_registered_for_local_reports_and_opt_in_submission() {
+        let client = ClientId::from_str("vllm").unwrap();
+        assert_eq!(client.display_name(), "vLLM");
+        assert!(client.parse_local());
+        assert!(!client.submit_default());
     }
 
     #[test]

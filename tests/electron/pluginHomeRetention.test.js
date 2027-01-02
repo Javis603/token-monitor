@@ -150,7 +150,7 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
     visibleStatsSurface: () => 'main', openViewFromTray() {},
     isSettingsPanelOpen: () => !settingsPanel.classList.contains('hidden'),
     isRendererWindowHidden: () => false, requestAnimationFrame() {},
-    syncPluginLimitsDemand() {}, resetMainViewSettings() {}, syncSettingsForm() {},
+    syncPluginLimitsDemand() {}, resetMainViewSettings() {}, mountSettings() {}, syncSettingsForm() {},
     resetSettingsListSearch() {}, stopWindowShortcutRecording() {}, ensureServiceStatusTicker() {},
     syncContentForm: null, syncModeSelect: null, displaySettings: null, appearanceColorPicker: { close() {} }
   });

@@ -85,12 +85,36 @@ function widgetExtensionPath(app) {
   return path.join(app, 'Contents', 'PlugIns', 'TokenMonitorWidget.appex');
 }
 
+function enginePath(app) {
+  return path.resolve(app, 'Contents', 'Resources', 'engine', 'tm-engine');
+}
+
+async function signEngine({ app, identity, keychain }, localDevelopmentSigning, run = execFileAsync) {
+  const file = enginePath(app);
+  const args = ['--force', '--sign', identity];
+  if (identity !== '-' && !localDevelopmentSigning) args.push('--options', 'runtime', '--timestamp');
+  if (keychain) args.push('--keychain', keychain);
+  await run('codesign', [...args, file]);
+  await run('codesign', ['--verify', '--strict', '--verbose=2', file]);
+}
+
+// osx-sign 1.3.3 drops arrays during option validation. Pass one predicate
+// and match its handling of callbacks and String.match patterns.
+function combineIgnore(existing, predicate) {
+  const rules = Array.isArray(existing) ? existing : [existing];
+  return file => predicate(file) || rules.some(rule =>
+    typeof rule === 'function' ? rule(file) : rule != null && file.match(rule));
+}
+
 function widgetNativeSigningOptions(options) {
+  const engine = enginePath(options.app);
   const reloaderPath = path.join(options.app, 'Contents', 'Resources', 'TokenMonitorWidgetReloader');
   const reloadLibrary = path.join(options.app, 'Contents', 'Frameworks', WIDGET_RELOAD_LIBRARY);
   const originalOptionsForFile = options.optionsForFile;
   return {
     ...options,
+    // Keep osx-sign from replacing the verified helper signature with Electron entitlements.
+    ignore: combineIgnore(options.ignore, file => path.resolve(file) === engine),
     optionsForFile(filePath) {
       const fileOptions = originalOptionsForFile
         ? originalOptionsForFile(filePath)
@@ -118,7 +142,7 @@ function extensionSignArgs({ identity, entitlementsPath, keychain, localDevelopm
 function appSignOptions(options, localDevelopmentSigning) {
   if (!localDevelopmentSigning) return options;
   const originalOptionsForFile = options.optionsForFile;
-  const originalIgnore = Array.isArray(options.ignore) ? options.ignore : [];
+  const current = `${path.sep}Versions${path.sep}Current`;
   let loggedLocalOptions = false;
   return {
     ...options,
@@ -129,11 +153,7 @@ function appSignOptions(options, localDevelopmentSigning) {
     // sign the same physical resources once through Versions/A and again
     // through Versions/Current, which intermittently fails with EPERM. The
     // canonical version tree is already signed, so skip only the alias path.
-    ignore: [
-      ...originalIgnore,
-      (filePath) => String(filePath).split(path.sep).includes('Current')
-        && String(filePath).includes(`${path.sep}Versions${path.sep}Current${path.sep}`)
-    ],
+    ignore: combineIgnore(options.ignore, file => file.endsWith(current) || file.includes(current + path.sep)),
     optionsForFile(filePath) {
       const fileOptions = originalOptionsForFile
         ? originalOptionsForFile(filePath)
@@ -227,6 +247,7 @@ async function signReloaderAndContainer(options, localDevelopmentSigning) {
 
 async function signAppForMode(options, localDevelopmentSigning) {
   const signingOptions = widgetNativeSigningOptions(options);
+  await signEngine(signingOptions, localDevelopmentSigning);
   if (!localDevelopmentSigning) {
     await signApp(signingOptions);
     await signReloaderAndContainer(signingOptions, false);
@@ -305,3 +326,4 @@ module.exports.localElectronHelperEntitlements = localElectronHelperEntitlements
 module.exports.localElectronHelperPaths = localElectronHelperPaths;
 module.exports.localElectronHelperSignArgs = localElectronHelperSignArgs;
 module.exports.reloaderSignArgs = reloaderSignArgs;
+module.exports.signEngine = signEngine;

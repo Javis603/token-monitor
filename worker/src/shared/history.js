@@ -126,7 +126,7 @@ function normalizeTimeMetrics(value) {
 
 // Tokscale emits these clients' reasoning as a disjoint JSON bucket. History
 // uses the same reasoning-inclusive public output convention as usage.js.
-// zcode/opencode/muse: tokscale subtracts the reasoning overlap out of
+// zcode/opencode/muse/fx: tokscale subtracts the reasoning overlap out of
 // `output` (their sources are reasoning-inclusive), so add it back here.
 // hermes: same shape — `state.db.reasoning_tokens` is a subset of
 // `output_tokens`, and tokscale only started subtracting that overlap out in
@@ -135,7 +135,7 @@ function normalizeTimeMetrics(value) {
 // reasoning-inclusive, folding reasoning back in here counts it twice.
 // Grok, Tencent Buddy and Cherry Studio chat ledgers also emit independent reasoning.
 // Gemini CLI `thoughts` are a separate additive bucket; `output` is candidates only.
-const TOKSCALE_DISJOINT_REASONING_CLIENTS = new Set([REASONIX_CLIENT, 'antigravity', 'codex', 'droid', 'dsh', 'grok', 'gemini', 'zcode', 'opencode', 'muse', 'codebuddy', 'workbuddy', 'cherrystudio', 'hermes', 'jcode', 'junie', 'qoder', 'qodercn', 'mistral', 'raven']);
+const TOKSCALE_DISJOINT_REASONING_CLIENTS = new Set([REASONIX_CLIENT, 'antigravity', 'codex', 'droid', 'dsh', 'fx', 'grok', 'gemini', 'zcode', 'opencode', 'muse', 'codebuddy', 'workbuddy', 'cherrystudio', 'hermes', 'jcode', 'junie', 'qoder', 'qodercn', 'mistral', 'raven']);
 
 function hasDisjointReasoning(client) {
   return TOKSCALE_DISJOINT_REASONING_CLIENTS.has(normalizeTokscaleClientName(client));

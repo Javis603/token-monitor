@@ -2,7 +2,6 @@
 
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { Agent, EnvHttpProxyAgent, WebSocket } = require('undici');
 const { resolveProxyConfig } = require('../../outboundFetch');
 const { appVersion } = require('../../appVersion');
 const { codexOAuthRequestContext, hashAccountKey } = require('./auth');
@@ -28,6 +27,7 @@ function createLocalUsageSource(options = {}, deps = {}) {
   const store = options.store || createLocalUsageStore(options);
   const owner = randomUUID();
   const makeSocket = deps.makeSocket || ((context) => {
+    const { Agent, EnvHttpProxyAgent, WebSocket } = require('undici');
     const proxy = resolveProxyConfig(env);
     const dispatcher = proxy.httpProxy || proxy.httpsProxy
       ? new EnvHttpProxyAgent(proxy) : new Agent({ connect: { timeout: 15000 } });

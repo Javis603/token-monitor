@@ -76,18 +76,29 @@ pub fn parse_mux_file(path: &Path) -> Vec<UnifiedMessage> {
         .filter_map(|(model_key, model_usage)| {
             let tokens =
                 |b: &Option<MuxTokenBucket>| b.as_ref().and_then(|b| b.tokens).unwrap_or(0).max(0);
-            let cost =
-                |b: &Option<MuxTokenBucket>| b.as_ref().and_then(|b| b.cost_usd).unwrap_or(0.0);
             let input = tokens(&model_usage.input);
             let cached = tokens(&model_usage.cached);
             let cache_create = tokens(&model_usage.cache_create);
             let output = tokens(&model_usage.output);
             let reasoning = tokens(&model_usage.reasoning);
-            let source_cost = cost(&model_usage.input)
-                + cost(&model_usage.cached)
-                + cost(&model_usage.cache_create)
-                + cost(&model_usage.output)
-                + cost(&model_usage.reasoning);
+            // A missing cost on a used bucket leaves the total incomplete.
+            // Explicit zeroes, including a completely free call, are valid.
+            let buckets = [
+                &model_usage.input,
+                &model_usage.cached,
+                &model_usage.cache_create,
+                &model_usage.output,
+                &model_usage.reasoning,
+            ];
+            let mut complete = true;
+            let mut source_cost = 0.0;
+            for bucket in buckets.into_iter().flatten() {
+                match bucket.cost_usd {
+                    Some(cost) if cost >= 0.0 => source_cost += cost,
+                    None if bucket.tokens.unwrap_or_default() <= 0 => {}
+                    _ => complete = false,
+                }
+            }
 
             if input == 0 && cached == 0 && cache_create == 0 && output == 0 && reasoning == 0 {
                 return None;
@@ -112,7 +123,7 @@ pub fn parse_mux_file(path: &Path) -> Vec<UnifiedMessage> {
             };
             let provider = provider_identity::canonical_provider(&provider).unwrap_or(provider);
 
-            Some(UnifiedMessage::new_with_dedup(
+            let mut message = UnifiedMessage::new_with_dedup(
                 "mux",
                 model_id,
                 provider,
@@ -128,7 +139,11 @@ pub fn parse_mux_file(path: &Path) -> Vec<UnifiedMessage> {
                 },
                 source_cost,
                 dedup_key,
-            ))
+            );
+            if complete && source_cost.is_finite() {
+                message.mark_provider_reported_cost();
+            }
+            Some(message)
         })
         .collect()
 }
@@ -300,8 +315,29 @@ mod tests {
         let f = write_temp_json(json);
         let msgs = parse_mux_file(f.path());
         assert_eq!(msgs.len(), 1);
+        let pricing = crate::pricing::PricingService::new(HashMap::new(), HashMap::new());
+        let mut priced = msgs[0].clone();
+        crate::apply_pricing_if_available(&mut priced, Some(&pricing));
+        assert_eq!(priced.cost, msgs[0].cost);
         let expected_cost = 0.01 + 0.02 + 0.005 + 0.03;
         assert!((msgs[0].cost - expected_cost).abs() < 1e-10);
+    }
+
+    #[test]
+    fn mux_distinguishes_free_from_incomplete_costs() {
+        let f = write_temp_json(
+            r#"{"byModel":{
+            "free":{"input":{"tokens":1,"cost_usd":0}},
+            "missing":{"input":{"tokens":1}},
+            "partial":{"input":{"tokens":1,"cost_usd":1},"output":{"tokens":2}},
+            "invalid":{"input":{"tokens":1,"cost_usd":-1}}
+        }}"#,
+        );
+        let messages = parse_mux_file(f.path());
+        assert_eq!(messages.len(), 4);
+        for m in messages {
+            assert_eq!(m.has_authoritative_cost(), m.model_id == "free");
+        }
     }
 
     #[test]

@@ -24,7 +24,7 @@ test('Antigravity CLI quota strips inherited agent override on macOS while prese
   t.after(() => {
     if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
     for (const [key, desc] of Object.entries(savedEnv)) {
-      if (desc) Object.defineProperty(process, key, desc);
+      if (desc) Object.defineProperty(process.env, key, desc);
       else delete process.env[key];
     }
   });

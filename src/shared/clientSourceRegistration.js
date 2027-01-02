@@ -58,6 +58,7 @@ const SOURCE_MARKERS = [
   { marker: '.local/share/amp/threads', client: 'amp' },
   { marker: '.config/tokscale/amp-cache/threads', client: 'amp' },
   { marker: '.pi/agent/sessions', client: 'pi', hostCheckId: 'pi-sessions' },
+  { marker: '.local/share/pi/pis', client: 'pi' },
   { marker: '.omp/agent/sessions', client: 'omp', hostCheckId: 'omp-sessions' },
   { marker: '.omo/agent/projects', client: 'senpi' },
   { marker: '.omo/memory', client: 'senpi', hostCheckId: 'senpi-omo-memory' },

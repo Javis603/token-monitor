@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DSH_MODEL_CONTRACT_CASES, writeFixtureHome, assertExpected } = require('../../scripts/verify-vendored-tokscale');
+const { DSH_MODEL_CONTRACT_CASES, writeFixtureHome, assertExpected } = require('../engine/fixtures');
 
 test('DSH vendor model gates preserve usage and isolate only the exact response sentinel', () => {
   for (const contract of DSH_MODEL_CONTRACT_CASES) {

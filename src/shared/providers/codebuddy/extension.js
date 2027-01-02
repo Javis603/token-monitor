@@ -39,6 +39,14 @@ function parseJsonObject(value) {
   }
 }
 
+function concreteModel(...values) {
+  for (const value of values) {
+    const model = typeof value === 'string' ? value.trim() : '';
+    if (model && !/^(unknown|codebuddy)$/i.test(model)) return model;
+  }
+  return '';
+}
+
 function listDirectories(dir, fsApi) {
   try {
     return fsApi.readdirSync(dir, { withFileTypes: true })
@@ -167,6 +175,7 @@ function readConversation(dir, fsApi) {
     byMessageId.set(id, {
       role: record?.role,
       traceId: nonBlank(extra.traceId),
+      model: concreteModel(extra.modelId, extra.modelName),
       // The displayed prompt the client keeps beside the context-wrapped
       // payload; falls back to the payload text when it is absent.
       displayText: (Array.isArray(extra.sourceContentBlocks) ? extra.sourceContentBlocks : [])
@@ -181,25 +190,26 @@ function readConversation(dir, fsApi) {
   }
 
   const byTrace = new Map();
-  requests.forEach((request, requestIndex) => {
+  for (const request of requests) {
+    const match = {
+      request,
+      entries: [],
+      model: concreteModel(request?.model, request?.modelId, request?.usage?.model, request?.usage?.modelId,
+        request?.modelName, request?.usage?.modelName)
+    };
     for (const messageId of Array.isArray(request?.messages) ? request.messages : []) {
       const entry = byMessageId.get(messageId);
-      const traceId = entry?.traceId || nonBlank(messageId);
+      if (!entry) continue;
+      match.entries.push(entry);
+      match.model ||= entry.model;
+      const traceId = entry.traceId || nonBlank(request?.traceId) || nonBlank(messageId);
       // One trace id answers to the first request carrying it; a conversation
       // replays an earlier trace only if the client itself does.
-      if (entry && traceId && !byTrace.has(traceId)) {
-        byTrace.set(traceId, { requestIndex, request, messages: request.messages });
-      }
+      if (traceId && !byTrace.has(traceId)) byTrace.set(traceId, match);
     }
-  });
+  }
 
-  const data = {
-    dir,
-    requests,
-    byTrace,
-    byMessageId,
-    workspaceFolder
-  };
+  const data = { byTrace, workspaceFolder };
   conversationCache.set(dir, { key, data });
   return data;
 }
@@ -241,16 +251,14 @@ function findExtensionSessions(sessionIds, options = {}) {
         for (const [id, match] of conversation.byTrace) {
           if (!wanted.has(id) || result.has(id)) continue;
           title ??= conversationTitle(workspaceDir, path.basename(conversationDir), fsApi);
-          const entries = (match.messages || [])
-            .map((messageId) => conversation.byMessageId.get(messageId))
-            .filter(Boolean);
           result.set(id, {
             title,
             workspaceFolder: conversation.workspaceFolder,
             state: nonBlank(match.request?.state),
             startedAt: match.request?.startedAt,
             usage: match.request?.usage && typeof match.request.usage === 'object' ? match.request.usage : {},
-            entries
+            model: match.model,
+            entries: match.entries
           });
           if (result.size === wanted.size) return result;
         }

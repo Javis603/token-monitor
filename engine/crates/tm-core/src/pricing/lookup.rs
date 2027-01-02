@@ -1,4 +1,4 @@
-use super::{aliases, litellm::ModelPricing, self_hosted};
+use super::{aliases, custom::CustomPricingPolicy, litellm::ModelPricing, self_hosted};
 use crate::{provider_identity, strip_parenthesized_reasoning_tier, TokenBreakdown};
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -187,6 +187,8 @@ impl ResolutionKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolutionEvidence {
     pub kind: ResolutionKind,
+    /// Only an exact provider override can supply a request-wide custom policy.
+    pub custom_pricing_policy: Option<CustomPricingPolicy>,
     /// Number of usable candidates considered by a fuzzy lookup. Deterministic
     /// paths report one.
     pub candidate_count: usize,
@@ -217,6 +219,7 @@ impl ResolutionEvidence {
     pub(super) fn deterministic(kind: ResolutionKind) -> Self {
         Self {
             kind,
+            custom_pricing_policy: None,
             candidate_count: 1,
             price_consensus: true,
             exact_model_identity: true,
@@ -285,6 +288,7 @@ impl ResolutionEvidence {
             } else {
                 donor.kind
             },
+            custom_pricing_policy: None,
             candidate_count: self.candidate_count.max(donor.candidate_count),
             price_consensus: self.price_consensus && donor.price_consensus,
             exact_model_identity: self.exact_model_identity && donor.exact_model_identity,
@@ -2225,7 +2229,7 @@ fn is_anthropic_haiku_55_catalog_result(result: &LookupResult) -> bool {
     is_public_pricing_catalog_result(result) && is_anthropic_haiku_55_model(&result.matched_key)
 }
 
-fn anthropic_haiku_55_prompt_tokens(usage: &TokenBreakdown) -> i64 {
+fn prompt_tokens_with_cache(usage: &TokenBreakdown) -> i64 {
     usage
         .input
         .max(0)
@@ -2238,7 +2242,7 @@ fn needs_anthropic_haiku_55_100k_tier_borrow(
     usage: &TokenBreakdown,
 ) -> bool {
     is_anthropic_haiku_55_catalog_result(result)
-        && anthropic_haiku_55_prompt_tokens(usage)
+        && prompt_tokens_with_cache(usage)
             > ANTHROPIC_HAIKU_55_PRICING_THRESHOLD_TOKENS
         // This branch is only for a base-complete hinted row whose tier is the
         // remaining gap. Base bucket and ordinary 1-hour borrowing retain the
@@ -2357,7 +2361,7 @@ fn uncovered_required_request_tiers(
 
     let valid = |rate: Option<f64>| rate.is_some_and(is_valid_price_value);
     let cache_write = usage.cache_write.max(0);
-    let prompt_tokens = anthropic_haiku_55_prompt_tokens(usage);
+    let prompt_tokens = prompt_tokens_with_cache(usage);
 
     // OpenAI's 272K card is request-wide. Once a catalog row publishes any
     // part of that card, every populated request bucket needs its matching high
@@ -2588,8 +2592,10 @@ fn is_openai_full_request_272k_model(model_id: &str) -> bool {
         "gpt-6-sol",
         "gpt-6-luna",
         "gpt-6.1-sol",
+        "gpt-6.1-terra",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
+        "gpt-6.3-astra",
     ]
     .into_iter()
     .any(|base| matches_model_or_snapshot(model_id, base))
@@ -2611,7 +2617,7 @@ fn should_prefer_openai_tiered_litellm(
 // fire over an OpenRouter entry that actually had cache-read pricing,
 // silently dropping it. cache_read is now required present+valid like
 // input/output, symmetric with them, for this preference decision only.
-fn has_complete_openai_272k_pricing(pricing: &ModelPricing) -> bool {
+pub(super) fn has_complete_openai_272k_pricing(pricing: &ModelPricing) -> bool {
     has_valid_rate_pair(
         pricing.input_cost_per_token,
         pricing.input_cost_per_token_above_272k_tokens,
@@ -2638,11 +2644,7 @@ fn compute_anthropic_haiku_55_full_request_100k_cost(
     apply_request_tier: bool,
 ) -> f64 {
     let mut pricing = result.pricing.clone();
-    let prompt_tokens = usage
-        .input
-        .max(0)
-        .saturating_add(usage.cache_read.max(0))
-        .saturating_add(usage.cache_write.max(0));
+    let prompt_tokens = prompt_tokens_with_cache(usage);
 
     // Anthropic documents the request-wide switch and every threshold bucket:
     // https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing
@@ -2972,6 +2974,11 @@ fn compute_google_gemini_full_request_200k_cost(
     )
 }
 
+pub(super) fn above_full_request_272k(usage: &TokenBreakdown, multi_call_aggregate: bool) -> bool {
+    !multi_call_aggregate
+        && prompt_tokens_with_cache(usage) > TIERED_PRICING_THRESHOLD_272K_TOKENS as i64
+}
+
 pub(super) fn compute_cost_for_lookup(
     result: &LookupResult,
     provider_id: Option<&str>,
@@ -3005,35 +3012,40 @@ fn compute_cost_for_lookup_inner(
             usage.reasoning,
         )
     };
-    if uses_anthropic_haiku_55_full_request_100k_pricing(result) {
-        return compute_anthropic_haiku_55_full_request_100k_cost(
-            result,
-            usage,
-            !multi_call_aggregate,
-        );
-    }
-    if uses_xai_full_request_200k_pricing(result, provider_id) {
-        return compute_xai_full_request_200k_cost(result, usage, !multi_call_aggregate);
-    }
-    if uses_google_gemini_full_request_200k_pricing(result, provider_id) {
-        return compute_google_gemini_full_request_200k_cost(result, usage, !multi_call_aggregate);
-    }
+    if result.source == "Custom" {
+        if result.evidence.custom_pricing_policy != Some(CustomPricingPolicy::FullRequest272k) {
+            return calculate(&result.pricing);
+        }
+    } else {
+        if uses_anthropic_haiku_55_full_request_100k_pricing(result) {
+            return compute_anthropic_haiku_55_full_request_100k_cost(
+                result,
+                usage,
+                !multi_call_aggregate,
+            );
+        }
+        if uses_xai_full_request_200k_pricing(result, provider_id) {
+            return compute_xai_full_request_200k_cost(result, usage, !multi_call_aggregate);
+        }
+        if uses_google_gemini_full_request_200k_pricing(result, provider_id) {
+            return compute_google_gemini_full_request_200k_cost(
+                result,
+                usage,
+                !multi_call_aggregate,
+            );
+        }
 
-    let total_input = usage
-        .input
-        .max(0)
-        .saturating_add(usage.cache_read.max(0))
-        .saturating_add(usage.cache_write.max(0));
-    let kunavo = result.source == "Models.dev"
-        && super::models_dev::uses_kunavo_272k_card(&result.matched_key);
-    if !kunavo && !uses_openai_full_request_272k_pricing(result, provider_id) {
-        return calculate(&result.pricing);
+        let kunavo = result.source == "Models.dev"
+            && super::models_dev::uses_kunavo_272k_card(&result.matched_key);
+        if !kunavo && !uses_openai_full_request_272k_pricing(result, provider_id) {
+            return calculate(&result.pricing);
+        }
     }
 
     let mut pricing = result.pricing.clone();
     // Like xAI's 200K tier, the 272K tier is selected per request, so a
     // multi-call aggregate stays on the base rates.
-    if multi_call_aggregate || total_input <= TIERED_PRICING_THRESHOLD_272K_TOKENS as i64 {
+    if !above_full_request_272k(usage, multi_call_aggregate) {
         pricing.input_cost_per_token_above_272k_tokens = None;
         pricing.output_cost_per_token_above_272k_tokens = None;
         pricing.cache_read_input_token_cost_above_272k_tokens = None;
@@ -3044,10 +3056,7 @@ fn compute_cost_for_lookup_inner(
         .input_cost_per_token_above_272k_tokens
         .filter(|price| is_valid_price_value(*price))
     {
-        let input_multiplier = pricing
-            .input_cost_per_token
-            .filter(|base| is_valid_price_value(*base) && *base > 0.0)
-            .map(|base| high / base);
+        let high_write = pricing.scaled_272k_write_rate(high);
         for rate in [
             &mut pricing.input_cost_per_token,
             &mut pricing.input_cost_per_token_above_128k_tokens,
@@ -3058,15 +3067,9 @@ fn compute_cost_for_lookup_inner(
             *rate = Some(high);
         }
 
-        if let (Some(multiplier), Some(cache_write_price)) = (
-            input_multiplier,
-            pricing
-                .cache_creation_input_token_cost
-                .filter(|price| is_valid_price_value(*price)),
-        ) {
-            let high = Some(cache_write_price * multiplier);
-            pricing.cache_creation_input_token_cost = high;
-            pricing.cache_creation_input_token_cost_above_200k_tokens = high;
+        if high_write.is_some() {
+            pricing.cache_creation_input_token_cost = high_write;
+            pricing.cache_creation_input_token_cost_above_200k_tokens = high_write;
         }
     }
     if let Some(high) = pricing
@@ -4287,6 +4290,7 @@ fn select_best_match(
                 matched_key: (*k).clone(),
                 evidence: ResolutionEvidence {
                     kind,
+                    custom_pricing_policy: None,
                     candidate_count,
                     price_consensus,
                     exact_model_identity: terminal_model_identity(requested_model_id)
@@ -9222,7 +9226,14 @@ mod tests {
 
     #[test]
     fn openai_272k_preference_still_prefers_complete_litellm_pricing() {
-        for model in ["gpt-5.6-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol"] {
+        for model in [
+            "gpt-5.6-sol",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-6.1-sol",
+            "gpt-6.1-terra",
+            "gpt-6.3-astra",
+        ] {
             let litellm_pricing = openai_272k_result(model, "LiteLLM").pricing;
             let openrouter_key = format!("openai/{model}");
             let openrouter_pricing = openai_272k_result(&openrouter_key, "OpenRouter").pricing;
@@ -9264,6 +9275,10 @@ mod tests {
             "openai/gpt-6.2-astra",
             "gpt-6.2-sol",
             "openai/gpt-6.2-sol",
+            "gpt-6.1-terra",
+            "openai/gpt-6.1-terra",
+            "gpt-6.3-astra",
+            "openai/gpt-6.3-astra",
         ] {
             assert!(
                 uses_openai_full_request_272k_pricing(
@@ -9282,6 +9297,8 @@ mod tests {
             "gpt-6.1-astra",
             "gpt-6.1-luna",
             "gpt-6.2-astra-law",
+            "gpt-6.1-terra-healthcare",
+            "gpt-6.3-astra-law",
             "fugu-ultra",
             "custom/gpt-5.5-pro",
         ] {
@@ -9616,6 +9633,93 @@ mod tests {
                 (above_boundary - expected_high).abs() < 1e-12,
                 "long rate mismatch for {model}: {above_boundary}"
             );
+        }
+    }
+
+    #[test]
+    fn gpt_6_1_terra_and_6_3_astra_use_full_request_rates_above_272k() {
+        // Standard short and long rates per 1M tokens (input, output, cached
+        // input, 30m cache write), read 2026-12-26:
+        // https://developers.openai.com/api/docs/pricing
+        // The long rates cover the whole request once its prompt, cached input
+        // included, is over 272,000 tokens. The dollar amounts are worked out
+        // by hand from that page.
+        //   gpt-6.1-terra: $1 / $5 / $0.05 / $1.25, long $2 / $7.50 / $0.10 / $2.50
+        //   gpt-6.3-astra: $8 / $40 / $0.40 / $10, long $16 / $60 / $0.80 / $20
+        let usage = |input, output, cache_read, cache_write| TokenBreakdown {
+            input,
+            output,
+            cache_read,
+            cache_write,
+            ..Default::default()
+        };
+        let at_threshold = usage(20_000, 1_000, 251_000, 1_000);
+        let one_over = usage(20_001, 1_000, 251_000, 1_000);
+        let uncached_at_threshold = usage(272_000, 0, 0, 0);
+        let uncached_one_over = usage(272_001, 0, 0, 0);
+
+        for (model, short, long, expected) in [
+            (
+                "gpt-6.1-terra",
+                [1e-6, 5e-6, 0.05e-6, 1.25e-6],
+                [2e-6, 7.5e-6, 0.1e-6],
+                [0.0388, 0.075102, 0.272, 0.544002, 0.038801],
+            ),
+            (
+                "gpt-6.3-astra",
+                [8e-6, 40e-6, 0.4e-6, 10e-6],
+                [16e-6, 60e-6, 0.8e-6],
+                [0.3104, 0.600816, 2.176, 4.352016, 0.310408],
+            ),
+        ] {
+            let base = ModelPricing {
+                input_cost_per_token: Some(short[0]),
+                output_cost_per_token: Some(short[1]),
+                cache_read_input_token_cost: Some(short[2]),
+                cache_creation_input_token_cost: Some(short[3]),
+                ..Default::default()
+            };
+            let tiered = ModelPricing {
+                input_cost_per_token_above_272k_tokens: Some(long[0]),
+                output_cost_per_token_above_272k_tokens: Some(long[1]),
+                cache_read_input_token_cost_above_272k_tokens: Some(long[2]),
+                ..base.clone()
+            };
+            // Both catalogs list the model; only the LiteLLM row carries the
+            // long rates.
+            let lookup = PricingLookup::new(
+                HashMap::from([(model.into(), tiered)]),
+                HashMap::from([(format!("openai/{model}"), base)]),
+                HashMap::new(),
+            );
+            let cost = |provider, usage: &TokenBreakdown| {
+                lookup.calculate_cost_with_provider(model, Some(provider), usage)
+            };
+            let aggregate = lookup
+                .calculate_cost_detailed_for_multi_call_aggregate(model, Some("openai"), &one_over)
+                .0;
+
+            for (case, actual, expected) in [
+                ("at threshold", cost("openai", &at_threshold), expected[0]),
+                ("one over", cost("openai", &one_over), expected[1]),
+                (
+                    "uncached at threshold",
+                    cost("openai", &uncached_at_threshold),
+                    expected[2],
+                ),
+                (
+                    "uncached one over",
+                    cost("openai", &uncached_one_over),
+                    expected[3],
+                ),
+                ("multi-call aggregate", aggregate, expected[4]),
+                ("other provider", cost("azure", &one_over), expected[4]),
+            ] {
+                assert!(
+                    (actual - expected).abs() < 1e-12,
+                    "{model}, {case}: expected {expected}, got {actual}"
+                );
+            }
         }
     }
 

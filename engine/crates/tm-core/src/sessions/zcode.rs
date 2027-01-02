@@ -284,7 +284,9 @@ pub fn parse_zcode_sqlite(db_path: &Path) -> Vec<UnifiedMessage> {
     };
 
     let fallback_timestamp = file_modified_timestamp_ms(db_path);
-    let modern_query = r#"
+    let query = |total, workspace, join| {
+        format!(
+            r#"
         SELECT
             mu.id,
             NULLIF(mu.session_id, ''),
@@ -298,48 +300,21 @@ pub fn parse_zcode_sqlite(db_path: &Path) -> Vec<UnifiedMessage> {
             mu.reasoning_tokens,
             mu.cache_read_input_tokens,
             mu.cache_creation_input_tokens,
-            mu.computed_total_tokens,
+            {total},
             NULLIF(mu.agent, ''),
             NULLIF(mu.mode, ''),
-            NULLIF(s.directory, ''),
-            NULLIF(s.path, '')
+            {workspace}
         FROM model_usage mu
-        LEFT JOIN session s ON s.id = mu.session_id
+        {join}
         WHERE COALESCE(mu.input_tokens, 0)
             + COALESCE(mu.output_tokens, 0)
             + COALESCE(mu.reasoning_tokens, 0)
             + COALESCE(mu.cache_read_input_tokens, 0)
             + COALESCE(mu.cache_creation_input_tokens, 0) > 0
         ORDER BY COALESCE(mu.completed_at, mu.started_at, 0), mu.id
-    "#;
-    let legacy_query = r#"
-        SELECT
-            mu.id,
-            NULLIF(mu.session_id, ''),
-            NULLIF(mu.turn_id, ''),
-            NULLIF(mu.model_id, ''),
-            mu.started_at,
-            mu.completed_at,
-            mu.duration_ms,
-            mu.input_tokens,
-            mu.output_tokens,
-            mu.reasoning_tokens,
-            mu.cache_read_input_tokens,
-            mu.cache_creation_input_tokens,
-            NULL,
-            NULLIF(mu.agent, ''),
-            NULLIF(mu.mode, ''),
-            NULL,
-            NULL
-        FROM model_usage mu
-        WHERE COALESCE(mu.input_tokens, 0)
-            + COALESCE(mu.output_tokens, 0)
-            + COALESCE(mu.reasoning_tokens, 0)
-            + COALESCE(mu.cache_read_input_tokens, 0)
-            + COALESCE(mu.cache_creation_input_tokens, 0) > 0
-        ORDER BY COALESCE(mu.completed_at, mu.started_at, 0), mu.id
-    "#;
-
+    "#
+        )
+    };
     // Probe the `computed_total_tokens` column directly instead of inferring
     // legacy schema from the modern query failing to prepare: the modern query
     // also LEFT JOINs the `session` table, so it can fail for reasons
@@ -354,29 +329,46 @@ pub fn parse_zcode_sqlite(db_path: &Path) -> Vec<UnifiedMessage> {
     // Quiet: a database that understands neither query is not a ZCode usage
     // store, which is an expected outcome of probing candidate paths.
     let mut rows: Vec<ZcodeUsageRow> = Vec::new();
-    for query in [modern_query, legacy_query] {
-        let scan = sqlite_for_each_row_on(&conn, db_path, query, None, &mut |row| {
-            rows.push(ZcodeUsageRow {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                turn_id: row.get(2)?,
-                model_id: row.get(3)?,
-                started_at: row.get(4)?,
-                completed_at: row.get(5)?,
-                duration_ms: row.get(6)?,
-                input_tokens: row.get(7)?,
-                output_tokens: row.get(8)?,
-                reasoning_tokens: row.get(9)?,
-                cache_read_input_tokens: row.get(10)?,
-                cache_creation_input_tokens: row.get(11)?,
-                computed_total_tokens: row.get(12)?,
-                agent: row.get(13)?,
-                mode: row.get(14)?,
-                session_directory: row.get(15)?,
-                session_path: row.get(16)?,
-            });
-            Ok(())
-        });
+    let total = if is_legacy_schema {
+        "NULL"
+    } else {
+        "mu.computed_total_tokens"
+    };
+    for (workspace, join) in [
+        (
+            "NULLIF(s.directory, ''), NULLIF(s.path, '')",
+            "LEFT JOIN session s ON s.id = mu.session_id",
+        ),
+        ("NULL, NULL", ""),
+    ] {
+        let scan = sqlite_for_each_row_on(
+            &conn,
+            db_path,
+            &query(total, workspace, join),
+            None,
+            &mut |row| {
+                rows.push(ZcodeUsageRow {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    turn_id: row.get(2)?,
+                    model_id: row.get(3)?,
+                    started_at: row.get(4)?,
+                    completed_at: row.get(5)?,
+                    duration_ms: row.get(6)?,
+                    input_tokens: row.get(7)?,
+                    output_tokens: row.get(8)?,
+                    reasoning_tokens: row.get(9)?,
+                    cache_read_input_tokens: row.get(10)?,
+                    cache_creation_input_tokens: row.get(11)?,
+                    computed_total_tokens: row.get(12)?,
+                    agent: row.get(13)?,
+                    mode: row.get(14)?,
+                    session_directory: row.get(15)?,
+                    session_path: row.get(16)?,
+                });
+                Ok(())
+            },
+        );
         // A query that prepared is the one this schema supports; only a
         // prepare failure means "try the older spelling".
         if scan.prepared() {
@@ -1065,6 +1057,10 @@ mod tests {
         assert_eq!(msg.tokens.cache_write, 5);
         assert_eq!(msg.tokens.reasoning, 10);
         assert_eq!(msg.tokens.total(), 150);
+
+        conn.execute_batch("DROP TABLE session").unwrap();
+        let without_workspace = parse_zcode_sqlite(&db_path);
+        assert_eq!(without_workspace[0].tokens, msg.tokens);
     }
 
     #[test]

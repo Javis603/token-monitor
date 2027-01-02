@@ -2,19 +2,19 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { loadManifest, resolveManifestEntry, resolveTargetBinPath } = require('../../scripts/vendoredTokscale');
-const { supportedClients } = require('../../scripts/verify-vendored-tokscale-clients');
-const fixtures = require('../../scripts/verify-vendored-tokscale');
+const { verifyClients } = require('./clients');
+const fixtures = require('./fixtures');
 const { KNOWN_CLIENTS } = require('../../src/shared/clientTracking');
 const { tokscaleClientFilter } = require('../../src/shared/collector');
 
-const binary = process.platform === 'win32' ? 'tm-engine.exe' : 'tm-engine';
-const candidate = process.env.TM_ENGINE_BIN ? path.resolve(process.env.TM_ENGINE_BIN) : ['release', 'debug']
-  .map(profile => path.resolve(__dirname, '../../engine/target', profile, binary)).find(file => fs.existsSync(file));
+const manifest = fs.readFileSync(path.resolve(__dirname, '../../engine/Cargo.toml'), 'utf8');
+const workspaceVersion = manifest.match(/^version = "([^"]+)"/m)[1];
+// Accepted TM_ENGINE_REFERENCE_BIN versions from before the 4.30.0 additions.
+const OLDER_REFERENCES = ['4.27.1', '4.29.0'];
+const candidate = fixtures.parityBinary();
 const group = 'client,workspace,session,model';
 const filters = tokscaleClientFilter(KNOWN_CLIENTS);
 
@@ -35,19 +35,60 @@ function writeFamily(home) {
   }
 }
 
+// The pinned 4.27.1 parser emitted the fixture's raw inclusive Fx counters.
+// Check those exact values before removing only the known overlap from the
+// reference row and its rollups. The candidate is always compared as emitted.
+function normalizeLegacyFx(row, totals) {
+  assert.deepEqual([row.input, row.output, row.cacheRead, row.cacheWrite, row.reasoning], [1200, 340, 500, 80, 60]);
+  const cached = row.cacheRead + row.cacheWrite;
+  row.input -= cached;
+  row.output -= row.reasoning;
+  totals.input -= cached;
+  totals.output -= row.reasoning;
+  return cached + row.reasoning;
+}
+
 // Elapsed scan time and graph generation time vary between invocations.
 // Compare all accounting values, including session timestamps and durations.
 function byValue(a, b) {
   return JSON.stringify(a).localeCompare(JSON.stringify(b));
 }
 
-function comparable(text) {
+function comparable(text, version = workspaceVersion) {
+  const legacy = version === '4.27.1';
   const result = JSON.parse(text);
   delete result.meta?.generatedAt;
   // Source rows within a day come from a Rust HashMap. Keep calendar order.
-  for (const day of result.contributions || []) day.clients.sort(byValue);
+  if (result.meta?.version) {
+    assert.equal(result.meta.version, version);
+    delete result.meta.version;
+  }
+  for (const day of result.contributions || []) {
+    if (legacy) {
+      for (const row of day.clients.filter(row => row.client === 'fx')) {
+        const overlap = normalizeLegacyFx(row.tokens, day.tokenBreakdown);
+        day.totals.tokens -= overlap;
+        result.summary.totalTokens -= overlap;
+        result.years.find(year => year.year === day.date.slice(0, 4)).totalTokens -= overlap;
+      }
+    }
+    day.clients.sort(byValue);
+  }
   for (const report of result.windows ? Object.values(result.windows) : [result]) {
     delete report.processingTimeMs;
+    if (Array.isArray(report.entries)) {
+      const reasoning = report.entries.reduce((sum, row) => sum + row.reasoning, 0);
+      // Only the original 4.27.1 reference predates the additive summary field.
+      if (legacy) {
+        assert.equal(report.totalReasoning, undefined);
+        report.totalReasoning = reasoning;
+        const totals = { input: report.totalInput, output: report.totalOutput };
+        for (const row of report.entries.filter(row => row.client === 'fx')) normalizeLegacyFx(row, totals);
+        report.totalInput = totals.input;
+        report.totalOutput = totals.output;
+      }
+      assert.equal(report.totalReasoning, reasoning);
+    }
     for (const key of ['entries', 'sessions', 'workspaces']) {
       report[key]?.sort(byValue);
     }
@@ -55,25 +96,39 @@ function comparable(text) {
   return result;
 }
 
-test('pinned production tokscale vs tm-engine', { skip: !candidate && 'no local engine build' }, async t => {
-  const manifest = loadManifest();
-  assert.equal(manifest.commit, 'cd0294aa969257803b372d51f918d3e2fec86502');
-  const { entry } = resolveManifestEntry(manifest);
-  const reference = resolveTargetBinPath(entry);
-  assert.equal(createHash('sha256').update(fs.readFileSync(reference)).digest('hex'), entry.sha256,
-    'Run npm run ensure:tokscale to restore the pinned reference binary');
+test('graph discovers MCP names only in the requested home', { skip: !candidate && 'no prepared engine' }, t => {
+  const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'tm-graph-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const alternate = path.join(home, 'alternate');
+  for (const [root, name] of [[home, 'host'], [alternate, 'alternate']]) {
+    fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.claude', '.mcp.json'), JSON.stringify({ mcpServers: { [name]: {} } }));
+  }
+  const result = spawnSync(candidate, ['--offline', 'graph', '--client', 'codex', '--home', alternate, '--no-spinner'], {
+    env: fixtures.hermeticEnv(home), encoding: 'utf8', timeout: 30000
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).mcpServers, ['alternate']);
+});
+
+test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine' }, async t => {
+  const reference = process.env.TM_ENGINE_REFERENCE_BIN;
+  let referenceVersion = workspaceVersion;
+  const binaries = [candidate];
+  if (reference) binaries.push(path.resolve(reference));
+  const indices = binaries.map((_, index) => index);
   const home = fixtures.writeFixtureHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   writeFamily(home);
   const env = fixtures.hermeticEnv(home);
   const clean = Object.fromEntries(Object.entries(env).filter(([key]) => /^(HOME|USERPROFILE|APPDATA|SystemRoot|XDG_.*|TOKSCALE_(CONFIG_DIR|PRICING_CACHE_ONLY)|.*_PROXY)$/i.test(key)));
-  const configs = ['reference', 'candidate'].map(side => {
-    const dir = path.join(home, side);
+  const configs = indices.map(index => {
+    const dir = path.join(home, 'binary-' + index);
     fs.cpSync(env.TOKSCALE_CONFIG_DIR, dir, { recursive: true });
     return dir;
   });
   function run(index, args, extra = {}) {
-    const file = [reference, candidate][index];
+    const file = binaries[index];
     // Give both programs exactly the same paths (even in warnings), but never
     // let one program populate the other program's cache.
     const active = path.join(home, 'active');
@@ -88,36 +143,50 @@ test('pinned production tokscale vs tm-engine', { skip: !candidate && 'no local 
     return result;
   }
   function compare(args, status = 0, format = 'json', extra) {
-    const [a, b] = [0, 1].map(index => run(index, args, extra));
-    for (const r of [a, b]) assert.equal(r.status, status, args.join(' ') + '\n' + r.stderr + r.stdout.slice(0, 200));
+    const results = indices.map(index => run(index, args, extra));
+    const [a, b] = results;
+    for (const r of results) assert.equal(r.status, status, args.join(' ') + '\n' + r.stderr + r.stdout.slice(0, 200));
     if (format === 'text') {
-      assert.equal(b.stdout, a.stdout);
-      assert.equal(b.stderr, a.stderr);
+      if (b) {
+        assert.equal(b.stdout, a.stdout);
+        assert.equal(b.stderr, a.stderr);
+      }
       return a.stdout;
     }
     const expected = comparable(a.stdout);
-    assert.deepEqual(comparable(b.stdout), expected, args.join(' '));
+    if (b) assert.deepEqual(comparable(b.stdout, referenceVersion), expected, args.join(' '));
     return expected;
   }
 
   await t.test('advertised client catalog, fork-only filters, capabilities and version', () => {
-    const catalog = supportedClients(reference);
-    assert.equal(catalog.size, 68); // 66 parsers, 9router alias, synthetic meta-client.
-    assert.deepEqual(supportedClients(candidate), catalog);
-    assert.equal(filters.split(',').length, 52);
-    for (const client of ['catpaw', 'qodercn']) {
-      assert.ok(filters.split(',').includes(client));
-      compare(['--offline', '--json', '--client', client, '--home', home]);
+    const catalog = verifyClients(candidate);
+    assert.equal(catalog.size, 71); // 69 parsers, 9router alias, synthetic meta-client.
+    for (const client of ['sable', 'codeaf', 'vllm']) {
+      assert.ok(catalog.has(client));
+      assert.ok(!filters.split(',').includes(client));
     }
-    for (const index of [0, 1]) {
+    assert.equal(filters.split(',').length, 52);
+    for (const index of indices) {
       const help = run(index, ['--help']);
       assert.equal(help.status, 0);
       for (const flag of ['--window', '--group-by', '--offline', '--bucket-timezone', '--no-spinner', '--home']) {
         assert.ok(help.stdout.includes(flag), flag);
       }
-      assert.equal(run(index, ['--version']).stdout.trim(), (index ? 'tm-engine' : 'tokscale') + ' 4.27.1');
+      const version = run(index, ['--version']).stdout.trim();
+      if (index) {
+        referenceVersion = version.replace(/^(?:tokscale|tm-engine) /, '');
+        assert.ok([...OLDER_REFERENCES, workspaceVersion].includes(referenceVersion), version);
+        const expected = new Set(catalog);
+        if (referenceVersion === '4.27.1') expected.delete('sable');
+        if (OLDER_REFERENCES.includes(referenceVersion)) for (const client of ['codeaf', 'vllm']) expected.delete(client);
+        assert.deepEqual(verifyClients(binaries[index]), expected);
+      } else assert.equal(version, 'tm-engine ' + workspaceVersion);
       assert.equal(run(index, ['--json', '--client', 'bad-client']).status, 2);
       assert.equal(run(index, ['--json', '--window', 'invalid']).status, 1);
+    }
+    for (const client of ['catpaw', 'qodercn']) {
+      assert.ok(filters.split(',').includes(client));
+      compare(['--offline', '--json', '--client', client, '--home', home]);
     }
   });
 
@@ -159,7 +228,9 @@ test('pinned production tokscale vs tm-engine', { skip: !candidate && 'no local 
   }
   await t.test('DSH, offline pricing, custom price authority and missing-model exit', () => {
     const dsh = ['--offline', '--json', '--client', 'dsh'];
-    fixtures.assertExpected(compare(dsh));
+    const usage = compare(dsh);
+    fixtures.assertExpected(usage);
+    assert.equal(usage.totalReasoning, 23);
     const pricing = ['--offline', 'pricing', 'deepseek-reasoner', '--json', '--no-spinner'];
     compare(['--offline', 'pricing', 'tm-unknown-model', '--json'], 1);
     for (const dir of configs) fs.writeFileSync(path.join(dir, 'custom-pricing.json'), JSON.stringify({
@@ -182,6 +253,7 @@ test('pinned production tokscale vs tm-engine', { skip: !candidate && 'no local 
     assert.equal(compare([...args, '--home', home], 0, 'json', extra).totalInput, 0);
   });
   for (const [name, verify] of [
+    ['Cursor flags, Buddy timing, DSH models, metadata and warm Qoder scans', fixtures.verifyAdditionalContracts],
     ['Codex output rate', fixtures.verifyCodexOutputRateContract],
     ['Kimi native and untimed turns', fixtures.verifyKimiTimingContracts],
     ['report timezone and saved settings', fixtures.verifyReportTimezoneContract],
@@ -189,19 +261,23 @@ test('pinned production tokscale vs tm-engine', { skip: !candidate && 'no local 
     ['Goose ledger and WAL', fixtures.verifyGooseScannerContract],
     ['Vibe journal and archive', fixtures.verifyVibeArchiveContract]
   ]) {
-    await t.test(name + ' passes the shipped contract in both binaries', () => {
-      for (const file of [reference, candidate]) verify(file);
+    await t.test(name + ' passes the shipped contract', () => {
+      for (const file of binaries) verify(file);
     });
   }
   await t.test('Cursor status, stored-only sync, import and logout in an empty account store', () => {
     compare(['cursor', 'status'], 0, 'text');
     compare(['cursor', 'sync', '--json', '--stored-only', '--billing-since', '2026-01-01'], 1);
     if (process.platform === 'darwin') compare(['cursor', 'import-desktop'], 1, 'text');
-    else for (const index of [0, 1]) assert.equal(run(index, ['cursor', 'import-desktop']).status, 2);
+    else for (const index of indices) {
+      // Windows gained the import in 4.30.0; older references reject the subcommand.
+      const supported = process.platform === 'win32' && !(index && OLDER_REFERENCES.includes(referenceVersion));
+      assert.equal(run(index, ['cursor', 'import-desktop']).status, supported ? 1 : 2);
+    }
     compare(['cursor', 'logout'], 0, 'text');
   });
   await t.test('Antigravity discovery without a running server and budget validation', () => {
-    for (const index of [0, 1]) {
+    for (const index of indices) {
       const result = run(index, ['antigravity', 'sync', '--budget-ms', '25000', '--help']);
       assert.equal(result.status, 0);
       assert.match(result.stdout, /--budget-ms/);

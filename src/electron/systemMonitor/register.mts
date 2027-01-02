@@ -5,15 +5,25 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import storage from '../../shared/system/storage.js';
 import monitor from '../../shared/system/monitor.js';
+import sessionLive from '../../shared/sessionLive.js';
+import dashboardModel from '../renderer/dashboard/dashboardModel.js';
 import { processIcons } from './processIcons.mts';
 import { samplerClient } from './samplerClient.mts';
 
+type ActivityStats = {
+  mode?: string;
+  localDeviceId?: string;
+  devices?: { deviceId: string; stale?: boolean }[];
+  periods?: { today?: object; month?: object };
+};
+
 type Host = {
-  settings(): { systemShareTarget?: string | null };
+  settings(): { systemShareTarget?: string | null; hubMode?: string; hubUrl?: string };
   save(): boolean;
   hub(): { url: string | null; secret: string };
   device(): string;
   transport: typeof fetch;
+  fleetStats?(): ActivityStats | null;
 };
 
 export function registerSystemMonitor(deps: Host, electron: typeof import('electron')) {
@@ -21,6 +31,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const root = path.join(import.meta.dirname,'../renderer');
   const dashboard = path.join(root,'dashboard','dashboard.html');
   const widget = path.join(root,'index.html');
+  const dock = path.join(root,'edgeDock','index.html');
   // A sharing device must keep its worker, and so its CPU and rate baselines,
   // between unwatched publications; a cold sampler has no CPU reading.
   const sampler = samplerClient({idleMs: monitor.UNWATCHED_PUBLISH_MS+5000, onIdle: () => icons.clear()});
@@ -28,7 +39,40 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const sensors = sensorReader();
   const readDevice = deviceReader(app, sampler);
   const tables = new WeakMap<object,Awaited<ReturnType<typeof sampler.table>>>();
-  const allowed = new Set([dashboard,widget,path.join(root,'edgeDock','index.html')]);
+  const allowed = new Set([dashboard,widget,dock]);
+  const activityCache = new WeakMap<ActivityStats, Map<string, { count: number; expiresAt: number }>>();
+  function fleetActivity(localId: string, remoteIds: string[]) {
+    const stats = deps.fleetStats?.();
+    if (!stats) return {};
+    let readings = activityCache.get(stats);
+    if (!readings) {
+      readings = new Map();
+      activityCache.set(stats, readings);
+    }
+    const now = Date.now();
+    const {hubMode,hubUrl} = deps.settings();
+    const counts = new Map<string, number>();
+    for (const id of [localId,...remoteIds]) {
+      const device = stats.devices?.find(device => device.deviceId === id);
+      if (device?.stale || (!device && !(id === localId && (stats.mode === 'local' || stats.localDeviceId === localId)))) continue;
+      let reading = readings.get(id);
+      if (!reading || reading.expiresAt <= now) {
+        let filteredExpiry = Infinity;
+        const rows = dashboardModel.buildSessionList({
+          // Match the Dashboard's live view, where all-time session detail is loaded separately.
+          stats: { ...stats, periods: { today:stats.periods?.today, month:stats.periods?.month } },
+          selectedDeviceId:id, settings:{ deviceId:localId, hubMode, hubUrl }, nowMs:now,
+          onFilteredActivityExpiry: expiresAt => { filteredExpiry = Math.min(filteredExpiry, expiresAt); }
+        });
+        const members = rows.flatMap(row => row.groupRows || [row]);
+        const expiry = sessionLive.nextSessionStatusChangeAt(members.map(member => member.raw), now);
+        reading = { count:rows.filter(row => row.isActive).length, expiresAt:Math.min(expiry || Infinity, filteredExpiry, now+30000) };
+        readings.set(id, reading);
+      }
+      counts.set(id, reading.count);
+    }
+    return Object.fromEntries(counts);
+  }
   function page(url: string) {
     try { return fileURLToPath(url); } catch { return ''; }
   }
@@ -128,7 +172,9 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
       const local = request?.needStorage === true && snapshot.local
         ? {...snapshot.local, storage:storage.current()} : snapshot.local;
-      return {...snapshot,local,...details};
+      const activity = source === dock && request?.fleet === true && request.fleetActivity === true
+        ? { activeSessionsByDevice:fleetActivity(snapshot.localDeviceId, snapshot.remote.map(row => row.deviceId)) } : {};
+      return {...snapshot,local,...details,...activity};
     } finally {
       // A slow Dashboard table can outlive a concurrent Dock read.
       if (rank && --rankReads === 0 && !closed) {

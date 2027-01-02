@@ -42,8 +42,8 @@ test('disables timestamp and hardened runtime only for local development signing
   assert.equal(localOptions.identity, options.identity);
   assert.equal(localOptions.hardenedRuntime, false);
   assert.equal(localOptions.timestamp, 'none');
-  assert.equal(localOptions.ignore.length, 1);
-  assert.equal(localOptions.ignore[0](path.join(
+  assert.equal(typeof localOptions.ignore, 'function');
+  assert.equal(localOptions.ignore(path.join(
     path.sep,
     'tmp',
     'Electron Framework.framework',
@@ -52,7 +52,7 @@ test('disables timestamp and hardened runtime only for local development signing
     'Resources',
     'locale.pak'
   )), true);
-  assert.equal(localOptions.ignore[0](path.join(
+  assert.equal(localOptions.ignore(path.join(
     path.sep,
     'tmp',
     'Electron Framework.framework',

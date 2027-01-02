@@ -21,7 +21,6 @@ app.commandLine.appendSwitch('process-per-site');
 
 const { createRetainedWindow, restoreRetainedWindowHost, captureRetainedWindowState, restoreRetainedWindowState } = require('./retainedWindow');
 const { createIdleHeapCollector } = require('./idleHeap');
-const { autoUpdater } = require('electron-updater');
 const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, readJson, sharedDataDir } = require('../shared/config');
 const { CredentialStore, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writeSettingsJsonAtomic } = require('../shared/credentialStore');
 const { installSafeStdout } = require('../shared/safeStdio');
@@ -2342,10 +2341,10 @@ function applyMacActivationPolicy(state = {}) {
     return;
   }
   app.dock.show();
-  // The 1024px app icon is only decoded when a Dock tile can show it. Doing
-  // this unconditionally at startup cost about 32 MB of CGImage in accessory
-  // mode, where the Dock is hidden and nothing reads the artwork.
-  if (!macDockIconApplied) {
+  // A packaged build already has this artwork as its bundle icon. Setting it
+  // again keeps a decoded 1024px copy (about 32 MB) for the life of the app, so
+  // only the development Electron shell needs it.
+  if (!app.isPackaged && !macDockIconApplied) {
     app.dock.setIcon(APP_ICON_PATH);
     macDockIconApplied = true;
   }
@@ -4850,7 +4849,9 @@ function syncSystemBinding() {
   if (systemMonitor) return systemMonitor.syncBinding();
   systemMonitor = require('./systemMonitor/register.mts').registerSystemMonitor({
     settings: () => settings, save: () => saveSettings(), hub: () => effectiveHubConfig(),
-    device: () => settings.deviceId || defaultDeviceId(), transport: fetchFromHub
+    device: () => settings.deviceId || defaultDeviceId(), transport: fetchFromHub,
+    fleetStats: () => edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource()
+      ? electronPresentationStats(edgeDockStats()) : null
   }, require('electron'));
 }
 
@@ -6574,6 +6575,7 @@ let appUpdateLastError = null;
 let appUpdateLastAttemptAt = null;
 let appUpdateBackgroundTimer = null;
 let appUpdateNativeBusy = false;
+let autoUpdater = null;
 let appUpdateNativeConfigured = false;
 let appUpdateInstallerChecking = false;
 let verifyPendingWindowsInstaller = null;
@@ -6613,6 +6615,7 @@ function setNativeAppUpdateState(patch = {}) {
 
 function configureNativeAppUpdater() {
   if (appUpdateNativeConfigured) return;
+  ({ autoUpdater } = require('electron-updater'));
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
   if (process.platform === 'win32' && app.isPackaged) {
@@ -7041,7 +7044,6 @@ function isAllowedExternalUrl(value) {
   if (isAllowedVerificationUrl(value, enterpriseHost)) return true;
   if (isAllowedCodexLoginUrl(value) || isAllowedAntigravityLoginUrl(value)) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/junhoyeo/tokscale')) return true;
-  if (parsed.hostname === 'www.npmjs.com' && parsed.pathname.startsWith('/package/@tokscale/')) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/Javis603/token-monitor')) return true;
   if (parsed.hostname === 'codex-resets.com' && (parsed.pathname === '' || parsed.pathname === '/')) return true;
   if (
