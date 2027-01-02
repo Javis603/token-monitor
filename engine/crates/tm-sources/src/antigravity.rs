@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -18,6 +18,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_MAX_RPC_BODY_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IDENTITY_PROBE_BYTES: usize = 4096;
 const ANTIGRAVITY_MANIFEST_VERSION: i32 = 1;
+/// How long a database must stay unreadable before its usage is requested over
+/// RPC. Locks last milliseconds, and the scanner keeps the last good reading
+/// meanwhile, so only a file this process can never read should get there.
+const UNREADABLE_DATABASE_GRACE: Duration = Duration::from_secs(10 * 60);
 
 pub fn max_rpc_body_bytes() -> usize {
     std::env::var("TOKSCALE_ANTIGRAVITY_MAX_RPC_BODY_BYTES")
@@ -162,7 +166,8 @@ fn local_conversation_databases() -> LocalConversationDatabases {
     }
 }
 
-fn local_conversation_databases_in(home: &Path, use_env_roots: bool) -> LocalConversationDatabases {
+/// Every directory the scanner reads Antigravity conversation databases from.
+fn conversation_database_roots(home: &Path, use_env_roots: bool) -> Vec<PathBuf> {
     // Report exactly the roots the scanner scans for the two Antigravity
     // conversation-database clients: the registered client roots (which honor
     // `GEMINI_CLI_HOME`/`T3CODE_HOME` the same way scans do) plus the scanner's
@@ -192,11 +197,14 @@ fn local_conversation_databases_in(home: &Path, use_env_roots: bool) -> LocalCon
             .into_iter()
             .map(|(_, path)| path),
     );
+    roots
+}
 
+fn local_conversation_databases_in(home: &Path, use_env_roots: bool) -> LocalConversationDatabases {
     let mut seen_roots = std::collections::HashSet::new();
     let mut seen_files = std::collections::HashSet::new();
     let mut dirs = Vec::new();
-    for root in roots {
+    for root in conversation_database_roots(home, use_env_roots) {
         if !root.is_dir() {
             continue;
         }
@@ -290,6 +298,38 @@ pub struct AntigravityManifest {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     last_attempted_ms: BTreeMap<String, u64>,
+    /// The local files of each conversation that an RPC answer covers, including
+    /// answers without usage. They are not requested again until they change,
+    /// whether or not a language server currently lists the conversation.
+    #[serde(
+        rename = "rpcSources",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    rpc_sources: BTreeMap<String, Vec<SourceStamp>>,
+    /// The servers that answered for a conversation without covering all of its
+    /// files. Only another server, or a change to the files, can add anything.
+    #[serde(
+        rename = "rpcServersAsked",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    servers_asked: BTreeMap<String, ServersAsked>,
+    /// Conversations whose last answer held no usage. An older
+    /// export of one stays listed, and says nothing about that answer.
+    #[serde(
+        rename = "rpcAnswersWithoutUsage",
+        default,
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    answers_without_usage: BTreeSet<String>,
+    /// When each currently unreadable database, by path, was first seen that way.
+    #[serde(
+        rename = "unreadableSinceMs",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    unreadable_since_ms: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,10 +337,11 @@ pub struct AntigravityConnection {
     pub pid: u32,
     pub port: u16,
     pub(crate) verify_peer: bool,
-    /// The application directory under `~/.gemini` that holds its databases.
-    pub(crate) data_dir: &'static str,
     pub csrf_token: String,
     pub fingerprint: String,
+    /// The `~/.gemini` directory of the app this server belongs to. It serves
+    /// the conversations in there. `None` when its command line does not say.
+    pub(crate) data_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -310,6 +351,7 @@ struct ProcessCandidate {
     declared_port: Option<u16>,
     daemon_port: Option<u16>,
     csrf_token: String,
+    data_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -384,6 +426,10 @@ impl Default for AntigravityManifest {
             connections: Vec::new(),
             sessions: Vec::new(),
             last_attempted_ms: BTreeMap::new(),
+            rpc_sources: BTreeMap::new(),
+            servers_asked: BTreeMap::new(),
+            answers_without_usage: BTreeSet::new(),
+            unreadable_since_ms: BTreeMap::new(),
         }
     }
 }
@@ -409,31 +455,79 @@ pub struct ManifestSessionEntry {
     pub connection_fingerprint: String,
     #[serde(rename = "artifactHash")]
     pub artifact_hash: Option<String>,
-    #[serde(
-        rename = "desktopRpcCache",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    desktop_rpc_cache: Option<DesktopRpcCache>,
-    #[serde(
-        rename = "historicalRpcReusable",
-        default,
-        skip_serializing_if = "std::ops::Not::not"
-    )]
+    /// Written by earlier versions in place of `rpcSources`. Read once so an
+    /// upgrade does not request every exported conversation again.
+    #[serde(rename = "historicalRpcReusable", default, skip_serializing)]
     historical_rpc_reusable: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DesktopRpcCache {
-    database: DesktopDatabaseStamp,
-    fetched_at: SystemTime,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SourceStamp {
+    /// The file this describes, with symlinks resolved. Another copy, or another
+    /// file a link can lead to, may have the same size and time.
+    #[serde(default)]
+    path: String,
+    modified: SystemTime,
+    len: u64,
+    #[serde(
+        rename = "changeCounter",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    change_counter: Option<u32>,
+    /// Sidecars with content the database file does not show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sidecars: Vec<SidecarStamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct DesktopDatabaseStamp {
+struct SidecarStamp {
+    path: PathBuf,
     modified: SystemTime,
     len: u64,
-    change_counter: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ServersAsked {
+    /// Every file the conversation had at the time.
+    source: Vec<SourceStamp>,
+    /// Connection fingerprints, which change when a server restarts.
+    servers: BTreeSet<String>,
+}
+
+/// What earlier syncs learned about a conversation's current files.
+#[derive(Debug, Default)]
+struct RpcProgress {
+    covered: Vec<SourceStamp>,
+    /// `None` unless some servers answered and left a file uncovered.
+    asked: Option<BTreeSet<String>>,
+}
+
+/// What the local files say about getting one conversation's usage.
+#[derive(Debug, Clone)]
+enum LocalConversation {
+    /// The scanner reads its database, or retries one that is briefly locked.
+    Scanned,
+    /// Only the language server can decode it.
+    Encoded(EncodedConversation),
+}
+
+#[derive(Debug, Clone)]
+struct EncodedConversation {
+    /// The files only the language server can decode, and the conversation's
+    /// `brain` directories.
+    paths: Vec<PathBuf>,
+    /// `None` when a file cannot be examined, so no answer can be reused.
+    source: Option<Vec<SourceStamp>>,
+    last_modified_ms: Option<i64>,
+    /// No other directory holds this conversation, readable or not.
+    sole_copy: bool,
+}
+
+#[derive(Debug, Default)]
+struct LocalConversations {
+    by_id: BTreeMap<String, LocalConversation>,
+    unreadable_since_ms: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -462,11 +556,11 @@ struct AntigravityStatus {
 
 #[derive(Debug, Clone)]
 struct SessionArtifact {
+    /// Empty when the language server answered that the session has no usage.
     contents: String,
     uses_file_mtime: bool,
     can_reuse_rpc: bool,
     last_modified_ms: Option<i64>,
-    step_count: Option<i32>,
     artifact_hash: Option<String>,
 }
 
@@ -491,6 +585,8 @@ pub struct SyncAntigravityResult {
     /// Sessions or connection lists that could not be refreshed in this run.
     pub failed_sessions: usize,
     pub connections: usize,
+    /// Nothing needed RPC, so no language server was looked for.
+    pub up_to_date: bool,
     pub error: Option<String>,
 }
 
@@ -555,6 +651,7 @@ fn sync_antigravity_cache_with_connections_and_deadline(
                 retained_sessions: outcome.retained_sessions,
                 failed_sessions: outcome.failed_sessions,
                 connections: connections.len(),
+                up_to_date: false,
                 error: outcome.partial_error.map(|err| err.to_string()),
             }
         }
@@ -565,6 +662,7 @@ fn sync_antigravity_cache_with_connections_and_deadline(
             retained_sessions: 0,
             failed_sessions: 0,
             connections: connections.len(),
+            up_to_date: false,
             error: Some(err.to_string()),
         },
     }
@@ -587,6 +685,16 @@ fn sync_antigravity_cache_with_discovery(
     deadline: Option<SyncDeadline>,
     discover: impl FnOnce(Option<&SyncDeadline>) -> Result<Vec<AntigravityConnection>>,
 ) -> SyncAntigravityResult {
+    // Finding a language server probes processes and ports, and asking it for a
+    // conversation loads that conversation into its memory until it restarts.
+    // If the local state cannot be read, fall through and report it from there.
+    if matches!(local_usage_is_complete(), Ok(true)) {
+        return SyncAntigravityResult {
+            synced: true,
+            up_to_date: true,
+            ..Default::default()
+        };
+    }
     let discovered = discover(deadline.as_ref());
     if explicit && deadline.is_some_and(|d| d.is_expired()) {
         // No work has been exported yet. The existing manifest is the checkpoint,
@@ -605,6 +713,403 @@ fn sync_antigravity_cache_with_discovery(
             ..Default::default()
         },
     }
+}
+
+/// Whether every local conversation is either scanned directly or already
+/// answered for by RPC.
+fn local_usage_is_complete() -> Result<bool> {
+    let manifest = load_antigravity_manifest()?;
+    let local = inspect_local_conversations(&manifest, unix_now_ms())?;
+    let previous = sessions_by_id(&manifest);
+    if local.by_id.iter().any(|(id, conversation)| {
+        needs_rpc(
+            &manifest,
+            previous.get(id.as_str()).copied(),
+            id,
+            conversation,
+        )
+    }) {
+        return Ok(false);
+    }
+    // The earlier reuse marker compares only the newest time directly inside a
+    // `brain` directory, which a write further down leaves unchanged. Replace it
+    // with `rpcSources` before such a write can go unnoticed.
+    let reuses_earlier_marker = local.encoded().any(|(id, _)| {
+        previous
+            .get(id.as_str())
+            .is_some_and(|entry| entry.historical_rpc_reusable)
+    });
+    if reuses_earlier_marker || local.unreadable_since_ms != manifest.unreadable_since_ms {
+        let cache_dir = get_antigravity_cache_dir()?;
+        ensure_config_dir()?;
+        ensure_dir(&cache_dir)?;
+        // A sync that holds the lock records the same times itself.
+        if let Ok(_lock) = SyncLockGuard::acquire(&cache_dir) {
+            let mut manifest = load_antigravity_manifest()?;
+            // Saving drops the reuse markers of earlier versions.
+            let settled: Vec<_> = local
+                .encoded()
+                .filter(|(id, conversation)| {
+                    let previous = manifest
+                        .sessions
+                        .iter()
+                        .find(|entry| entry.session_id == **id);
+                    !encoded_needs_rpc(&manifest, previous, id, conversation)
+                })
+                .filter_map(|(id, conversation)| Some((id.clone(), conversation.source.clone()?)))
+                .collect();
+            manifest.rpc_sources.extend(settled);
+            manifest.unreadable_since_ms = local.unreadable_since_ms;
+            save_antigravity_manifest(&manifest)?;
+        }
+    }
+    Ok(true)
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+fn sessions_by_id(manifest: &AntigravityManifest) -> HashMap<&str, &ManifestSessionEntry> {
+    manifest
+        .sessions
+        .iter()
+        .map(|entry| (entry.session_id.as_str(), entry))
+        .collect()
+}
+
+fn inspect_local_conversations(
+    manifest: &AntigravityManifest,
+    now_ms: u64,
+) -> Result<LocalConversations> {
+    use tm_core::sessions::antigravity_cli::{conversation_db_states, ConversationDbState};
+
+    let mut local = LocalConversations::default();
+    let mut databases: Vec<(String, PathBuf)> = conversation_database_roots(&home_dir()?, true)
+        .iter()
+        .flat_map(|root| tm_core::scanner::scan_directory(&root.to_string_lossy(), "*.db"))
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_string(), path)))
+        .collect();
+    databases.sort();
+    databases.dedup();
+    let (ids, paths): (Vec<String>, Vec<PathBuf>) = databases.into_iter().unzip();
+    let states = conversation_db_states(&paths);
+
+    // Copies of one conversation can differ, so each is judged on its own. What
+    // one directory holds says nothing about a copy in another.
+    let mut encoded: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    let mut databases_in: BTreeMap<PathBuf, HashMap<&str, bool>> = BTreeMap::new();
+    for ((id, path), state) in ids.iter().zip(&paths).zip(states) {
+        let needs_server = match state {
+            ConversationDbState::Readable => false,
+            ConversationDbState::Undecodable => true,
+            ConversationDbState::Unreadable => {
+                let key = path.to_string_lossy().into_owned();
+                let since = manifest
+                    .unreadable_since_ms
+                    .get(&key)
+                    .map_or(now_ms, |since| now_ms.min(*since));
+                local.unreadable_since_ms.insert(key, since);
+                now_ms - since >= UNREADABLE_DATABASE_GRACE.as_millis() as u64
+            }
+        };
+        if needs_server {
+            encoded.entry(id.clone()).or_default().push(path.clone());
+        }
+        local.by_id.insert(id.clone(), LocalConversation::Scanned);
+        if let Some(directory) = path.parent() {
+            databases_in
+                .entry(directory.to_path_buf())
+                .or_default()
+                .insert(id, needs_server);
+        }
+    }
+    // Two roots can lead to the same directory.
+    let databases_in: HashMap<PathBuf, HashMap<&str, bool>> = databases_in
+        .into_iter()
+        .map(|(directory, found)| (canonical(&directory), found))
+        .collect();
+    let mut directories_holding: HashMap<String, BTreeSet<PathBuf>> = HashMap::new();
+    for (directory, found) in &databases_in {
+        for id in found.keys() {
+            directories_holding
+                .entry(id.to_string())
+                .or_default()
+                .insert(directory.clone());
+        }
+    }
+
+    let mut leftovers: Vec<(String, PathBuf)> = Vec::new();
+    for root in antigravity_data_roots()? {
+        let conversations_dir = root.join("conversations");
+        let directory = canonical(&conversations_dir);
+        let databases_here = databases_in.get(&directory);
+        let database_here = |id: &str| databases_here.and_then(|found| found.get(id)).copied();
+        if conversations_dir.exists() {
+            for entry in fs::read_dir(&conversations_dir)? {
+                let path = entry?.path();
+                if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("pb") {
+                    continue;
+                }
+                let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                    continue;
+                };
+                // A database in the same directory replaced it.
+                if database_here(id).is_none() {
+                    directories_holding
+                        .entry(id.to_string())
+                        .or_default()
+                        .insert(directory.clone());
+                    encoded.entry(id.to_string()).or_default().push(path);
+                }
+            }
+        }
+        let brain_dir = root.join("brain");
+        if brain_dir.exists() {
+            for entry in fs::read_dir(&brain_dir)? {
+                let entry = entry?;
+                let id = entry.file_name().to_string_lossy().to_string();
+                if id.trim().is_empty() || id == "tempmediaStorage" || !entry.path().is_dir() {
+                    continue;
+                }
+                // It accompanies a database here that the scanner reads.
+                if database_here(&id) != Some(false) {
+                    leftovers.push((id, entry.path()));
+                }
+            }
+        }
+    }
+    // Antigravity writes to a conversation's `brain` directory while it runs, so
+    // a change there can precede the one to the conversation file. Without such
+    // a file it counts only when no database holds the conversation.
+    for (id, path) in leftovers {
+        if encoded.contains_key(&id) || !local.by_id.contains_key(&id) {
+            encoded.entry(id).or_default().push(path);
+        }
+    }
+    for (id, mut paths) in encoded {
+        paths.sort();
+        let sole_copy = directories_holding
+            .get(&id)
+            .is_none_or(|found| found.len() == 1);
+        let conversation = LocalConversation::Encoded(EncodedConversation::new(paths, sole_copy));
+        local.by_id.insert(id, conversation);
+    }
+    Ok(local)
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The `conversations` directory of the app that holds this conversation file or
+/// `brain` directory.
+fn conversations_dir(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or(path);
+    if path.is_dir() {
+        canonical(&parent.with_file_name("conversations"))
+    } else {
+        canonical(parent)
+    }
+}
+
+/// No app opens the backup, so whoever knows a conversation in there is the best
+/// source there is. That server can still lack some of its history.
+fn is_backup(conversations_dir: &Path) -> bool {
+    conversations_dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "antigravity-backup")
+}
+
+impl AntigravityConnection {
+    fn conversations_dir(&self) -> Option<PathBuf> {
+        Some(canonical(&self.data_dir.as_ref()?.join("conversations")))
+    }
+}
+
+impl EncodedConversation {
+    fn new(paths: Vec<PathBuf>, sole_copy: bool) -> Self {
+        Self {
+            source: source_stamps(&paths),
+            last_modified_ms: paths.iter().filter_map(|path| modified_ms(path)).max(),
+            paths,
+            sole_copy,
+        }
+    }
+
+    fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.paths.iter().filter(|path| !path.is_dir())
+    }
+
+    /// Whether an answer from this server is the history in `path`. Each app
+    /// keeps its own copy, and copies of one conversation can differ.
+    fn is_served_by(&self, path: &Path, server: &AntigravityConnection) -> bool {
+        let directory = conversations_dir(path);
+        is_backup(&directory)
+            || server
+                .conversations_dir()
+                .map_or(self.sole_copy, |served| served == directory)
+    }
+
+    /// Whether the scanner already reads the history this server would answer
+    /// with.
+    fn is_scanned_from(&self, session_id: &str, server: &AntigravityConnection) -> bool {
+        let Some(directory) = server.conversations_dir() else {
+            return false;
+        };
+        directory.join(format!("{session_id}.db")).exists()
+            && !self
+                .files()
+                .any(|path| conversations_dir(path) == directory)
+    }
+
+    /// Whether these answers leave nothing more to learn about `path`. An answer
+    /// without usage says little while another server may still have some.
+    fn is_covered(&self, path: &Path, answers: &SessionAnswers<'_>, everyone_asked: bool) -> bool {
+        let final_answers = everyone_asked && answers.is_final();
+        let directory = conversations_dir(path);
+        if !self
+            .files()
+            .any(|file| conversations_dir(file) == directory)
+        {
+            // Nothing can load a conversation that has no file left.
+            return final_answers
+                || answers
+                    .reusable()
+                    .any(|(_, found)| !found.contents.is_empty());
+        }
+        answers.reusable().any(|(server, found)| {
+            self.is_served_by(path, server)
+                && (final_answers
+                    || !found.contents.is_empty()
+                    || server.conversations_dir().as_ref() == Some(&directory))
+        })
+    }
+}
+
+/// Whether only an RPC can bring this conversation's usage up to date.
+fn needs_rpc(
+    manifest: &AntigravityManifest,
+    previous: Option<&ManifestSessionEntry>,
+    session_id: &str,
+    conversation: &LocalConversation,
+) -> bool {
+    match conversation {
+        LocalConversation::Scanned => false,
+        LocalConversation::Encoded(conversation) => {
+            encoded_needs_rpc(manifest, previous, session_id, conversation)
+        }
+    }
+}
+
+fn encoded_needs_rpc(
+    manifest: &AntigravityManifest,
+    previous: Option<&ManifestSessionEntry>,
+    session_id: &str,
+    conversation: &EncodedConversation,
+) -> bool {
+    rpc_progress(manifest, previous, session_id, conversation).leaves_uncovered(conversation)
+}
+
+impl RpcProgress {
+    fn leaves_uncovered(&self, conversation: &EncodedConversation) -> bool {
+        conversation
+            .source
+            .as_ref()
+            .is_none_or(|source| !all_covered(source, &self.covered))
+    }
+}
+
+fn all_covered(source: &[SourceStamp], covered: &[SourceStamp]) -> bool {
+    source.iter().all(|stamp| covered.contains(stamp))
+}
+
+fn rpc_progress(
+    manifest: &AntigravityManifest,
+    previous: Option<&ManifestSessionEntry>,
+    session_id: &str,
+    conversation: &EncodedConversation,
+) -> RpcProgress {
+    let Some(source) = &conversation.source else {
+        return RpcProgress::default();
+    };
+    let mut covered: Vec<SourceStamp> = manifest
+        .rpc_sources
+        .get(session_id)
+        .into_iter()
+        .flatten()
+        .filter(|stamp| source.contains(stamp))
+        .cloned()
+        .collect();
+    let asked = manifest
+        .servers_asked
+        .get(session_id)
+        .filter(|asked| asked.source == *source)
+        .map(|asked| asked.servers.clone());
+    // The earlier marker does not say which copy the export came from.
+    if conversation.sole_copy
+        && previous.is_some_and(|entry| {
+            entry.historical_rpc_reusable
+                && conversation.last_modified_ms.is_some_and(|ms| ms > 0)
+                && entry.last_modified_ms == conversation.last_modified_ms
+        })
+    {
+        covered.clone_from(source);
+    }
+    if covered.is_empty() && asked.is_none() {
+        return RpcProgress::default();
+    }
+    // Without its export, what those answers held has to be requested again.
+    if !manifest.answers_without_usage.contains(session_id)
+        && !previous.is_none_or(stored_artifact_matches_hash)
+    {
+        return RpcProgress::default();
+    }
+    RpcProgress { covered, asked }
+}
+
+/// The servers that may still add something to this conversation. Those that can
+/// cover one of its files come first.
+fn servers_to_ask<'a>(
+    connections: &'a [AntigravityConnection],
+    session_id: &str,
+    conversation: &EncodedConversation,
+    progress: &RpcProgress,
+) -> Vec<&'a AntigravityConnection> {
+    let uncovered: Vec<&PathBuf> = match &conversation.source {
+        Some(source) => conversation
+            .paths
+            .iter()
+            .zip(source)
+            .filter(|(_, stamp)| !progress.covered.contains(stamp))
+            .map(|(path, _)| path)
+            .collect(),
+        None => conversation.paths.iter().collect(),
+    };
+    let covers_a_file = |server: &AntigravityConnection| {
+        uncovered
+            .iter()
+            .any(|path| !path.is_dir() && conversation.is_served_by(path, server))
+    };
+    let (mut servers, others): (Vec<_>, Vec<_>) = connections
+        .iter()
+        .filter(|server| {
+            !progress
+                .asked
+                .as_ref()
+                .is_some_and(|asked| asked.contains(&server.fingerprint))
+        })
+        .partition(|server| covers_a_file(server));
+    servers.extend(
+        others
+            .into_iter()
+            .filter(|server| !conversation.is_scanned_from(session_id, server)),
+    );
+    servers
 }
 
 fn sync_antigravity_cache_impl_with_deadline(
@@ -634,7 +1139,8 @@ fn sync_antigravity_cache_impl_with_deadline(
             && (is_deadline_expired_error(err)
                 || (deadline.is_some_and(|d| d.is_expired()) && is_rpc_timeout_error(err)))
     };
-    let (summaries, list_errors) = list_trajectory_summaries_with_errors(connections, &mut rpc);
+    let (summaries, listed, list_errors) =
+        list_trajectory_summaries_with_errors(connections, &mut rpc);
     for err in list_errors {
         if is_explicit_budget_expiry(&err) {
             outcome.budget_exhausted = true;
@@ -645,24 +1151,36 @@ fn sync_antigravity_cache_impl_with_deadline(
             }
         }
     }
-    let filesystem_candidates = scan_filesystem_session_candidates()?;
-    let export_candidates = merge_export_candidates(&manifest, &summaries, &filesystem_candidates);
-    let previous_sessions: HashMap<_, _> = manifest
-        .sessions
-        .iter()
-        .map(|entry| (entry.session_id.as_str(), entry))
+    let local = inspect_local_conversations(&manifest, unix_now_ms())?;
+    let previous_sessions = sessions_by_id(&manifest);
+    // Conversations with something left to request, and from whom. A server that
+    // can add something may not be running.
+    let pending: HashMap<&str, (RpcProgress, Vec<&AntigravityConnection>)> = local
+        .encoded()
+        .filter_map(|(id, conversation)| {
+            let previous = previous_sessions.get(id.as_str()).copied();
+            let progress = rpc_progress(&manifest, previous, id, conversation);
+            progress.leaves_uncovered(conversation).then(|| {
+                let servers = servers_to_ask(connections, id, conversation, &progress);
+                (id.as_str(), (progress, servers))
+            })
+        })
         .collect();
-    // An IDE or a second daemon can serve the same session ID from a different
-    // store. Only a single verified desktop peer can use the App's local DB.
-    let desktop_dir = match connections {
-        [connection] if connection.verify_peer => Some(
-            home_dir()?
-                .join(".gemini")
-                .join(connection.data_dir)
-                .join("conversations"),
-        ),
-        _ => None,
-    };
+    let (export_candidates, settled_candidates): (Vec<_>, Vec<_>) =
+        merge_export_candidates(&manifest, &summaries, &local.encoded_candidates())
+            .into_iter()
+            .partition(|candidate| {
+                let id = candidate.session_id.as_str();
+                match local.by_id.get(id) {
+                    Some(_) => pending
+                        .get(id)
+                        .is_some_and(|(_, servers)| !servers.is_empty()),
+                    // A server can list a session from a store outside the
+                    // known directories. Without a listing it was deleted, and
+                    // its export is all that is left.
+                    None => find_summary_for_candidate(&summaries, id).is_some(),
+                }
+            });
     let mut next_manifest = AntigravityManifest {
         version: ANTIGRAVITY_MANIFEST_VERSION,
         synced_at: Some(chrono::Utc::now().to_rfc3339()),
@@ -676,7 +1194,38 @@ fn sync_antigravity_cache_impl_with_deadline(
             .collect(),
         sessions: Vec::new(),
         last_attempted_ms: manifest.last_attempted_ms.clone(),
+        rpc_sources: manifest.rpc_sources.clone(),
+        servers_asked: manifest.servers_asked.clone(),
+        answers_without_usage: manifest.answers_without_usage.clone(),
+        unreadable_since_ms: local.unreadable_since_ms.clone(),
     };
+    next_manifest
+        .rpc_sources
+        .retain(|id, _| matches!(local.by_id.get(id), Some(LocalConversation::Encoded(_))));
+    next_manifest
+        .servers_asked
+        .retain(|id, _| pending.contains_key(id.as_str()));
+    next_manifest.answers_without_usage.retain(|id| {
+        next_manifest.rpc_sources.contains_key(id) || next_manifest.servers_asked.contains_key(id)
+    });
+    for candidate in &settled_candidates {
+        let id = &candidate.session_id;
+        if let Some(previous) = previous_sessions.get(id.as_str()).copied() {
+            next_manifest.sessions.push(previous.clone());
+            outcome.retained_sessions += 1;
+        }
+        if pending.contains_key(id.as_str()) {
+            continue;
+        }
+        if let Some(LocalConversation::Encoded(conversation)) = local.by_id.get(id) {
+            next_manifest.rpc_sources.extend(
+                conversation
+                    .source
+                    .clone()
+                    .map(|source| (id.clone(), source)),
+            );
+        }
+    }
 
     let mut attempt_clock_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -733,26 +1282,50 @@ fn sync_antigravity_cache_impl_with_deadline(
             let previous = previous_sessions
                 .get(candidate.session_id.as_str())
                 .copied();
-            let summary = find_summary_for_candidate(&summaries, &candidate.session_id);
-            if let Some(summary) = summary {
-                let desktop_database = desktop_dir
-                    .as_deref()
-                    .and_then(|dir| desktop_database_path(dir, summary));
-                let stamp = desktop_database.as_deref().and_then(desktop_database_stamp);
-                if let (Some(previous), Some(database), Some(stamp)) =
-                    (previous, &desktop_database, &stamp)
-                {
-                    if can_reuse_desktop_export(previous, summary, stamp)
-                        && desktop_database_stamp(database).as_ref() == Some(stamp)
-                    {
-                        visited_session_ids.insert(candidate.session_id.clone());
-                        next_manifest.sessions.push(previous.clone());
-                        outcome.retained_sessions += 1;
-                        continue;
-                    }
-                }
-                if explicit_budget && deadline.is_some_and(|d| d.is_expired()) {
-                    outcome.budget_exhausted = true;
+            if explicit_budget && deadline.is_some_and(|d| d.is_expired()) {
+                outcome.budget_exhausted = true;
+                carry_forward_deferred(&export_candidates[idx..], &mut next_manifest, &mut outcome);
+                break;
+            }
+            record_attempt(&candidate.session_id, &mut next_manifest.last_attempted_ms);
+            let summary = find_summary_for_candidate(&summaries, &candidate.session_id)
+                .cloned()
+                .unwrap_or_else(|| TrajectorySummary {
+                    session_id: candidate.session_id.clone(),
+                    last_modified_ms: candidate.last_modified_ms,
+                    step_count: None,
+                    idle: false,
+                    connection_fingerprint: connections
+                        .first()
+                        .map(|connection| connection.fingerprint.clone())
+                        .unwrap_or_default(),
+                });
+            let id = &candidate.session_id;
+            let conversation = match local.by_id.get(id) {
+                Some(LocalConversation::Encoded(conversation)) => Some(conversation),
+                _ => None,
+            };
+            let (progress, servers) = match pending.get(id.as_str()) {
+                Some((progress, servers)) => (progress, servers.clone()),
+                None => (&RpcProgress::default(), connections.iter().collect()),
+            };
+            let mut answers = fetch_session_answers(
+                &summary,
+                &listed,
+                servers,
+                conversation,
+                &mut enrichment,
+                &mut rpc,
+            );
+            let expired = answers
+                .error
+                .as_ref()
+                .is_some_and(&is_explicit_budget_expiry);
+            if expired {
+                outcome.budget_exhausted = true;
+                // What some servers answered in time is kept, and the next round
+                // of this loop defers the other conversations.
+                if answers.asked.is_empty() && answers.artifacts.is_empty() {
                     carry_forward_deferred(
                         &export_candidates[idx..],
                         &mut next_manifest,
@@ -760,145 +1333,110 @@ fn sync_antigravity_cache_impl_with_deadline(
                     );
                     break;
                 }
-                record_attempt(&candidate.session_id, &mut next_manifest.last_attempted_ms);
-                match fetch_session_artifact(summary, connections, &mut enrichment, &mut rpc) {
-                    Ok(Some(artifact)) => {
-                        visited_session_ids.insert(candidate.session_id.clone());
-                        let path = write_session_artifact(
-                            &summary.session_id,
-                            &artifact.contents,
-                            artifact.uses_file_mtime,
-                            artifact.last_modified_ms,
-                        )?;
-                        let relative_path = to_relative_artifact_path(&path)?;
-                        let desktop_rpc_cache = if artifact.can_reuse_rpc {
-                            stamp
-                                .filter(|stamp| {
-                                    desktop_database
-                                        .as_deref()
-                                        .and_then(desktop_database_stamp)
-                                        .as_ref()
-                                        == Some(stamp)
-                                })
-                                .map(|database| DesktopRpcCache {
-                                    database,
-                                    fetched_at: SystemTime::now(),
-                                })
-                        } else {
-                            None
-                        };
+            }
+            visited_session_ids.insert(id.clone());
 
-                        next_manifest.sessions.push(ManifestSessionEntry {
-                            session_id: summary.session_id.clone(),
-                            artifact_path: relative_path,
-                            last_modified_ms: artifact.last_modified_ms,
-                            step_count: artifact.step_count,
-                            connection_fingerprint: summary.connection_fingerprint.clone(),
-                            artifact_hash: artifact.artifact_hash,
-                            desktop_rpc_cache,
-                            historical_rpc_reusable: false,
-                        });
-                        outcome.synced_sessions += 1;
-                        continue;
+            let mut complete = answers.has_usage();
+            let mut replaces_export = true;
+            if let Some(conversation) = conversation {
+                // What changed while the servers answered is requested again.
+                let source = conversation
+                    .source
+                    .as_ref()
+                    .filter(|source| source_stamps(&conversation.paths).as_ref() == Some(*source));
+                let answered: Vec<bool> = conversation
+                    .paths
+                    .iter()
+                    .map(|path| conversation.is_covered(path, &answers, true))
+                    .collect();
+                // Otherwise the export can hold a history that none of these
+                // servers has.
+                replaces_export = answers.error.is_none()
+                    && progress.asked.is_none()
+                    && conversation.paths.iter().all(|path| {
+                        let mut servers = answers.artifacts.iter().map(|(server, _)| server);
+                        !is_backup(&conversations_dir(path))
+                            && servers.any(|server| conversation.is_served_by(path, server))
+                    });
+                let covered: Vec<SourceStamp> = source
+                    .into_iter()
+                    .flatten()
+                    .zip(&answered)
+                    .filter(|(stamp, answered)| **answered || progress.covered.contains(stamp))
+                    .map(|(stamp, _)| stamp.clone())
+                    .collect();
+                complete = source.is_some_and(|source| all_covered(source, &covered));
+                let mut asked = progress.asked.clone().unwrap_or_default();
+                asked.append(&mut answers.asked);
+                match source {
+                    Some(source) if !complete && !asked.is_empty() => {
+                        next_manifest.servers_asked.insert(
+                            id.clone(),
+                            ServersAsked {
+                                source: source.clone(),
+                                servers: asked,
+                            },
+                        );
                     }
-                    Ok(None) => {
-                        visited_session_ids.insert(candidate.session_id.clone());
-                    }
-                    Err(err) => {
-                        if is_explicit_budget_expiry(&err) {
-                            outcome.budget_exhausted = true;
-                            carry_forward_deferred(
-                                &export_candidates[idx..],
-                                &mut next_manifest,
-                                &mut outcome,
-                            );
-                            break;
-                        }
-                        visited_session_ids.insert(candidate.session_id.clone());
-                        outcome.failed_sessions += 1;
-                        if outcome.partial_error.is_none() {
-                            outcome.partial_error = Some(err);
-                        }
-                    }
-                }
-            } else {
-                if let Some(previous) = previous {
-                    if previous.historical_rpc_reusable
-                        && candidate.last_modified_ms.is_some_and(|ms| ms > 0)
-                        && previous.last_modified_ms == candidate.last_modified_ms
-                        && stored_artifact_matches_hash(previous)
-                    {
-                        visited_session_ids.insert(candidate.session_id.clone());
-                        next_manifest.sessions.push(previous.clone());
-                        outcome.retained_sessions += 1;
-                        continue;
-                    }
-                }
-                if explicit_budget && deadline.is_some_and(|d| d.is_expired()) {
-                    outcome.budget_exhausted = true;
-                    carry_forward_deferred(
-                        &export_candidates[idx..],
-                        &mut next_manifest,
-                        &mut outcome,
-                    );
-                    break;
-                }
-                record_attempt(&candidate.session_id, &mut next_manifest.last_attempted_ms);
-                match fetch_historical_session_artifact(
-                    &candidate.session_id,
-                    connections,
-                    candidate,
-                    &mut enrichment,
-                    &mut rpc,
-                ) {
-                    Ok(Some(entry)) => {
-                        visited_session_ids.insert(candidate.session_id.clone());
-                        next_manifest.sessions.push(entry);
-                        outcome.synced_sessions += 1;
-                        continue;
-                    }
-                    Ok(None) => {
-                        visited_session_ids.insert(candidate.session_id.clone());
-                    }
-                    Err(err) => {
-                        if is_explicit_budget_expiry(&err) {
-                            outcome.budget_exhausted = true;
-                            carry_forward_deferred(
-                                &export_candidates[idx..],
-                                &mut next_manifest,
-                                &mut outcome,
-                            );
-                            break;
-                        }
-                        visited_session_ids.insert(candidate.session_id.clone());
-                        outcome.failed_sessions += 1;
-                        if outcome.partial_error.is_none() {
-                            outcome.partial_error = Some(err);
-                        }
+                    _ => {
+                        next_manifest.servers_asked.remove(id);
                     }
                 }
+                if covered.is_empty() {
+                    next_manifest.rpc_sources.remove(id);
+                } else {
+                    next_manifest.rpc_sources.insert(id.clone(), covered);
+                }
+            }
+            let error = answers.error.take();
+            let artifact = merge_histories(
+                answers.into_artifacts(),
+                (!replaces_export)
+                    .then(|| reusable_export(id, previous))
+                    .flatten(),
+            )?;
+            let recorded = next_manifest.rpc_sources.contains_key(id)
+                || next_manifest.servers_asked.contains_key(id);
+            if artifact.is_some() || !recorded {
+                next_manifest.answers_without_usage.remove(id);
+            } else if progress.covered.is_empty() && progress.asked.is_none() {
+                next_manifest.answers_without_usage.insert(id.clone());
+            }
+            if expired && !complete {
+                outcome.deferred_sessions += 1;
+            } else if let Some(err) = error.filter(|_| !complete) {
+                outcome.failed_sessions += 1;
+                if outcome.partial_error.is_none() {
+                    outcome.partial_error = Some(err);
+                }
+            }
+            if let Some(artifact) = artifact {
+                let path = write_session_artifact(
+                    &summary.session_id,
+                    &artifact.contents,
+                    artifact.uses_file_mtime,
+                    artifact.last_modified_ms,
+                )?;
+                next_manifest.sessions.push(ManifestSessionEntry {
+                    session_id: summary.session_id.clone(),
+                    artifact_path: to_relative_artifact_path(&path)?,
+                    last_modified_ms: summary.last_modified_ms,
+                    step_count: summary.step_count,
+                    connection_fingerprint: summary.connection_fingerprint.clone(),
+                    artifact_hash: artifact.artifact_hash,
+                    historical_rpc_reusable: false,
+                });
+                outcome.synced_sessions += 1;
+                continue;
             }
 
             if let Some(previous) = previous {
-                // Keep the last export, but retry RPC next time even if its
-                // summary and database stamp still match.
-                next_manifest.sessions.push(ManifestSessionEntry {
-                    desktop_rpc_cache: None,
-                    historical_rpc_reusable: false,
-                    ..previous.clone()
-                });
+                next_manifest.sessions.push(previous.clone());
                 outcome.retained_sessions += 1;
             } else if let Some(preserved) = cached_manifest_session_entry(
                 &candidate.session_id,
                 candidate.last_modified_ms,
-                summary
-                    .map(|summary| summary.connection_fingerprint.as_str())
-                    .or_else(|| {
-                        connections
-                            .first()
-                            .map(|connection| connection.fingerprint.as_str())
-                    })
-                    .unwrap_or_default(),
+                &summary.connection_fingerprint,
             ) {
                 next_manifest.sessions.push(preserved);
                 outcome.retained_sessions += 1;
@@ -920,6 +1458,15 @@ fn sync_antigravity_cache_impl_with_deadline(
         next_manifest
             .last_attempted_ms
             .retain(|session_id, _| live_candidate_ids.contains(session_id.as_str()));
+    }
+    // A server that is gone never returns under the same fingerprint. The entry
+    // stays, as it also says that the export may hold more than one history.
+    for asked in next_manifest.servers_asked.values_mut() {
+        asked.servers.retain(|fingerprint| {
+            connections
+                .iter()
+                .any(|server| server.fingerprint == *fingerprint)
+        });
     }
     save_antigravity_manifest(&next_manifest)?;
     if !outcome.budget_exhausted {
@@ -958,7 +1505,7 @@ fn sync_antigravity_cache_impl_with_deadline(
         );
         println!(
             "  {}",
-            format!("filesystem candidates: {}", filesystem_candidates.len()).bright_black()
+            format!("local conversations: {}", local.by_id.len()).bright_black()
         );
         println!(
             "  {}",
@@ -1010,7 +1557,9 @@ pub fn run_antigravity_sync(budget_ms: Option<u64>) -> Result<()> {
     if let Some(err) = result.error {
         anyhow::bail!("{err}");
     }
-    if result.connections == 0 && result.synced {
+    if result.up_to_date {
+        println!("No Antigravity conversation needs an RPC sync.");
+    } else if result.connections == 0 && result.synced {
         println!("Antigravity sync budget reached during discovery. Cache unchanged.");
     } else if result.connections == 0 {
         println!(
@@ -1516,60 +2065,91 @@ fn cached_artifact_matches(path: &Path, mut contents: &[u8]) -> std::io::Result<
     }
 }
 
-fn desktop_database_path(directory: &Path, summary: &TrajectorySummary) -> Option<PathBuf> {
-    if !summary.idle
-        || !summary.last_modified_ms.is_some_and(|value| value > 0)
-        || !summary.step_count.is_some_and(|value| value > 0)
-    {
-        return None;
-    }
-    let id = uuid::Uuid::parse_str(&summary.session_id).ok()?;
-    Some(directory.join(format!("{id}.db")))
+fn source_stamps(paths: &[PathBuf]) -> Option<Vec<SourceStamp>> {
+    paths.iter().map(|path| source_stamp(path)).collect()
 }
 
-fn desktop_database_stamp(path: &Path) -> Option<DesktopDatabaseStamp> {
-    let name = path.file_name()?.to_str()?;
-    let wal = path.with_file_name(format!("{name}-wal"));
-    match fs::symlink_metadata(wal) {
-        Ok(metadata) if metadata.is_file() && metadata.len() == 0 => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return None,
+/// Identify a source's current content, following a symlink to it.
+fn source_stamp(path: &Path) -> Option<SourceStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    // A path that is not valid Unicode could not be written to the manifest.
+    let resolved = fs::canonicalize(path).ok()?.to_string_lossy().into_owned();
+    if metadata.is_dir() {
+        return directory_stamp(path, &metadata, resolved);
     }
-    let journal = path.with_file_name(format!("{name}-journal"));
-    if !fs::symlink_metadata(journal)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return None;
+    let mut change_counter = None;
+    let mut sidecars = Vec::new();
+    if path.extension().is_some_and(|extension| extension == "db") {
+        for (path, metadata) in tm_core::sqlite_sidecars::pending_sidecars(path).ok()? {
+            sidecars.push(SidecarStamp {
+                path,
+                modified: metadata.modified().ok()?,
+                len: metadata.len(),
+            });
+        }
+        let mut header = [0; 100];
+        if fs::File::open(path).ok()?.read_exact(&mut header).is_ok()
+            && header.starts_with(b"SQLite format 3\0")
+        {
+            change_counter = Some(u32::from_be_bytes(header[24..28].try_into().ok()?));
+        }
     }
-
-    let metadata = fs::symlink_metadata(path).ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    let mut header = [0; 100];
-    fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
-    if !header.starts_with(b"SQLite format 3\0") {
-        return None;
-    }
-    Some(DesktopDatabaseStamp {
+    Some(SourceStamp {
+        path: resolved,
         modified: metadata.modified().ok()?,
         len: metadata.len(),
-        change_counter: u32::from_be_bytes(header[24..28].try_into().ok()?),
+        change_counter,
+        sidecars,
     })
 }
 
-fn can_reuse_desktop_export(
-    previous: &ManifestSessionEntry,
-    summary: &TrajectorySummary,
-    database: &DesktopDatabaseStamp,
-) -> bool {
-    let Some(cached) = &previous.desktop_rpc_cache else {
-        return false;
-    };
-    cached.database == *database
-        && previous.last_modified_ms == summary.last_modified_ms
-        && previous.step_count == summary.step_count
-        && stored_artifact_matches_hash(previous)
+/// The latest change anywhere inside a `brain` directory and the size of its
+/// files. Transcripts sit a few levels down, where writing to one leaves the
+/// directories above it unchanged. Symlinks inside are not followed.
+fn directory_stamp(root: &Path, metadata: &fs::Metadata, resolved: String) -> Option<SourceStamp> {
+    /// Far beyond what one conversation holds.
+    const MAX_ENTRIES: usize = 10_000;
+
+    let mut modified = metadata.modified().ok()?;
+    let mut len = 0_u64;
+    let mut entries = 0;
+    let mut directories = std::collections::VecDeque::from([root.to_path_buf()]);
+    while let Some(directory) = directories.pop_front() {
+        // An entry that cannot be read must not reopen the answer every time.
+        let Ok(children) = fs::read_dir(directory) else {
+            continue;
+        };
+        let mut children: Vec<_> = children.flatten().map(|child| child.path()).collect();
+        // Sorted, so that reaching the limit gives the same stamp every time.
+        children.sort();
+        for child in children {
+            entries += 1;
+            if entries > MAX_ENTRIES {
+                directories.clear();
+                break;
+            }
+            // Windows refreshes the times in a directory listing only once a
+            // file is closed, so ask the file itself.
+            let Ok(metadata) = fs::symlink_metadata(&child) else {
+                continue;
+            };
+            modified = metadata
+                .modified()
+                .map_or(modified, |time| modified.max(time));
+            if metadata.is_dir() {
+                directories.push_back(child);
+            } else if metadata.is_file() {
+                len = len.saturating_add(metadata.len());
+            }
+        }
+    }
+    Some(SourceStamp {
+        path: resolved,
+        modified,
+        len,
+        change_counter: None,
+        sidecars: Vec::new(),
+    })
 }
 
 fn stored_artifact_matches_hash(entry: &ManifestSessionEntry) -> bool {
@@ -1803,12 +2383,7 @@ fn cached_manifest_session_entry(
     let path = sessions_dir.join(format!("{}.jsonl", file_name));
     let relative_path = to_relative_artifact_path(&path).ok()?;
     let contents = fs::read_to_string(&path).ok()?;
-    let artifact_hash = {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(contents.as_bytes());
-        Some(format!("sha256:{:x}", hasher.finalize()))
-    };
+    let artifact_hash = Some(artifact_hash(&contents));
     let step_count = contents.lines().filter(|l| !l.trim().is_empty()).count();
     Some(ManifestSessionEntry {
         session_id: session_id.to_string(),
@@ -1817,7 +2392,6 @@ fn cached_manifest_session_entry(
         step_count: i32::try_from(step_count).ok(),
         connection_fingerprint: connection_fingerprint.to_string(),
         artifact_hash,
-        desktop_rpc_cache: None,
         historical_rpc_reusable: false,
     })
 }
@@ -1929,9 +2503,9 @@ fn connections_from_candidates(
                 pid: candidate.pid,
                 port,
                 verify_peer: candidate.daemon_port.is_some(),
-                data_dir: "antigravity",
                 csrf_token: candidate.csrf_token.clone(),
                 fingerprint: format!("pid:{}:port:{}", candidate.pid, port),
+                data_dir: candidate.data_dir.clone(),
             };
             let reachable = if connection.verify_peer {
                 let body = serde_json::json!({ "uuid": "00000000-0000-0000-0000-000000000000" });
@@ -2240,7 +2814,18 @@ fn process_candidate(
         declared_port: extract_declared_port(command),
         daemon_port,
         csrf_token,
+        data_dir: server_data_dir(command),
     })
+}
+
+fn server_data_dir(command: &str) -> Option<PathBuf> {
+    let gemini_dir = match extract_flag_value(command, "--gemini_dir") {
+        Some(directory) => PathBuf::from(directory),
+        None => home_dir().ok()?.join(".gemini"),
+    };
+    // `ps` does not quote a path with spaces, so check what was read.
+    Some(gemini_dir.join(extract_flag_value(command, "--app_data_dir")?))
+        .filter(|directory| directory.is_dir())
 }
 
 fn valid_csrf_token(token: &str) -> bool {
@@ -2286,21 +2871,31 @@ fn extract_declared_port(command: &str) -> Option<u16> {
         .ok()
 }
 
+/// The value of `--flag value` or `--flag=value`. Windows quotes an argument with
+/// spaces, which can be the value or all of `--flag=value`.
 fn extract_flag_value(command: &str, flag: &str) -> Option<String> {
-    let compact = format!("{}=", flag);
-    if let Some(idx) = command.find(&compact) {
-        let rest = &command[idx + compact.len()..];
-        return rest
-            .split_whitespace()
-            .next()
-            .map(|value| value.to_string());
-    }
-
-    let idx = command.find(flag)?;
-    let rest = &command[idx + flag.len()..];
-    rest.split_whitespace()
-        .find(|value| !value.is_empty())
-        .map(|value| value.trim().to_string())
+    const QUOTES: [char; 2] = ['"', '\''];
+    command.match_indices(flag).find_map(|(start, _)| {
+        let before = command[..start].chars().next_back();
+        if before.is_some_and(|ch| !ch.is_whitespace() && !QUOTES.contains(&ch)) {
+            return None;
+        }
+        let rest = &command[start + flag.len()..];
+        let (value, attached) = match rest.strip_prefix('=') {
+            Some(value) => (value, true),
+            None if rest.starts_with(char::is_whitespace) => (rest.trim_start(), false),
+            None => return None,
+        };
+        let quoted =
+            |quote: char, value: &str| value.split_once(quote).map(|(value, _)| value.to_string());
+        if let Some(quote) = value.chars().next().filter(|ch| QUOTES.contains(ch)) {
+            return quoted(quote, &value[1..]);
+        }
+        if let Some(quote) = before.filter(|ch| attached && QUOTES.contains(ch)) {
+            return quoted(quote, value);
+        }
+        value.split_whitespace().next().map(str::to_string)
+    })
 }
 
 fn find_listening_ports(
@@ -2519,9 +3114,9 @@ fn probe_https_heartbeat(port: u16, csrf_token: &str, timeout: Duration) -> bool
         pid: 0,
         port,
         verify_peer: false,
-        data_dir: "antigravity",
         csrf_token: csrf_token.to_string(),
         fingerprint: format!("port:{port}"),
+        data_dir: None,
     };
     let body = serde_json::json!({ "uuid": "00000000-0000-0000-0000-000000000000" });
     https_rpc_request(&connection, "Heartbeat", &body, timeout)
@@ -2590,9 +3185,9 @@ fn https_identity_probe_request(
         pid: 0,
         port,
         verify_peer: false,
-        data_dir: "antigravity",
         csrf_token: csrf_token.to_string(),
         fingerprint: format!("port:{port}"),
+        data_dir: None,
     };
     let response = https_rpc_request(
         &connection,
@@ -2884,10 +3479,15 @@ fn run_command_output(
     Ok(output)
 }
 
+/// What each server lists, by connection fingerprint and session ID.
+type ListedSummaries = HashMap<String, HashMap<String, TrajectorySummary>>;
+
+/// The best summary of each session, and what every server lists by itself.
 fn list_trajectory_summaries_with_errors(
     connections: &[AntigravityConnection],
     rpc: &mut SyncRpc<'_>,
-) -> (Vec<TrajectorySummary>, Vec<anyhow::Error>) {
+) -> (Vec<TrajectorySummary>, ListedSummaries, Vec<anyhow::Error>) {
+    let mut listed = ListedSummaries::new();
     let mut merged: HashMap<String, TrajectorySummary> = HashMap::new();
     let mut errors = Vec::new();
 
@@ -2909,6 +3509,10 @@ fn list_trajectory_summaries_with_errors(
         };
 
         for summary in normalize_trajectory_summaries(&response, &connection.fingerprint) {
+            merge_summary(
+                listed.entry(connection.fingerprint.clone()).or_default(),
+                summary.clone(),
+            );
             merge_summary(&mut merged, summary);
         }
     }
@@ -2927,7 +3531,7 @@ fn list_trajectory_summaries_with_errors(
             })
             .then_with(|| left.session_id.cmp(&right.session_id))
     });
-    (values, errors)
+    (values, listed, errors)
 }
 
 fn merge_summary(merged: &mut HashMap<String, TrajectorySummary>, summary: TrajectorySummary) {
@@ -2939,72 +3543,25 @@ fn merge_summary(merged: &mut HashMap<String, TrajectorySummary>, summary: Traje
     }
 }
 
-fn scan_filesystem_session_candidates() -> Result<Vec<SessionCandidate>> {
-    let mut candidates: HashMap<String, SessionCandidate> = HashMap::new();
-
-    for root in antigravity_data_roots()? {
-        let brain_dir = root.join("brain");
-        let conversations_dir = root.join("conversations");
-
-        if brain_dir.exists() {
-            for entry in fs::read_dir(&brain_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-
-                let session_id = entry.file_name().to_string_lossy().to_string();
-                if session_id.trim().is_empty() || session_id == "tempmediaStorage" {
-                    continue;
-                }
-
-                let modified = latest_modified_in_dir(&path)?;
-                merge_candidate(
-                    &mut candidates,
-                    SessionCandidate {
-                        session_id,
-                        last_modified_ms: modified,
-                        artifact_path: None,
-                    },
-                );
-            }
-        }
-
-        if conversations_dir.exists() {
-            for entry in fs::read_dir(&conversations_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("pb") {
-                    continue;
-                }
-
-                let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                    continue;
-                };
-
-                let modified = file_modified_ms(&path)?;
-                merge_candidate(
-                    &mut candidates,
-                    SessionCandidate {
-                        session_id: stem.to_string(),
-                        last_modified_ms: modified,
-                        artifact_path: None,
-                    },
-                );
-            }
-        }
+impl LocalConversations {
+    fn encoded(&self) -> impl Iterator<Item = (&String, &EncodedConversation)> {
+        self.by_id
+            .iter()
+            .filter_map(|(id, conversation)| match conversation {
+                LocalConversation::Scanned => None,
+                LocalConversation::Encoded(conversation) => Some((id, conversation)),
+            })
     }
 
-    let mut values: Vec<SessionCandidate> = candidates.into_values().collect();
-    values.sort_by(|left, right| {
-        right
-            .last_modified_ms
-            .unwrap_or_default()
-            .cmp(&left.last_modified_ms.unwrap_or_default())
-            .then_with(|| left.session_id.cmp(&right.session_id))
-    });
-    Ok(values)
+    fn encoded_candidates(&self) -> Vec<SessionCandidate> {
+        self.encoded()
+            .map(|(id, conversation)| SessionCandidate {
+                session_id: id.clone(),
+                last_modified_ms: conversation.last_modified_ms,
+                artifact_path: None,
+            })
+            .collect()
+    }
 }
 
 fn merge_export_candidates(
@@ -3076,23 +3633,15 @@ fn merge_export_candidates(
             }
             Some(_) if attempted_ms == 0 => 2,
             Some(_) => 4,
-            None if previous
-                .is_none_or(|entry| entry.last_modified_ms != candidate.last_modified_ms) =>
+            None if attempted_ms == 0
+                && previous
+                    .is_none_or(|entry| entry.last_modified_ms != candidate.last_modified_ms) =>
             {
-                if attempted_ms == 0 {
-                    3
-                } else {
-                    4
-                }
+                3
             }
-            None if previous.is_some_and(|entry| !entry.historical_rpc_reusable) => 4,
-            None => 5,
+            None => 4,
         };
-        let attempt_order = if tier == 0 || tier == 5 {
-            0
-        } else {
-            attempted_ms
-        };
+        let attempt_order = if tier == 0 { 0 } else { attempted_ms };
         let summary_modified = summary
             .and_then(|summary| summary.last_modified_ms)
             .unwrap_or_default();
@@ -3128,27 +3677,22 @@ fn merge_candidate(target: &mut HashMap<String, SessionCandidate>, next: Session
     }
 }
 
-fn latest_modified_in_dir(path: &Path) -> Result<Option<i64>> {
-    let mut latest = file_modified_ms(path)?;
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        let modified = file_modified_ms(&entry.path())?;
-        if modified.unwrap_or_default() > latest.unwrap_or_default() {
-            latest = modified;
-        }
-    }
-    Ok(latest)
+/// A file's modification time, or the latest one directly inside a directory.
+fn modified_ms(path: &Path) -> Option<i64> {
+    let own = file_modified_ms(path);
+    let Ok(entries) = fs::read_dir(path) else {
+        return own;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| file_modified_ms(&entry.path()))
+        .chain(own)
+        .max()
 }
 
-fn file_modified_ms(path: &Path) -> Result<Option<i64>> {
-    let Ok(metadata) = fs::metadata(path) else {
-        return Ok(None);
-    };
-    let Ok(modified) = metadata.modified() else {
-        return Ok(None);
-    };
-    let datetime = chrono::DateTime::<chrono::Utc>::from(modified);
-    Ok(Some(datetime.timestamp_millis()))
+fn file_modified_ms(path: &Path) -> Option<i64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    Some(chrono::DateTime::<chrono::Utc>::from(modified).timestamp_millis())
 }
 
 fn find_summary_for_candidate<'a>(
@@ -3158,46 +3702,6 @@ fn find_summary_for_candidate<'a>(
     summaries
         .iter()
         .find(|summary| summary.session_id == session_id)
-}
-
-fn fetch_historical_session_artifact(
-    session_id: &str,
-    connections: &[AntigravityConnection],
-    candidate: &SessionCandidate,
-    budget: &mut TrajectoryEnrichmentBudget,
-    rpc: &mut SyncRpc<'_>,
-) -> Result<Option<ManifestSessionEntry>> {
-    let fallback_summary = TrajectorySummary {
-        session_id: session_id.to_string(),
-        last_modified_ms: candidate.last_modified_ms,
-        step_count: None,
-        idle: false,
-        connection_fingerprint: connections
-            .first()
-            .map(|connection| connection.fingerprint.clone())
-            .unwrap_or_default(),
-    };
-
-    if let Some(artifact) = fetch_session_artifact(&fallback_summary, connections, budget, rpc)? {
-        let path = write_session_artifact(
-            session_id,
-            &artifact.contents,
-            artifact.uses_file_mtime,
-            artifact.last_modified_ms,
-        )?;
-        return Ok(Some(ManifestSessionEntry {
-            session_id: session_id.to_string(),
-            artifact_path: to_relative_artifact_path(&path)?,
-            last_modified_ms: artifact.last_modified_ms,
-            step_count: artifact.step_count,
-            connection_fingerprint: fallback_summary.connection_fingerprint,
-            artifact_hash: artifact.artifact_hash,
-            desktop_rpc_cache: None,
-            historical_rpc_reusable: artifact.can_reuse_rpc,
-        }));
-    }
-
-    Ok(None)
 }
 
 #[cfg(test)]
@@ -4327,39 +4831,402 @@ fn normalize_trajectory_summaries(response: &Value, fingerprint: &str) -> Vec<Tr
         .collect()
 }
 
-fn fetch_session_artifact(
+/// What the servers said about one conversation.
+struct SessionAnswers<'a> {
+    /// An artifact without contents means the server found no usage.
+    artifacts: Vec<(&'a AntigravityConnection, SessionArtifact)>,
+    /// Fingerprints of the servers that have nothing more to say.
+    asked: BTreeSet<String>,
+    error: Option<anyhow::Error>,
+}
+
+impl<'a> SessionAnswers<'a> {
+    fn reusable(&self) -> impl Iterator<Item = &(&'a AntigravityConnection, SessionArtifact)> {
+        self.artifacts
+            .iter()
+            .filter(|(_, artifact)| artifact.can_reuse_rpc)
+    }
+
+    fn has_usage(&self) -> bool {
+        self.artifacts
+            .iter()
+            .any(|(_, artifact)| !artifact.contents.is_empty())
+    }
+
+    /// Whether every server gave an answer that will not improve.
+    fn is_final(&self) -> bool {
+        self.error.is_none() && self.reusable().count() == self.artifacts.len()
+    }
+
+    /// The histories with usage, those with the most reliable times first.
+    fn into_artifacts(self) -> Vec<SessionArtifact> {
+        let mut artifacts: Vec<_> = self
+            .artifacts
+            .into_iter()
+            .map(|(_, artifact)| artifact)
+            .filter(|artifact| !artifact.contents.is_empty())
+            .collect();
+        // The rest makes the result independent of who was asked first.
+        artifacts.sort_by(|left, right| {
+            let key =
+                |artifact: &SessionArtifact| (artifact.can_reuse_rpc, artifact.contents.len());
+            key(right)
+                .cmp(&key(left))
+                .then_with(|| left.contents.cmp(&right.contents))
+        });
+        artifacts
+    }
+}
+
+/// The summary for this server's own history. Another app may have changed its
+/// copy later, and that time would put undated usage on the wrong day.
+fn summary_of_server(
     summary: &TrajectorySummary,
-    connections: &[AntigravityConnection],
+    listed: &ListedSummaries,
+    server: &AntigravityConnection,
+    conversation: Option<&EncodedConversation>,
+) -> TrajectorySummary {
+    let own = listed
+        .get(&server.fingerprint)
+        .and_then(|sessions| sessions.get(&summary.session_id));
+    let own_copy_ms = || {
+        let directory = server.conversations_dir()?;
+        conversation?
+            .files()
+            .filter(|path| conversations_dir(path) == directory)
+            .filter_map(|path| modified_ms(path))
+            .max()
+    };
+    TrajectorySummary {
+        last_modified_ms: own
+            .and_then(|own| own.last_modified_ms)
+            .filter(|time| *time > 0)
+            .or_else(own_copy_ms)
+            .or(summary.last_modified_ms),
+        ..own.unwrap_or(summary).clone()
+    }
+}
+
+/// Ask these servers until their answers cover every copy of the conversation, as
+/// two apps can hold different histories of it. Without a local copy, the first
+/// usage is enough.
+fn fetch_session_answers<'a>(
+    summary: &TrajectorySummary,
+    listed: &ListedSummaries,
+    mut servers: Vec<&'a AntigravityConnection>,
+    conversation: Option<&EncodedConversation>,
     budget: &mut TrajectoryEnrichmentBudget,
     rpc: &mut SyncRpc<'_>,
-) -> Result<Option<SessionArtifact>> {
-    let preferred = connections
-        .iter()
-        .find(|connection| connection.fingerprint == summary.connection_fingerprint);
-
-    let mut ordered: Vec<&AntigravityConnection> = Vec::new();
-    if let Some(preferred_connection) = preferred {
-        ordered.push(preferred_connection);
+) -> SessionAnswers<'a> {
+    // Most conversations have one copy, which the server listing it usually holds.
+    if conversation.is_none_or(|found| found.sole_copy) {
+        servers.sort_by_key(|server| server.fingerprint != summary.connection_fingerprint);
     }
-    ordered.extend(
-        connections
-            .iter()
-            .filter(|connection| connection.fingerprint != summary.connection_fingerprint),
-    );
+    let mut answers = SessionAnswers {
+        artifacts: Vec::new(),
+        asked: BTreeSet::new(),
+        error: None,
+    };
+    for server in servers {
+        let enough = match conversation {
+            Some(found) => found
+                .paths
+                .iter()
+                .all(|path| found.is_covered(path, &answers, false)),
+            None => answers.has_usage(),
+        };
+        if enough {
+            break;
+        }
+        // Servers of one app read the same files.
+        let answered_by_its_app = server.data_dir.is_some()
+            && answers.reusable().any(|(other, artifact)| {
+                other.data_dir == server.data_dir && !artifact.contents.is_empty()
+            });
+        if answered_by_its_app {
+            answers.asked.insert(server.fingerprint.clone());
+            continue;
+        }
+        let own_summary = summary_of_server(summary, listed, server, conversation);
+        match try_fetch_session_artifact(&own_summary, server, budget, rpc) {
+            Ok(artifact) => {
+                if artifact.as_ref().is_none_or(|found| found.can_reuse_rpc) {
+                    answers.asked.insert(server.fingerprint.clone());
+                }
+                answers
+                    .artifacts
+                    .extend(artifact.map(|artifact| (server, artifact)));
+            }
+            Err(err) => answers.error = Some(err),
+        }
+    }
+    answers
+}
 
-    let mut last_error: Option<anyhow::Error> = None;
-    for connection in ordered {
-        match try_fetch_session_artifact(summary, connection, budget, rpc) {
-            Ok(Some(artifact)) => return Ok(Some(artifact)),
-            Ok(None) => {}
-            Err(err) => last_error = Some(err),
+/// How far the clock that dates an attempt may be ahead of the one that dates
+/// files.
+const CLOCK_TOLERANCE_MS: i64 = 60 * 60 * 1000;
+
+/// One `usage` row of an export, with what it takes from the lines around it.
+struct HistoryRow {
+    meta: Option<String>,
+    /// The time of its generation, for a row that does not have its own.
+    meta_time: Option<i64>,
+    usage: serde_json::Map<String, Value>,
+}
+
+impl HistoryRow {
+    /// Read an export. Rows without a time count as used at `fallback_ms`, which
+    /// each of them has to carry once the export is combined with another.
+    fn read_all(contents: &str, fallback_ms: i64) -> Vec<Self> {
+        let mut rows = Vec::new();
+        let mut meta: Option<(String, Value)> = None;
+        for line in contents.lines() {
+            let Ok(row) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if row.get("type").and_then(Value::as_str) != Some("usage") {
+                meta = Some((line.to_string(), row));
+                continue;
+            }
+            let Value::Object(mut usage) = row else {
+                continue;
+            };
+            let of_meta = |field: &str| meta.as_ref().and_then(|(_, meta)| meta.get(field));
+            let meta_time = of_meta("timestamp")
+                .and_then(parse_timestamp_value)
+                .filter(|_| time_of(&usage, "timestamp").is_none());
+            // Only a row's own time is authoritative, so any other stays apart.
+            if time_of(&usage, "timestamp").is_none()
+                && time_of(&usage, "fallbackTimestamp").is_none()
+            {
+                let time = meta_time.unwrap_or(fallback_ms);
+                usage.insert("fallbackTimestamp".into(), time.into());
+            }
+            // Early exports counted reasoning as output. State the current form in
+            // the row, as it can end up below the `session_meta` of another.
+            let is_v2 = |value: Option<&Value>| value.and_then(Value::as_u64) == Some(2);
+            if !is_v2(usage.get("v")) {
+                let response = usage
+                    .remove("responseOutputTokens")
+                    .filter(|tokens| !tokens.is_null());
+                let output = match &response {
+                    Some(tokens) => to_safe_i64(Some(tokens)),
+                    None if is_v2(of_meta("version")) => to_safe_i64(usage.get("output")),
+                    None => to_safe_i64(usage.get("output"))
+                        .saturating_sub(to_safe_i64(usage.get("reasoning")))
+                        .max(0),
+                };
+                usage.insert("output".into(), output.into());
+                usage.insert("v".into(), 2.into());
+            }
+            if usage.get("modelId").is_none_or(Value::is_null) {
+                if let Some(model) = of_meta("modelId") {
+                    usage.insert("modelId".into(), model.clone());
+                }
+            }
+            rows.push(Self {
+                meta: meta.as_ref().map(|(line, _)| line.clone()),
+                meta_time,
+                usage,
+            });
+        }
+        rows
+    }
+
+    fn id(&self, field: &str) -> Option<&str> {
+        let id = self.usage.get(field)?.as_str()?;
+        (!id.trim().is_empty()).then_some(id)
+    }
+
+    /// The model and tokens, which two copies of an attempt have in common.
+    fn attempt(&self) -> (String, [i64; 5]) {
+        let model = self.usage.get("modelId").and_then(Value::as_str);
+        (
+            model.unwrap_or_default().to_string(),
+            ["input", "output", "cacheRead", "cacheWrite", "reasoning"]
+                .map(|field| to_safe_i64(self.usage.get(field))),
+        )
+    }
+
+    /// Whether two rows with the same model and tokens can be one attempt. An
+    /// export may lack an ID or a time that another has.
+    fn can_be(&self, other: &Self) -> bool {
+        let agree = |left: Option<&str>, right: Option<&str>| {
+            left.is_none() || right.is_none() || left == right
+        };
+        let time = |row: &Self| time_of(&row.usage, "timestamp").or(row.meta_time);
+        // A fallback is when the export last changed, so the attempt is not newer.
+        let not_after = |dated: i64, undated: &Self| {
+            time_of(&undated.usage, "fallbackTimestamp")
+                .is_none_or(|fallback| dated <= fallback.saturating_add(CLOCK_TOLERANCE_MS))
+        };
+        agree(self.id("responseId"), other.id("responseId"))
+            && agree(self.id("messageId"), other.id("messageId"))
+            && match (time(self), time(other)) {
+                (Some(left), Some(right)) => left == right,
+                (Some(dated), None) => not_after(dated, other),
+                (None, Some(dated)) => not_after(dated, self),
+                (None, None) => true,
+            }
+    }
+
+    /// Take over what the other copy of this attempt knows in addition.
+    fn complete_from(&mut self, other: Self) {
+        for field in ["responseId", "messageId"] {
+            if self.id(field).is_none() {
+                if let Some(id) = other.id(field) {
+                    self.usage.insert(field.into(), id.into());
+                }
+            }
+        }
+        if time_of(&self.usage, "timestamp").is_none() {
+            if let Some(time) = time_of(&other.usage, "timestamp") {
+                self.usage.insert("timestamp".into(), time.into());
+            }
+        }
+        self.meta_time = self.meta_time.or(other.meta_time);
+        let fallback = self.meta_time.or_else(|| {
+            [&self.usage, &other.usage]
+                .into_iter()
+                .filter_map(|usage| time_of(usage, "fallbackTimestamp"))
+                .min()
+        });
+        match fallback.filter(|_| time_of(&self.usage, "timestamp").is_none()) {
+            Some(time) => self.usage.insert("fallbackTimestamp".into(), time.into()),
+            None => self.usage.remove("fallbackTimestamp"),
+        };
+    }
+}
+
+fn time_of(usage: &serde_json::Map<String, Value>, field: &str) -> Option<i64> {
+    usage.get(field).and_then(parse_timestamp_value)
+}
+
+/// The stored export and its modification time, unless it is damaged.
+fn reusable_export(
+    session_id: &str,
+    previous: Option<&ManifestSessionEntry>,
+) -> Option<(String, i64)> {
+    if !previous.is_none_or(stored_artifact_matches_hash) {
+        return None;
+    }
+    let file = open_cached_artifact(session_id)?;
+    let modified = file.get_ref().metadata().ok()?.modified().ok()?;
+    let modified_ms = chrono::DateTime::<chrono::Utc>::from(modified).timestamp_millis();
+    Some((std::io::read_to_string(file).ok()?, modified_ms))
+}
+
+/// Combine different histories of one conversation, counting the attempts they
+/// share once. Where both describe an attempt, the earlier one in the list wins.
+fn merge_histories(
+    artifacts: Vec<SessionArtifact>,
+    export: Option<(String, i64)>,
+) -> Result<Option<SessionArtifact>> {
+    let mut artifacts = artifacts.into_iter();
+    let Some(mut merged) = artifacts.next() else {
+        return Ok(None);
+    };
+    let others: Vec<SessionArtifact> = artifacts.collect();
+    if others.is_empty() && export.is_none() {
+        return Ok(Some(merged));
+    }
+
+    let fallback_ms = |artifact: &SessionArtifact| {
+        artifact
+            .last_modified_ms
+            .filter(|time| *time > 0)
+            .or(export.as_ref().map(|(_, modified_ms)| *modified_ms))
+            .unwrap_or_else(|| unix_now_ms() as i64)
+    };
+    let mut rows = HistoryRow::read_all(&merged.contents, fallback_ms(&merged));
+    for other in &others {
+        let other = HistoryRow::read_all(&other.contents, fallback_ms(other));
+        rows = combine_rows(rows, other);
+    }
+    if let Some((contents, modified_ms)) = &export {
+        rows = combine_rows(rows, HistoryRow::read_all(contents, *modified_ms));
+    }
+
+    merged.contents.clear();
+    let mut last_meta = None;
+    for row in rows {
+        if let Some(meta) = row.meta.filter(|meta| last_meta.as_ref() != Some(meta)) {
+            merged.contents.push_str(&meta);
+            merged.contents.push('\n');
+            last_meta = Some(meta);
+        }
+        merged
+            .contents
+            .push_str(&serde_json::to_string(&row.usage)?);
+        merged.contents.push('\n');
+    }
+    merged.uses_file_mtime = false;
+    merged.artifact_hash = Some(artifact_hash(&merged.contents));
+    Ok(Some(merged))
+}
+
+fn combine_rows(mut rows: Vec<HistoryRow>, others: Vec<HistoryRow>) -> Vec<HistoryRow> {
+    let mut by_id: HashMap<(&str, String), usize> = HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        for field in ["responseId", "messageId"] {
+            if let Some(id) = row.id(field) {
+                by_id.entry((field, id.to_string())).or_insert(index);
+            }
+        }
+    }
+    let mut paired = vec![false; rows.len()];
+    let mut unpaired: Vec<Option<HistoryRow>> = Vec::new();
+    // An ID settles which attempt a row is.
+    for other in others {
+        let known = ["responseId", "messageId"]
+            .into_iter()
+            .find_map(|field| by_id.get(&(field, other.id(field)?.to_string())).copied());
+        match known {
+            Some(index) => {
+                paired[index] = true;
+                rows[index].complete_from(other);
+            }
+            None => unpaired.push(Some(other)),
         }
     }
 
-    if let Some(err) = last_error {
-        return Err(err);
+    // Any other row matches one with the same tokens that it does not contradict.
+    let mut buckets: HashMap<_, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (index, row) in rows.iter().enumerate().filter(|(index, _)| !paired[*index]) {
+        buckets.entry(row.attempt()).or_default().0.push(index);
     }
-    Ok(None)
+    for (index, other) in unpaired.iter().enumerate() {
+        if let Some(other) = other {
+            if let Some(bucket) = buckets.get_mut(&other.attempt()) {
+                bucket.1.push(index);
+            }
+        }
+    }
+    let undated =
+        |row: &HistoryRow| time_of(&row.usage, "timestamp").is_none() && row.meta_time.is_none();
+    for (mut left, mut right) in buckets.into_values() {
+        // Rows with a time go first, so that equal times find each other.
+        left.sort_by_key(|index| undated(&rows[*index]));
+        right.sort_by_key(|index| unpaired[*index].as_ref().is_none_or(undated));
+        let partners = tm_core::match_in_order(left.len(), right.len(), |row, other| {
+            unpaired[right[other]]
+                .as_ref()
+                .is_some_and(|other| rows[left[row]].can_be(other))
+        });
+        for (row, partner) in left.into_iter().zip(partners) {
+            if let Some(other) = partner.and_then(|partner| unpaired[right[partner]].take()) {
+                rows[row].complete_from(other);
+            }
+        }
+    }
+    rows.extend(unpaired.into_iter().flatten());
+    rows
+}
+
+fn artifact_hash(contents: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sha256:{:x}", Sha256::digest(contents.as_bytes()))
 }
 
 /// Budget and per-connection circuit breaker for the OPTIONAL
@@ -4645,8 +5512,15 @@ fn try_fetch_session_artifact(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let empty = || SessionArtifact {
+        contents: String::new(),
+        uses_file_mtime: false,
+        can_reuse_rpc: true,
+        last_modified_ms: summary.last_modified_ms,
+        artifact_hash: None,
+    };
     if metadata.is_empty() {
-        return Ok(None);
+        return Ok(Some(empty()));
     }
 
     let mut enrichment_failed = false;
@@ -4683,23 +5557,17 @@ fn try_fetch_session_artifact(
         &usage_timestamps,
     )?;
     if lines.is_empty() {
-        return Ok(None);
+        return Ok(Some(empty()));
     }
 
     let contents = format!("{}\n", lines.join("\n"));
-    let artifact_hash = {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(contents.as_bytes());
-        Some(format!("sha256:{:x}", hasher.finalize()))
-    };
+    let artifact_hash = Some(artifact_hash(&contents));
 
     Ok(Some(SessionArtifact {
         contents,
         uses_file_mtime,
         can_reuse_rpc: !enrichment_failed,
         last_modified_ms: summary.last_modified_ms,
-        step_count: summary.step_count,
         artifact_hash,
     }))
 }
@@ -5174,10 +6042,9 @@ mod tests {
                 step_count: Some(2),
                 connection_fingerprint: "pid:1:port:1234".to_string(),
                 artifact_hash: Some("sha256:abc".to_string()),
-                desktop_rpc_cache: None,
                 historical_rpc_reusable: false,
             }],
-            last_attempted_ms: BTreeMap::new(),
+            ..Default::default()
         }
     }
 
@@ -5463,6 +6330,31 @@ mod tests {
             ),
             Some("4321".to_string())
         );
+    }
+
+    #[test]
+    fn extract_flag_value_reads_quoted_values() {
+        let expected = Some(r"C:\Users\Jane Doe\.gemini".to_string());
+        for argument in [
+            r#"--gemini_dir "C:\Users\Jane Doe\.gemini""#,
+            r#"--gemini_dir="C:\Users\Jane Doe\.gemini""#,
+            r#""--gemini_dir=C:\Users\Jane Doe\.gemini""#,
+            r"--gemini_dir 'C:\Users\Jane Doe\.gemini'",
+            r"--gemini_dir='C:\Users\Jane Doe\.gemini'",
+        ] {
+            let command = format!(r#""C:\Program Files\ls.exe" {argument} --app_data_dir "a b""#);
+            assert_eq!(extract_flag_value(&command, "--gemini_dir"), expected);
+            let app = extract_flag_value(&command, "--app_data_dir");
+            assert_eq!(app.as_deref(), Some("a b"), "{argument}");
+        }
+        for command in [
+            "ls --gemini_dir",
+            "ls --gemini_dir \"cut off",
+            "ls --gemini_dir_uri=x",
+            "ls --no--gemini_dir x",
+        ] {
+            assert_eq!(extract_flag_value(command, "--gemini_dir"), None);
+        }
     }
 
     #[test]
@@ -5989,6 +6881,7 @@ mod tests {
                 declared_port: None,
                 daemon_port: Some(port),
                 csrf_token: "fixture-token".into(),
+                data_dir: None,
             }],
             false,
             None,
@@ -6110,9 +7003,9 @@ mod tests {
             pid: std::process::id(),
             port,
             verify_peer: true,
-            data_dir: "antigravity",
             csrf_token: "fixture-token".into(),
             fingerprint: "fixture".into(),
+            data_dir: None,
         };
         let mut rpc = SyncRpc::default();
         for n in 1..=3 {
@@ -6145,9 +7038,9 @@ mod tests {
             pid: i32::MAX as u32,
             port,
             verify_peer: true,
-            data_dir: "antigravity",
             csrf_token: "fixture-token".into(),
             fingerprint: "fixture".into(),
+            data_dir: None,
         };
         assert!(rpc_request_plain_http(
             &connection,
@@ -6200,6 +7093,7 @@ mod tests {
             declared_port: Some(4242),
             daemon_port: None,
             csrf_token: "token".to_string(),
+            data_dir: None,
         };
 
         assert_eq!(candidate_probe_ports(&candidate, Vec::new()), vec![4242]);
@@ -6616,7 +7510,6 @@ mod tests {
                 step_count: None,
                 connection_fingerprint: "pid:1:port:1111".to_string(),
                 artifact_hash: None,
-                desktop_rpc_cache: None,
                 historical_rpc_reusable: false,
             }],
             ..AntigravityManifest::default()
@@ -6629,7 +7522,6 @@ mod tests {
                 step_count: None,
                 connection_fingerprint: "pid:1:port:1111".to_string(),
                 artifact_hash: None,
-                desktop_rpc_cache: None,
                 historical_rpc_reusable: false,
             }],
             ..AntigravityManifest::default()
@@ -6664,7 +7556,6 @@ mod tests {
             step_count: None,
             connection_fingerprint: "pid:1:port:1111".to_string(),
             artifact_hash: None,
-            desktop_rpc_cache: None,
             historical_rpc_reusable: false,
         };
 
@@ -6784,18 +7675,29 @@ mod tests {
         std::fs::create_dir_all(backup_root.join("conversations")).unwrap();
         std::fs::write(backup_root.join("conversations/session-f.pb"), b"pb").unwrap();
 
-        let candidates = scan_filesystem_session_candidates().unwrap();
-        let ids: Vec<String> = candidates
-            .into_iter()
-            .map(|candidate| candidate.session_id)
-            .collect();
-        assert!(ids.contains(&"session-a".to_string()));
-        assert!(ids.contains(&"session-b".to_string()));
-        assert!(ids.contains(&"session-c".to_string()));
-        assert!(ids.contains(&"session-d".to_string()));
-        assert!(ids.contains(&"session-e".to_string()));
-        assert!(ids.contains(&"session-f".to_string()));
-        assert!(!ids.contains(&"tempmediaStorage".to_string()));
+        // The scanner does not read databases from this directory.
+        write_conversation_database(
+            &backup_root.join("conversations/session-g.db"),
+            &[readable_generation()],
+        );
+
+        let local = inspect_local_conversations(&AntigravityManifest::default(), 0).unwrap();
+        let ids: Vec<&str> = local.by_id.keys().map(String::as_str).collect();
+        assert_eq!(
+            ids,
+            [
+                "session-a",
+                "session-b",
+                "session-c",
+                "session-d",
+                "session-e",
+                "session-f"
+            ]
+        );
+        assert!(local
+            .by_id
+            .values()
+            .all(|conversation| matches!(conversation, LocalConversation::Encoded(_))));
     }
 
     #[test]
@@ -6944,9 +7846,9 @@ mod tests {
             pid: std::process::id(),
             port,
             verify_peer: false,
-            data_dir: "antigravity",
             csrf_token: String::new(),
             fingerprint: format!("http-status-fixture:{port}"),
+            data_dir: None,
         };
         let result = rpc_request(&connection, method, request);
         assert_eq!(
@@ -7059,9 +7961,9 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
-            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
+            data_dir: None,
         };
 
         // Errors either way -- there is no real TLS server behind the counter.
@@ -7088,9 +7990,9 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
-            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
+            data_dir: None,
         };
 
         rpc_request(&connection, "X", &serde_json::json!({})).unwrap();
@@ -7123,9 +8025,9 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
-            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
+            data_dir: None,
         };
 
         let error = rt
@@ -7267,183 +8169,1429 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
-            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
+            data_dir: None,
+        }
+    }
+
+    /// A server of the app that keeps its data in `~/.gemini/<surface>`.
+    fn app_server(port: u16, surface: &str) -> AntigravityConnection {
+        AntigravityConnection {
+            fingerprint: format!("{surface}:port:{port}"),
+            data_dir: Some(home_dir().unwrap().join(".gemini").join(surface)),
+            ..enrichment_test_connection(port)
+        }
+    }
+
+    type History = Arc<Mutex<Vec<(&'static str, u64)>>>;
+
+    /// An app's server that lists the conversation `shared` and answers with the
+    /// response IDs and input tokens in `history`.
+    fn serve_history(
+        surface: &str,
+        history: &[(&'static str, u64)],
+        last_modified: u64,
+    ) -> (AntigravityConnection, History, Arc<Mutex<Vec<String>>>) {
+        let history = Arc::new(Mutex::new(history.to_vec()));
+        let served = history.clone();
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((
+                200,
+                serde_json::json!({"cascadeTrajectories": [
+                    {"cascadeId": "shared", "lastModifiedTime": last_modified}
+                ]})
+                .to_string(),
+            )),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                let turns: Vec<Value> = served
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(id, input)| {
+                        serde_json::json!({"chatModel": {
+                            "responseModel": "gemini-3.7-flash",
+                            "retryInfos": [{"usage": {
+                                "inputTokens": input,
+                                "createdAt": 1700000000000_i64,
+                                "responseId": id,
+                            }}]
+                        }})
+                    })
+                    .collect();
+                let body = serde_json::json!({ "generatorMetadata": turns });
+                Some((200, body.to_string()))
+            }
+            _ => None,
+        });
+        (app_server(port, surface), history, seen)
+    }
+
+    /// The response IDs in the export of `shared`.
+    fn exported_responses() -> BTreeSet<String> {
+        let rows: Vec<String> = open_cached_artifact("shared")
+            .into_iter()
+            .flat_map(cached_artifact_usage_lines)
+            .map(|row| row["responseId"].as_str().unwrap().to_string())
+            .collect();
+        let responses: BTreeSet<String> = rows.iter().cloned().collect();
+        assert_eq!(rows.len(), responses.len(), "{rows:?}");
+        responses
+    }
+
+    fn responses(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn sync_from(connections: &[&AntigravityConnection]) -> usize {
+        let connections: Vec<_> = connections.iter().copied().cloned().collect();
+        let mut discoveries = 0;
+        let result = sync_antigravity_cache_with_discovery(true, None, |_| {
+            discoveries += 1;
+            Ok(connections)
+        });
+        assert!(result.synced && !result.partial, "{result:?}");
+        discoveries
+    }
+
+    /// One generation with 20 input and 5 output tokens.
+    fn readable_generation() -> Vec<u8> {
+        let usage = [0x10, 20, 0x18, 5];
+        let mut chat_model = vec![0x22, usage.len() as u8];
+        chat_model.extend(usage);
+        let mut generation = vec![0x0a, chat_model.len() as u8];
+        generation.extend(chat_model);
+        generation
+    }
+
+    fn write_conversation_database(path: &Path, generations: &[Vec<u8>]) -> rusqlite::Connection {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let connection = rusqlite::Connection::open(path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS gen_metadata (idx integer, data blob, size integer)",
+            )
+            .unwrap();
+        for generation in generations {
+            connection
+                .execute(
+                    "INSERT INTO gen_metadata VALUES ((SELECT count(*) FROM gen_metadata), ?1, 0)",
+                    [generation],
+                )
+                .unwrap();
+        }
+        connection
+    }
+
+    /// How the manifest names a database, with the separators of the platform.
+    fn manifest_key(path: &Path) -> String {
+        let path: PathBuf = path.components().collect();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn metadata_requests(seen: &Mutex<Vec<String>>) -> usize {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|method| *method == "GetCascadeTrajectoryGeneratorMetadata")
+            .count()
+    }
+
+    /// Sync as the command does. Returns how often it looked for a language
+    /// server and how many conversations it requested.
+    fn sync_and_count(
+        connections: &[AntigravityConnection],
+        seen: &Mutex<Vec<String>>,
+    ) -> (usize, usize) {
+        seen.lock().unwrap().clear();
+        let mut discoveries = 0;
+        let result = sync_antigravity_cache_with_discovery(true, None, |_| {
+            discoveries += 1;
+            Ok(connections.to_vec())
+        });
+        assert!(result.synced && !result.partial, "{result:?}");
+        assert_eq!(result.up_to_date, discoveries == 0);
+        (discoveries, metadata_requests(seen))
+    }
+
+    fn cached_input(session_id: &str) -> Option<u64> {
+        cached_artifact_usage_lines(open_cached_artifact(session_id)?).next()?["input"].as_u64()
+    }
+
+    #[test]
+    #[serial]
+    fn readable_databases_never_start_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let conversations = temp.path().join(".gemini/antigravity/conversations");
+        write_conversation_database(&conversations.join("idle.db"), &[readable_generation()]);
+        write_conversation_database(&conversations.join("empty.db"), &[]);
+        let active =
+            write_conversation_database(&conversations.join("active.db"), &[readable_generation()]);
+        active.pragma_update(None, "journal_mode", "wal").unwrap();
+        active
+            .execute(
+                "INSERT INTO gen_metadata VALUES (1, ?1, 0)",
+                [readable_generation()],
+            )
+            .unwrap();
+        assert!(
+            fs::metadata(conversations.join("active.db-wal"))
+                .unwrap()
+                .len()
+                > 0
+        );
+        // What is left of an older export and its plan files changes nothing.
+        fs::write(conversations.join("idle.pb"), b"older").unwrap();
+        fs::create_dir_all(temp.path().join(".gemini/antigravity/brain/idle")).unwrap();
+        #[cfg(unix)]
+        {
+            let target = temp.path().join("elsewhere/linked.db");
+            write_conversation_database(&target, &[readable_generation()]);
+            std::os::unix::fs::symlink(&target, conversations.join("linked.db")).unwrap();
+        }
+
+        let artifact = write_session_artifact("idle", "{}\n", false, None).unwrap();
+        let mut manifest = sample_manifest();
+        manifest.sessions[0].session_id = "idle".to_string();
+        manifest.sessions[0].artifact_path = to_relative_artifact_path(&artifact).unwrap();
+        save_antigravity_manifest(&manifest).unwrap();
+        let saved = fs::read(get_antigravity_manifest_path().unwrap()).unwrap();
+
+        for _restart in 0..2 {
+            let result = sync_antigravity_cache_with_discovery(true, None, |_| {
+                panic!("looked for a language server")
+            });
+            assert!(result.synced && result.up_to_date, "{result:?}");
+        }
+        assert_eq!(fs::read_to_string(&artifact).unwrap(), "{}\n");
+        assert_eq!(
+            fs::read(get_antigravity_manifest_path().unwrap()).unwrap(),
+            saved
+        );
+
+        // Another conversation that needs RPC must not pull these in, even
+        // while the server lists them.
+        fs::write(conversations.join("encoded.pb"), b"encoded").unwrap();
+        let summaries: Vec<Value> = ["idle", "empty", "active", "encoded"]
+            .iter()
+            .map(|id| serde_json::json!({"cascadeId": id, "lastModifiedTime": 1700000000000_i64}))
+            .collect();
+        let summaries = serde_json::json!({ "cascadeTrajectories": summaries }).to_string();
+        let (port, seen) = serve_rpc_requests(move |method, request| match method {
+            "GetAllCascadeTrajectories" => Some((200, summaries.clone())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                assert_eq!(request["cascadeId"], "encoded");
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(fs::read_to_string(&artifact).unwrap(), "{}\n");
+    }
+
+    #[test]
+    #[serial]
+    fn encoded_conversations_are_requested_once_per_file_change() {
+        use std::sync::atomic::AtomicU64;
+
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let conversations = temp.path().join(".gemini/antigravity/conversations");
+        let database = conversations.join("database.db");
+        drop(write_conversation_database(&database, &[vec![0xff; 64]]));
+        let export = conversations.join("export.pb");
+        fs::write(&export, b"first").unwrap();
+
+        let listed = Arc::new(AtomicBool::new(true));
+        let unavailable = Arc::new(AtomicBool::new(false));
+        let input = Arc::new(AtomicU64::new(10));
+        let (rpc_listed, rpc_unavailable, rpc_input) =
+            (listed.clone(), unavailable.clone(), input.clone());
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => {
+                let summaries = if rpc_listed.load(Ordering::SeqCst) {
+                    serde_json::json!([
+                        {"cascadeId": "export", "lastModifiedTime": 1700000000000_i64},
+                        {"cascadeId": "database", "lastModifiedTime": 1700000000000_i64},
+                    ])
+                } else {
+                    serde_json::json!([])
+                };
+                Some((
+                    200,
+                    serde_json::json!({ "cascadeTrajectories": summaries }).to_string(),
+                ))
+            }
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                if rpc_unavailable.load(Ordering::SeqCst) {
+                    return Some((503, r#"{"message":"unavailable"}"#.to_string()));
+                }
+                let input = rpc_input.load(Ordering::SeqCst);
+                Some((200, timestamped_test_metadata(input, 5)))
+            }
+            _ => None,
+        });
+        let connection = enrichment_test_connection(port);
+        let restarted = AntigravityConnection {
+            fingerprint: format!("pid:2:port:{port}"),
+            ..connection.clone()
+        };
+        let sync = || sync_and_count(std::slice::from_ref(&connection), &seen);
+
+        assert_eq!(sync(), (1, 2));
+        assert_eq!(sync(), (0, 0));
+        // Neither a restarted server nor one that stopped or started listing
+        // the conversations is a reason to ask again.
+        for listing in [false, true, false, true] {
+            listed.store(listing, Ordering::SeqCst);
+            seen.lock().unwrap().clear();
+            let result =
+                sync_antigravity_cache_with_connections(std::slice::from_ref(&restarted), true);
+            assert!(result.synced && !result.partial, "{result:?}");
+            assert_eq!(metadata_requests(&seen), 0, "listed={listing}");
+            assert_eq!(result.retained_sessions, 2);
+        }
+
+        input.store(11, Ordering::SeqCst);
+        fs::write(&export, b"second export").unwrap();
+        assert_eq!(sync(), (1, 1));
+        assert_eq!(cached_input("export"), Some(11));
+        assert_eq!(cached_input("database"), Some(10));
+
+        // The main file does not show what its WAL holds.
+        input.store(12, Ordering::SeqCst);
+        let wal = conversations.join("database.db-wal");
+        fs::write(&wal, b"pending write").unwrap();
+        assert_eq!(sync(), (1, 1));
+        assert_eq!(cached_input("database"), Some(12));
+        // It can stay that way for as long as a writer keeps it open.
+        assert_eq!(sync(), (0, 0));
+        fs::write(&wal, b"another pending write").unwrap();
+        assert_eq!(sync(), (1, 1));
+        assert_eq!(sync(), (0, 0));
+        fs::remove_file(&wal).unwrap();
+        assert_eq!(sync(), (1, 1));
+        assert_eq!(sync(), (0, 0));
+
+        // A failed request keeps the last export and is tried again.
+        unavailable.store(true, Ordering::SeqCst);
+        fs::write(&export, b"the third export").unwrap();
+        let failed =
+            sync_antigravity_cache_with_connections(std::slice::from_ref(&connection), true);
+        assert!(failed.partial, "{failed:?}");
+        assert_eq!(cached_input("export"), Some(11));
+        unavailable.store(false, Ordering::SeqCst);
+        assert_eq!(sync(), (1, 1));
+        assert_eq!(cached_input("export"), Some(12));
+
+        // So is a cached export that no longer holds what was written.
+        let manifest = load_antigravity_manifest().unwrap();
+        let entry = manifest
+            .sessions
+            .iter()
+            .find(|entry| entry.session_id == "export")
+            .unwrap();
+        let artifact = resolve_cache_relative_artifact_path(&entry.artifact_path).unwrap();
+        let cached = fs::read(&artifact).unwrap();
+        fs::write(&artifact, vec![b'x'; cached.len()]).unwrap();
+        assert_eq!(sync(), (1, 1));
+        assert_eq!(fs::read(&artifact).unwrap(), cached);
+        #[cfg(unix)]
+        {
+            let target = temp.path().join("export.jsonl");
+            fs::rename(&artifact, &target).unwrap();
+            std::os::unix::fs::symlink(&target, &artifact).unwrap();
+            assert_eq!(sync(), (1, 1));
+            assert!(fs::symlink_metadata(&artifact).unwrap().is_file());
+        }
+
+        // Once the database decodes, its export is no longer kept current.
+        write_conversation_database(&database, &[readable_generation()]);
+        assert_eq!(sync(), (0, 0));
+        assert_eq!(cached_input("database"), Some(12));
+    }
+
+    #[test]
+    #[serial]
+    fn conversations_without_usage_are_not_requested_again_until_they_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let root = temp.path().join(".gemini/antigravity");
+        let export = root.join("conversations/empty.pb");
+        fs::create_dir_all(root.join("conversations")).unwrap();
+        fs::create_dir_all(root.join("brain/deleted")).unwrap();
+        fs::write(&export, b"first").unwrap();
+        let (port, seen) = serve_rpc_requests(move |method, request| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" if request["cascadeId"] == "empty" => {
+                Some((200, r#"{"generatorMetadata":[]}"#.into()))
+            }
+            "GetCascadeTrajectoryGeneratorMetadata" => Some((
+                404,
+                r#"{"code":"not_found","message":"not_found: trajectory not found"}"#.into(),
+            )),
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+
+        assert_eq!(sync_and_count(&connections, &seen), (1, 2));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert!(load_antigravity_manifest().unwrap().sessions.is_empty());
+        fs::write(&export, b"second export").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+
+        // An older export stays, in whatever state, without reopening the answer.
+        let artifact = write_session_artifact("empty", "{}\n", false, None).unwrap();
+        let mut manifest = load_antigravity_manifest().unwrap();
+        manifest.sessions = sample_manifest().sessions;
+        manifest.sessions[0].session_id = "empty".to_string();
+        manifest.sessions[0].artifact_path = to_relative_artifact_path(&artifact).unwrap();
+        save_antigravity_manifest(&manifest).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        fs::write(&export, b"the third export").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(fs::read_to_string(&artifact).unwrap(), "{}\n");
+        assert_eq!(load_antigravity_manifest().unwrap().sessions.len(), 1);
+
+        // Another app's server may know a file this one does not, so the sync
+        // keeps looking for one without asking the same server again.
+        let unknown = root.join("conversations/unknown.pb");
+        fs::write(&unknown, b"unknown").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (1, 0));
+        fs::write(&unknown, b"still unknown").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (1, 0));
+        let [first] = connections;
+        let second = AntigravityConnection {
+            pid: 2,
+            fingerprint: format!("pid:2:port:{port}"),
+            ..first.clone()
+        };
+        let both = [first, second];
+        assert_eq!(sync_and_count(&both, &seen), (1, 1), "only the new one");
+        assert_eq!(sync_and_count(&both, &seen), (1, 0));
+    }
+
+    #[test]
+    #[serial]
+    fn an_answer_with_usage_replaces_one_without() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let export = temp
+            .path()
+            .join(".gemini/antigravity/conversations/export.pb");
+        fs::create_dir_all(export.parent().unwrap()).unwrap();
+        fs::write(&export, b"first").unwrap();
+        let used = Arc::new(AtomicBool::new(false));
+        let rpc_used = used.clone();
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" if rpc_used.load(Ordering::SeqCst) => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, r#"{"generatorMetadata":[]}"#.into()))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        used.store(true, Ordering::SeqCst);
+        fs::write(&export, b"second export").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(cached_input("export"), Some(10));
+
+        // The usage it holds now is checked again.
+        let manifest = load_antigravity_manifest().unwrap();
+        let artifact =
+            resolve_cache_relative_artifact_path(&manifest.sessions[0].artifact_path).unwrap();
+        fs::write(artifact, b"damaged").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(cached_input("export"), Some(10));
+    }
+
+    #[test]
+    #[serial]
+    fn brain_changes_request_an_encoded_conversation_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let root = temp.path().join(".gemini/antigravity");
+        fs::create_dir_all(root.join("conversations")).unwrap();
+        fs::write(root.join("conversations/export.pb"), b"export").unwrap();
+        let transcripts = ["export", "leftover"].map(|id| {
+            let logs = root.join("brain").join(id).join(".system_generated/logs");
+            fs::create_dir_all(&logs).unwrap();
+            fs::write(logs.join("transcript.jsonl"), b"{}\n").unwrap();
+            logs.join("transcript.jsonl")
+        });
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        assert_eq!(sync_and_count(&connections, &seen), (1, 2));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        for transcript in &transcripts {
+            let mut file = fs::File::options().append(true).open(transcript).unwrap();
+            file.write_all(b"{}\n").unwrap();
+            drop(file);
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        }
+
+        #[cfg(unix)]
+        {
+            // A link, even to its own parent, counts as itself.
+            let outside = temp.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            let brain = root.join("brain/export");
+            std::os::unix::fs::symlink(&outside, brain.join("outside")).unwrap();
+            std::os::unix::fs::symlink(&brain, brain.join("loop")).unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+            fs::write(outside.join("unrelated"), b"unrelated").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0));
         }
     }
 
     #[test]
     #[serial]
-    fn desktop_sync_only_reuses_verified_idle_exports() {
-        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-        use std::sync::Arc;
-
-        let pid = std::process::id();
-        let pid_arg = pid.to_string();
-        let (program, args) = peer_ownership_query(&pid_arg);
-        if run_command_output(program, &args, None).is_err_and(|error| is_command_not_found(&error))
-        {
-            return;
-        }
+    fn a_readable_copy_does_not_speak_for_an_undecodable_or_locked_one() {
         let temp = tempfile::tempdir().unwrap();
         let _env = TestEnvGuard::redirect_to(temp.path());
-        let db_dir = temp.path().join(".gemini/antigravity/conversations");
-        fs::create_dir_all(&db_dir).unwrap();
-        let changed_id = "00000000-0000-4000-8000-000000000001";
-        let idle_id = "00000000-0000-4000-8000-000000000002";
-        let changed_db = db_dir.join(format!("{changed_id}.db"));
-        let mut header = [0_u8; 100];
-        header[..16].copy_from_slice(b"SQLite format 3\0");
-        fs::write(&changed_db, header).unwrap();
-        fs::write(db_dir.join(format!("{idle_id}.db")), header).unwrap();
-
-        let active = Arc::new(AtomicBool::new(false));
-        let unavailable = Arc::new(AtomicBool::new(false));
-        let input = Arc::new(AtomicU64::new(10));
-        let first_export_response = Arc::new(std::sync::OnceLock::new());
-        let rpc_active = active.clone();
-        let rpc_unavailable = unavailable.clone();
-        let rpc_input = input.clone();
-        let rpc_first_response = first_export_response.clone();
-        let (port, seen) = serve_rpc_requests(move |method, request| match method {
-            "GetAllCascadeTrajectories" => {
-                let summaries: Vec<Value> = [changed_id, idle_id].iter().map(|id| {
-                    let status = if *id == changed_id && rpc_active.load(Ordering::SeqCst) {
-                        "CASCADE_RUN_STATUS_RUNNING"
-                    } else {
-                        "CASCADE_RUN_STATUS_IDLE"
-                    };
-                    serde_json::json!({"trajectoryId": id, "lastModifiedTime": 1700000000000_i64,
-                        "stepCount": 5, "status": status})
-                }).collect();
-                Some((
-                    200,
-                    serde_json::json!({"trajectorySummaries": summaries}).to_string(),
-                ))
-            }
+        let copy = |surface: &str, id: &str| {
+            temp.path()
+                .join(format!(".gemini/{surface}/conversations/{id}.db"))
+        };
+        for id in ["encoded", "locked"] {
+            write_conversation_database(&copy("antigravity", id), &[readable_generation()]);
+        }
+        write_conversation_database(&copy("antigravity-cli", "encoded"), &[vec![0xff; 64]]);
+        let locked = copy("antigravity-cli", "locked");
+        let writer = write_conversation_database(&locked, &[readable_generation()]);
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
             "GetCascadeTrajectoryGeneratorMetadata" => {
-                let tokens = if request["cascadeId"] == changed_id {
-                    rpc_first_response.get_or_init(SystemTime::now);
-                    if rpc_unavailable.load(Ordering::SeqCst) {
-                        return Some((503, r#"{"message":"unavailable"}"#.to_string()));
-                    }
-                    rpc_input.load(Ordering::SeqCst)
-                } else {
-                    20
-                };
-                Some((200, timestamped_test_metadata(tokens, 5)))
+                Some((200, timestamped_test_metadata(10, 5)))
             }
             _ => None,
         });
-        let connection = AntigravityConnection {
-            pid,
-            verify_peer: true,
-            data_dir: "antigravity",
-            ..enrichment_test_connection(port)
+        let connections = [app_server(port, "antigravity-cli")];
+
+        // The locked copy gets its usual time to become readable.
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(cached_input("encoded"), Some(10));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        let mut manifest = load_antigravity_manifest().unwrap();
+        let key = manifest_key(&locked);
+        assert_eq!(
+            manifest.unreadable_since_ms.keys().collect::<Vec<_>>(),
+            [&key]
+        );
+        manifest.unreadable_since_ms.insert(key, 1);
+        save_antigravity_manifest(&manifest).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+
+        // A write to the readable copy is the scanner's to pick up.
+        write_conversation_database(&copy("antigravity", "encoded"), &[readable_generation()]);
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+    }
+
+    #[test]
+    #[serial]
+    fn exports_of_deleted_conversations_are_kept_without_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let artifact = write_session_artifact("deleted", "{}\n", false, None).unwrap();
+        let mut manifest = sample_manifest();
+        manifest.sessions[0].session_id = "deleted".to_string();
+        manifest.sessions[0].artifact_path = to_relative_artifact_path(&artifact).unwrap();
+        save_antigravity_manifest(&manifest).unwrap();
+
+        let result = sync_antigravity_cache_with_discovery(true, None, |_| {
+            panic!("looked for a language server")
+        });
+        assert!(result.synced && result.up_to_date, "{result:?}");
+        assert_eq!(fs::read_to_string(&artifact).unwrap(), "{}\n");
+        assert_eq!(load_antigravity_manifest().unwrap().sessions.len(), 1);
+    }
+
+    #[test]
+    #[serial]
+    fn locked_databases_are_requested_only_after_staying_unreadable() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let database = temp
+            .path()
+            .join(".gemini/antigravity/conversations/locked.db");
+        let writer = write_conversation_database(&database, &[readable_generation()]);
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        let key = manifest_key(&database);
+        let since = || {
+            load_antigravity_manifest()
+                .unwrap()
+                .unreadable_since_ms
+                .get(&key)
+                .copied()
         };
-        let sync = |expected_requests| {
-            seen.lock().unwrap().clear();
-            let result =
-                sync_antigravity_cache_with_connections(std::slice::from_ref(&connection), true);
-            assert!(result.synced && !result.partial, "{result:?}");
-            assert_eq!(result.sessions + result.retained_sessions, 2);
-            assert_eq!(
-                seen.lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|method| *method == "GetCascadeTrajectoryGeneratorMetadata")
-                    .count(),
-                expected_requests
-            );
-        };
-        sync(2);
-        let manifest = load_antigravity_manifest().unwrap();
-        let fetched_at = manifest
-            .sessions
-            .iter()
-            .find(|entry| entry.session_id == changed_id)
-            .unwrap()
-            .desktop_rpc_cache
-            .as_ref()
-            .unwrap()
-            .fetched_at;
-        assert!(fetched_at >= *first_export_response.get().unwrap());
-        sync(0);
 
-        // Usage may change without a summary revision. The local DB and live
-        // status must still force fresh RPCs for that session.
-        input.store(11, Ordering::SeqCst);
-        header[27] = 1;
-        fs::write(&changed_db, header).unwrap();
-        sync(1);
-        let usage = || {
-            cached_artifact_usage_lines(open_cached_artifact(changed_id).unwrap())
-                .next()
-                .unwrap()["input"]
-                .as_u64()
-        };
-        assert_eq!(usage(), Some(11));
-
-        let wal = db_dir.join(format!("{changed_id}.db-wal"));
-        fs::write(&wal, b"pending write").unwrap();
-        input.store(12, Ordering::SeqCst);
-        sync(1);
-        assert_eq!(usage(), Some(12));
-        fs::remove_file(wal).unwrap();
-        sync(1);
-        sync(0);
-
-        active.store(true, Ordering::SeqCst);
-        input.store(13, Ordering::SeqCst);
-        sync(1);
-        assert_eq!(usage(), Some(13));
-        active.store(false, Ordering::SeqCst);
-        sync(1);
-
-        active.store(true, Ordering::SeqCst);
-        unavailable.store(true, Ordering::SeqCst);
-        let failed =
-            sync_antigravity_cache_with_connections(std::slice::from_ref(&connection), true);
-        assert!(failed.partial, "{failed:?}");
-        assert_eq!(usage(), Some(13));
-        active.store(false, Ordering::SeqCst);
-        unavailable.store(false, Ordering::SeqCst);
-        input.store(14, Ordering::SeqCst);
-        sync(1);
-        assert_eq!(usage(), Some(14));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        let first_seen = since().expect("the first failure is recorded");
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(since(), Some(first_seen));
 
         let mut manifest = load_antigravity_manifest().unwrap();
-        let entry = manifest
-            .sessions
-            .iter_mut()
-            .find(|entry| entry.session_id == changed_id)
-            .unwrap();
-        let artifact_path = resolve_cache_relative_artifact_path(&entry.artifact_path).unwrap();
-        let cached = fs::read(&artifact_path).unwrap();
-        fs::write(&artifact_path, vec![b'x'; cached.len()]).unwrap();
-        sync(1);
-        assert_eq!(fs::read(&artifact_path).unwrap(), cached);
-
-        #[cfg(unix)]
-        {
-            let target = artifact_path.with_extension("backup.jsonl");
-            fs::write(&target, &cached).unwrap();
-            fs::remove_file(&artifact_path).unwrap();
-            std::os::unix::fs::symlink(&target, &artifact_path).unwrap();
-            sync(1);
-            assert!(fs::symlink_metadata(&artifact_path).unwrap().is_file());
-            assert_eq!(fs::read(&artifact_path).unwrap(), cached);
-        }
-
-        entry.desktop_rpc_cache.as_mut().unwrap().fetched_at = UNIX_EPOCH;
-        entry.connection_fingerprint = "pid:999999:port:1".to_string();
+        let expired = first_seen - UNREADABLE_DATABASE_GRACE.as_millis() as u64;
+        manifest.unreadable_since_ms.insert(key.clone(), expired);
         save_antigravity_manifest(&manifest).unwrap();
-        // Unchanged idle sessions continue reusing their cached export across
-        // both elapsed wall time (>5 min) and language-server restarts.
-        input.store(15, Ordering::SeqCst);
-        sync(0);
-        assert_eq!(usage(), Some(14));
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(since(), None, "the next lock starts a new wait");
+    }
+
+    #[test]
+    #[serial]
+    fn each_copy_waits_for_its_own_time_to_become_readable() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let [first, second] = ["antigravity-cli", "antigravity"].map(|surface| {
+            let path = temp
+                .path()
+                .join(format!(".gemini/{surface}/conversations/copied.db"));
+            let connection = write_conversation_database(&path, &[readable_generation()]);
+            (manifest_key(&path), connection)
+        });
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections =
+            ["antigravity-cli", "antigravity"].map(|surface| app_server(port, surface));
+        let waiting = || load_antigravity_manifest().unwrap().unreadable_since_ms;
+
+        // A time recorded for the conversation does not say which copy it was.
+        let mut manifest = AntigravityManifest::default();
+        manifest.unreadable_since_ms.insert("copied".to_string(), 1);
+        save_antigravity_manifest(&manifest).unwrap();
+        first.1.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(waiting().keys().collect::<Vec<_>>(), [&first.0]);
+        assert!(waiting()[&first.0] > 1);
+
+        let mut manifest = load_antigravity_manifest().unwrap();
+        manifest.unreadable_since_ms.insert(first.0.clone(), 1);
+        save_antigravity_manifest(&manifest).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+
+        first.1.execute_batch("ROLLBACK").unwrap();
+        second.1.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(waiting().keys().collect::<Vec<_>>(), [&second.0]);
+        assert!(waiting()[&second.0] > 1);
+
+        // Its own time still runs out.
+        let mut manifest = load_antigravity_manifest().unwrap();
+        manifest.unreadable_since_ms.insert(second.0.clone(), 1);
+        save_antigravity_manifest(&manifest).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+    }
+
+    #[test]
+    #[serial]
+    fn a_server_cannot_answer_for_the_copy_of_another_app() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let conversations =
+            |surface: &str| temp.path().join(format!(".gemini/{surface}/conversations"));
+        write_conversation_database(
+            &conversations("antigravity").join("shared.db"),
+            &[readable_generation()],
+        );
+        let export = conversations("antigravity-ide").join("shared.pb");
+        fs::create_dir_all(export.parent().unwrap()).unwrap();
+        fs::write(&export, b"first").unwrap();
+        // The desktop app lists the newer conversation, so it is preferred.
+        let (desktop, _, desktop_seen) =
+            serve_history("antigravity", &[("common", 1), ("desktop", 2)], 2_000);
+        let (ide, ide_history, ide_seen) =
+            serve_history("antigravity-ide", &[("common", 1), ("ide", 3)], 1_000);
+
+        // Alone, the desktop app has nothing the scanner does not read already.
+        assert_eq!(sync_from(&[&desktop]), 1);
+        assert_eq!(sync_from(&[&desktop]), 1, "the IDE may start any time");
+        assert_eq!(exported_responses(), responses(&[]));
+
+        assert_eq!(sync_from(&[&desktop, &ide]), 1);
+        assert_eq!(exported_responses(), responses(&["common", "ide"]));
+        assert_eq!(metadata_requests(&desktop_seen), 0);
+        assert_eq!(metadata_requests(&ide_seen), 1);
+        assert_eq!(sync_from(&[&desktop, &ide]), 0);
+
+        // New turns in the IDE wait for its server and keep the earlier export.
+        ide_history.lock().unwrap().push(("later", 4));
+        fs::write(&export, b"another turn").unwrap();
+        assert_eq!(sync_from(&[&desktop]), 1);
+        assert_eq!(exported_responses(), responses(&["common", "ide"]));
+        assert_eq!(sync_from(&[&desktop, &ide]), 1);
+        assert_eq!(exported_responses(), responses(&["common", "ide", "later"]));
+        assert_eq!(metadata_requests(&desktop_seen), 0);
+        assert_eq!(sync_from(&[]), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn different_histories_of_one_conversation_are_combined() {
+        for together in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let _env = TestEnvGuard::redirect_to(temp.path());
+            let export = |surface: &str| {
+                temp.path()
+                    .join(format!(".gemini/{surface}/conversations/shared.pb"))
+            };
+            for (surface, contents) in [("antigravity", "desktop"), ("antigravity-ide", "ide")] {
+                fs::create_dir_all(export(surface).parent().unwrap()).unwrap();
+                fs::write(export(surface), contents).unwrap();
+            }
+            let (desktop, desktop_history, desktop_seen) =
+                serve_history("antigravity", &[("common", 1), ("desktop", 2)], 2_000);
+            let (ide, _, ide_seen) =
+                serve_history("antigravity-ide", &[("common", 1), ("ide", 3)], 1_000);
+
+            if together {
+                assert_eq!(sync_from(&[&desktop, &ide]), 1);
+            } else {
+                assert_eq!(sync_from(&[&desktop]), 1);
+                assert_eq!(exported_responses(), responses(&["common", "desktop"]));
+                assert_eq!(sync_from(&[&desktop]), 1, "the IDE has its own copy");
+                assert_eq!(metadata_requests(&desktop_seen), 1, "asked once");
+                assert_eq!(sync_from(&[&ide]), 1);
+            }
+            let both = responses(&["common", "desktop", "ide"]);
+            assert_eq!(exported_responses(), both, "together={together}");
+            assert_eq!(metadata_requests(&desktop_seen), 1);
+            assert_eq!(metadata_requests(&ide_seen), 1);
+            assert_eq!(sync_from(&[&desktop, &ide]), 0);
+
+            // A change to one copy does not need the other app.
+            desktop_history.lock().unwrap().push(("later", 4));
+            fs::write(export("antigravity"), "another turn").unwrap();
+            assert_eq!(sync_from(&[&desktop]), 1);
+            assert_eq!(
+                exported_responses(),
+                responses(&["common", "desktop", "ide", "later"])
+            );
+            assert_eq!(sync_from(&[]), 0);
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn a_failing_server_keeps_its_own_copy_pending() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        for surface in ["antigravity", "antigravity-ide"] {
+            let conversations = temp.path().join(format!(".gemini/{surface}/conversations"));
+            fs::create_dir_all(&conversations).unwrap();
+            fs::write(conversations.join("shared.pb"), surface).unwrap();
+        }
+        let (desktop, _, _) = serve_history("antigravity", &[("desktop", 2)], 2_000);
+        let (ide, _, _) = serve_history("antigravity-ide", &[("ide", 3)], 1_000);
+        let (port, _) = serve_rpc_requests(|method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            _ => Some((500, "broken".into())),
+        });
+        let broken = app_server(port, "antigravity-ide");
+
+        let result = sync_antigravity_cache_with_connections(&[desktop.clone(), broken], true);
+        assert!(result.partial, "{result:?}");
+        assert_eq!((result.sessions, result.failed_sessions), (1, 1));
+        assert_eq!(exported_responses(), responses(&["desktop"]));
+        assert_eq!(sync_from(&[&desktop, &ide]), 1);
+        assert_eq!(exported_responses(), responses(&["desktop", "ide"]));
+        assert_eq!(sync_from(&[]), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn an_answer_given_before_the_budget_ran_out_is_kept() {
+        static CLOCK_START: OnceLock<Instant> = OnceLock::new();
+        static ELAPSED_MS: AtomicUsize = AtomicUsize::new(0);
+        fn clock() -> Instant {
+            *CLOCK_START.get_or_init(Instant::now)
+                + Duration::from_millis(ELAPSED_MS.load(Ordering::SeqCst) as u64)
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        for surface in ["antigravity", "antigravity-ide"] {
+            let conversations = temp.path().join(format!(".gemini/{surface}/conversations"));
+            fs::create_dir_all(&conversations).unwrap();
+            fs::write(conversations.join("shared.pb"), surface).unwrap();
+            fs::write(conversations.join("waiting.pb"), surface).unwrap();
+            let file = fs::File::options()
+                .write(true)
+                .open(conversations.join("waiting.pb"))
+                .unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
+                .unwrap();
+        }
+        // The first answer uses up the time of the one after it.
+        let (port, seen) = serve_rpc_requests(|method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                ELAPSED_MS.store(200, Ordering::SeqCst);
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let desktop = app_server(port, "antigravity");
+        let (ide, _, ide_seen) = serve_history("antigravity-ide", &[("ide", 3)], 0);
+
+        let outcome = sync_antigravity_cache_impl_with_deadline(
+            &[desktop.clone(), ide.clone()],
+            true,
+            Some(SyncDeadline::with_clock(Duration::from_millis(100), clock)),
+        )
+        .unwrap();
+        assert!(outcome.budget_exhausted && outcome.partial_error.is_none());
+        assert_eq!((outcome.synced_sessions, outcome.deferred_sessions), (1, 2));
+        assert_eq!(exported_responses(), responses(&["response-1"]));
+        let manifest = load_antigravity_manifest().unwrap();
+        assert_eq!(manifest.rpc_sources["shared"].len(), 1);
+        assert_eq!(metadata_requests(&ide_seen), 0);
+
+        assert_eq!(sync_from(&[&desktop, &ide]), 1);
+        assert_eq!(exported_responses(), responses(&["response-1", "ide"]));
+        assert_eq!(metadata_requests(&seen), 2, "one for each conversation");
+        assert_eq!(sync_from(&[]), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn a_damaged_export_of_several_copies_is_requested_in_full() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        for surface in ["antigravity", "antigravity-ide"] {
+            let conversations = temp.path().join(format!(".gemini/{surface}/conversations"));
+            fs::create_dir_all(&conversations).unwrap();
+            fs::write(conversations.join("shared.pb"), surface).unwrap();
+        }
+        let (desktop, _, _) = serve_history("antigravity", &[("desktop", 2)], 2_000);
+        let (ide, _, _) = serve_history("antigravity-ide", &[("ide", 3)], 1_000);
+        sync_from(&[&desktop]);
+        let export = get_antigravity_sessions_dir()
+            .unwrap()
+            .join(format!("{}.jsonl", session_artifact_file_stem("shared")));
+        fs::write(&export, "damaged").unwrap();
+        assert_eq!(sync_from(&[&desktop]), 1);
+        assert_eq!(exported_responses(), responses(&["desktop"]));
+        sync_from(&[&ide]);
+        fs::write(&export, "damaged").unwrap();
+        assert_eq!(sync_from(&[&desktop, &ide]), 1);
+        assert_eq!(exported_responses(), responses(&["desktop", "ide"]));
+        assert_eq!(sync_from(&[]), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn an_earlier_export_does_not_speak_for_several_copies() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let export = temp
+            .path()
+            .join(".gemini/antigravity-ide/conversations/shared.pb");
+        fs::create_dir_all(export.parent().unwrap()).unwrap();
+        fs::write(&export, b"ide").unwrap();
+        let (ide, _, seen) = serve_history("antigravity-ide", &[("ide", 3)], 1_000);
+        sync_from(&[&ide]);
+        let path = get_antigravity_manifest_path().unwrap();
+        let mut earlier = serde_json::to_value(load_antigravity_manifest().unwrap()).unwrap();
+        earlier.as_object_mut().unwrap().remove("rpcSources");
+        earlier["sessions"][0]["historicalRpcReusable"] = true.into();
+        earlier["sessions"][0]["lastModifiedMs"] = modified_ms(&export).unwrap().into();
+        fs::write(&path, earlier.to_string()).unwrap();
+        assert_eq!(sync_from(&[]), 0);
+
+        write_conversation_database(
+            &temp
+                .path()
+                .join(".gemini/antigravity/conversations/shared.db"),
+            &[readable_generation()],
+        );
+        fs::write(&path, earlier.to_string()).unwrap();
+        assert_eq!(sync_from(&[&ide]), 1);
+        assert_eq!(metadata_requests(&seen), 2);
+        assert_eq!(sync_from(&[]), 0);
+    }
+
+    /// Input tokens, time, fallback time and response ID.
+    type CombinedRow = (u64, Option<i64>, Option<i64>, Option<String>);
+
+    /// Combine histories of (input, timestamp, response ID) rows, the first as a
+    /// server's answer and the second as the stored export.
+    fn combine(
+        answer: &[(u64, Option<i64>, Option<&str>)],
+        export: &[(u64, Option<i64>, Option<&str>)],
+    ) -> Vec<CombinedRow> {
+        let contents = |rows: &[(u64, Option<i64>, Option<&str>)]| -> String {
+            rows.iter()
+                .map(|(input, timestamp, id)| {
+                    let row = serde_json::json!({
+                        "type": "usage", "input": input, "timestamp": timestamp, "responseId": id,
+                    });
+                    format!("{{\"type\":\"session_meta\"}}\n{row}\n")
+                })
+                .collect()
+        };
+        let artifact = SessionArtifact {
+            contents: contents(answer),
+            uses_file_mtime: false,
+            can_reuse_rpc: true,
+            last_modified_ms: Some(ANSWERED),
+            artifact_hash: None,
+        };
+        let merged = merge_histories(vec![artifact], Some((contents(export), EXPORTED)))
+            .unwrap()
+            .unwrap();
+        assert!(!merged.uses_file_mtime);
+        assert_eq!(merged.artifact_hash, Some(artifact_hash(&merged.contents)));
+        let mut rows: Vec<_> = cached_artifact_usage_lines(merged.contents.as_bytes())
+            .map(|row| {
+                (
+                    row["input"].as_u64().unwrap(),
+                    row["timestamp"].as_i64(),
+                    row["fallbackTimestamp"].as_i64(),
+                    row["responseId"].as_str().map(str::to_string),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    const EXPORTED: i64 = 1_700_000_000_000;
+    const ANSWERED: i64 = EXPORTED + 3 * DAY;
+
+    #[test]
+    fn combined_histories_keep_equal_attempts_from_different_days() {
+        let monday = [(30, Some(EXPORTED - DAY), None)];
+        let thursday = [(30, Some(EXPORTED + 2 * DAY), None)];
+        for (answer, export) in [(&monday, &thursday), (&thursday, &monday)] {
+            assert_eq!(
+                combine(answer, export),
+                [
+                    (30, Some(EXPORTED - DAY), None, None),
+                    (30, Some(EXPORTED + 2 * DAY), None, None)
+                ]
+            );
+        }
+        // Without a time, the age of the export still rules out the later one.
+        assert_eq!(
+            combine(&thursday, &[(30, None, None)]),
+            [
+                (30, None, Some(EXPORTED), None),
+                (30, Some(EXPORTED + 2 * DAY), None, None)
+            ]
+        );
+        let repeated = [monday[0], monday[0]];
+        assert_eq!(combine(&repeated, &monday).len(), 2);
+        assert_eq!(combine(&monday, &repeated).len(), 2);
+    }
+
+    #[test]
+    fn an_attempt_counts_once_when_one_history_lacks_its_id_or_time() {
+        let time = Some(EXPORTED - DAY);
+        let full = (30, time, Some("a"));
+        for partial in [(30, time, None), (30, None, Some("a")), (30, None, None)] {
+            for (answer, export) in [(full, partial), (partial, full)] {
+                assert_eq!(
+                    combine(&[answer], &[export]),
+                    [(30, time, None, Some("a".to_string()))],
+                    "{answer:?} {export:?}"
+                );
+            }
+        }
+        // Each row pairs with the one it can be, whichever comes first.
+        let named = [(30, time, Some("a")), (30, time, Some("b"))];
+        let mixed = [(30, time, None), (30, time, Some("b"))];
+        let reversed = [mixed[1], mixed[0]];
+        for other in [mixed, reversed] {
+            assert_eq!(combine(&named, &other).len(), 2);
+            assert_eq!(combine(&other, &named).len(), 2);
+        }
+        let other_id = [(30, time, Some("c"))];
+        assert_eq!(combine(&named, &other_id).len(), 3);
+        assert_eq!(combine(&other_id, &named).len(), 3);
+    }
+
+    #[test]
+    fn answers_of_several_servers_combine_in_any_order() {
+        let artifact = |input: u64| SessionArtifact {
+            contents: format!("{{\"type\":\"usage\",\"input\":{input},\"responseId\":\"a\"}}\n"),
+            uses_file_mtime: true,
+            can_reuse_rpc: true,
+            last_modified_ms: Some(ANSWERED),
+            artifact_hash: None,
+        };
+        let server = enrichment_test_connection(1);
+        let combined = [[1, 2], [2, 1]].map(|inputs| {
+            let answers = SessionAnswers {
+                artifacts: inputs
+                    .into_iter()
+                    .map(|input| (&server, artifact(input)))
+                    .collect(),
+                asked: BTreeSet::new(),
+                error: None,
+            };
+            let merged = merge_histories(answers.into_artifacts(), None).unwrap();
+            merged.unwrap().contents
+        });
+        assert_eq!(combined[0], combined[1]);
+        assert_eq!(combined[0].lines().count(), 1);
+    }
+
+    /// An app's server with one attempt of 30 tokens in `shared`, which has neither
+    /// a time nor an ID.
+    fn serve_undated(surface: &str, last_modified: Option<i64>) -> AntigravityConnection {
+        let (port, _) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((
+                200,
+                match last_modified {
+                    Some(time) => serde_json::json!({"cascadeTrajectories": [
+                        {"cascadeId": "shared", "lastModifiedTime": time}
+                    ]}),
+                    None => serde_json::json!({"cascadeTrajectories": []}),
+                }
+                .to_string(),
+            )),
+            "GetCascadeTrajectoryGeneratorMetadata" => Some((
+                200,
+                serde_json::json!({"generatorMetadata": [{"chatModel": {
+                    "responseModel": "gemini-3.7-flash",
+                    "retryInfos": [{"usage": {"inputTokens": 30}}]
+                }}]})
+                .to_string(),
+            )),
+            "GetCascadeTrajectory" => Some((200, r#"{"trajectory":{"steps":[]}}"#.into())),
+            _ => None,
+        });
+        app_server(port, surface)
+    }
+
+    /// How many rows of `shared` have a time, and the tokens and day of the rest.
+    fn undated_usage() -> (usize, Vec<(i64, i64)>) {
+        let path = get_antigravity_sessions_dir()
+            .unwrap()
+            .join(format!("{}.jsonl", session_artifact_file_stem("shared")));
+        // The day is only a fallback, so the row still counts as undated.
+        let (dated, undated) =
+            tm_core::sessions::antigravity::parse_antigravity_file_partitioned(&path);
+        let undated = undated.iter();
+        let undated = undated.map(|row| (row.tokens.input, row.timestamp));
+        (dated.len(), undated.collect())
+    }
+
+    #[test]
+    #[serial]
+    fn undated_usage_keeps_its_day_when_another_history_is_added() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let export = |surface: &str| {
+            temp.path()
+                .join(format!(".gemini/{surface}/conversations/shared.pb"))
+        };
+        for surface in ["antigravity", "antigravity-ide"] {
+            fs::create_dir_all(export(surface).parent().unwrap()).unwrap();
+            fs::write(export(surface), surface).unwrap();
+        }
+        let ide = serve_undated("antigravity-ide", Some(EXPORTED));
+        let (desktop, history, _) =
+            serve_history("antigravity", &[("desktop", 2)], ANSWERED as u64);
+
+        sync_from(&[&ide]);
+        assert_eq!(undated_usage(), (0, vec![(30, EXPORTED)]));
+        sync_from(&[&desktop]);
+        assert_eq!(undated_usage(), (1, vec![(30, EXPORTED)]));
+        history.lock().unwrap().push(("later", 3));
+        fs::write(export("antigravity"), "another turn").unwrap();
+        sync_from(&[&desktop]);
+        assert_eq!(undated_usage(), (2, vec![(30, EXPORTED)]));
+    }
+
+    #[test]
+    #[serial]
+    fn servers_running_together_date_their_own_undated_usage() {
+        // Without a listing, the time of the app's own file counts.
+        for listed in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let _env = TestEnvGuard::redirect_to(temp.path());
+            for (surface, time) in [("antigravity", ANSWERED), ("antigravity-ide", EXPORTED)] {
+                let conversations = temp.path().join(format!(".gemini/{surface}/conversations"));
+                fs::create_dir_all(&conversations).unwrap();
+                let export = conversations.join("shared.pb");
+                fs::write(&export, surface).unwrap();
+                let file = fs::File::options().write(true).open(&export).unwrap();
+                let time = UNIX_EPOCH + Duration::from_millis(time as u64);
+                file.set_modified(time).unwrap();
+            }
+            let ide = serve_undated("antigravity-ide", listed.then_some(EXPORTED));
+            // An equal attempt of the other app, three days later.
+            let thursday = serde_json::json!({"generatorMetadata": [{"chatModel": {
+                "responseModel": "gemini-3.7-flash",
+                "retryInfos": [{"usage": {"inputTokens": 30, "createdAt": ANSWERED}}]
+            }}]})
+            .to_string();
+            let (port, _) = serve_rpc_requests(move |method, _| match method {
+                "GetAllCascadeTrajectories" => Some((
+                    200,
+                    serde_json::json!({"cascadeTrajectories": [
+                        {"cascadeId": "shared", "lastModifiedTime": ANSWERED}
+                    ]})
+                    .to_string(),
+                )),
+                "GetCascadeTrajectoryGeneratorMetadata" => Some((200, thursday.clone())),
+                _ => None,
+            });
+            let desktop = app_server(port, "antigravity");
+
+            assert_eq!(sync_from(&[&desktop, &ide]), 1);
+            assert_eq!(
+                undated_usage(),
+                (1, vec![(30, EXPORTED)]),
+                "listed={listed}"
+            );
+            assert_eq!(sync_from(&[]), 0);
+        }
+    }
+
+    /// Combine a stored export with an answer, and read the result as the scanner
+    /// does: the rows with a time, those without and those of the v1 accounting.
+    fn scan_combined(answer: &str, export: &str) -> [Vec<(i64, tm_core::TokenBreakdown)>; 3] {
+        let artifact = SessionArtifact {
+            contents: answer.to_string(),
+            uses_file_mtime: false,
+            can_reuse_rpc: true,
+            last_modified_ms: Some(ANSWERED),
+            artifact_hash: None,
+        };
+        let merged = merge_histories(vec![artifact], Some((export.to_string(), EXPORTED)))
+            .unwrap()
+            .unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), merged.contents).unwrap();
+        let (dated, undated, v1, _) =
+            tm_core::sessions::antigravity::parse_antigravity_file_with_v1_partitioned(file.path());
+        [dated, undated, v1].map(|rows| {
+            rows.into_iter()
+                .map(|row| (row.timestamp, row.tokens))
+                .collect()
+        })
+    }
+
+    fn tokens(input: i64, output: i64, reasoning: i64) -> tm_core::TokenBreakdown {
+        tm_core::TokenBreakdown {
+            input,
+            output,
+            reasoning,
+            ..Default::default()
+        }
+    }
+
+    const ANSWER: &str = r#"{"type":"session_meta","sessionId":"s","modelId":"m","timestamp":null,"version":2}
+{"type":"usage","sessionId":"s","modelId":"m","timestamp":1700259200000,"input":5,"output":5,"reasoning":0,"v":2}
+"#;
+
+    #[test]
+    fn the_time_of_a_generation_stays_a_fallback_when_histories_combine() {
+        let time = EXPORTED - 2 * DAY;
+        let export = format!(
+            r#"{{"type":"session_meta","sessionId":"s","modelId":"m","timestamp":{time}}}
+{{"type":"usage","sessionId":"s","timestamp":null,"input":30,"output":4,"reasoning":1}}
+"#
+        );
+        let [dated, undated, v1] = scan_combined(ANSWER, &export);
+        assert_eq!(dated, [(ANSWERED, tokens(5, 5, 0))]);
+        assert_eq!(undated, [(time, tokens(30, 3, 1))]);
+        assert_eq!(v1, [(ANSWERED, tokens(5, 5, 0))]);
+
+        // It still identifies the attempt, and tells it from one on another day.
+        let answer = |time: i64| {
+            format!(
+                r#"{{"type":"usage","sessionId":"s","modelId":"m","timestamp":{time},"input":30,"output":3,"reasoning":1,"v":2}}"#
+            )
+        };
+        let [dated, undated, _] = scan_combined(&answer(time), &export);
+        assert_eq!(dated, [(time, tokens(30, 3, 1))]);
+        assert!(undated.is_empty());
+        let [dated, undated, _] = scan_combined(&answer(time - DAY), &export);
+        assert_eq!((dated.len(), undated.len()), (1, 1));
+    }
+
+    #[test]
+    fn an_early_export_matches_an_attempt_without_its_reasoning_in_the_output() {
+        let time = EXPORTED - DAY;
+        let legacy = format!(
+            r#"{{"type":"usage","sessionId":"s","modelId":"m","timestamp":{time},"input":30,"output":4,"reasoning":1}}"#
+        );
+        let current = format!(
+            r#"{{"type":"usage","sessionId":"s","modelId":"m","timestamp":{time},"input":30,"output":3,"reasoning":1,"v":2}}"#
+        );
+        for (answer, export) in [(&legacy, &current), (&current, &legacy)] {
+            let [dated, undated, v1] = scan_combined(answer, export);
+            assert_eq!(dated, [(time, tokens(30, 3, 1))]);
+            assert!(undated.is_empty());
+            assert_eq!(v1, [(time, tokens(30, 4, 1))]);
+        }
+        // Below the newer `session_meta` of another row, it still counts the same.
+        let [dated, _, v1] = scan_combined(ANSWER, &legacy);
+        assert_eq!(
+            dated,
+            [(ANSWERED, tokens(5, 5, 0)), (time, tokens(30, 3, 1))]
+        );
+        assert_eq!(v1[1], (time, tokens(30, 4, 1)));
+    }
+
+    #[test]
+    #[serial]
+    fn copies_with_the_same_size_and_time_are_covered_separately() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for surface in ["antigravity", "antigravity-ide"] {
+            let conversations = temp.path().join(format!(".gemini/{surface}/conversations"));
+            fs::create_dir_all(&conversations).unwrap();
+            let export = conversations.join("shared.pb");
+            fs::write(&export, b"same size").unwrap();
+            let file = fs::File::options().write(true).open(&export).unwrap();
+            file.set_modified(time).unwrap();
+        }
+        let (desktop, _, _) = serve_history("antigravity", &[("desktop", 2)], 2_000);
+        let (ide, _, _) = serve_history("antigravity-ide", &[("ide", 3)], 1_000);
+
+        assert_eq!(sync_from(&[&desktop]), 1);
+        assert_eq!(sync_from(&[&desktop]), 1, "the IDE has not answered");
+        assert_eq!(sync_from(&[&desktop, &ide]), 1);
+        assert_eq!(exported_responses(), responses(&["desktop", "ide"]));
+        assert_eq!(sync_from(&[]), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn servers_that_are_gone_are_forgotten() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let conversations = temp.path().join(".gemini/antigravity-ide/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::write(conversations.join("shared.pb"), b"ide").unwrap();
+        let (running, _, seen) = serve_history("antigravity", &[("desktop", 2)], 2_000);
+        let restarted = |pid: u32| AntigravityConnection {
+            pid,
+            fingerprint: format!("pid:{pid}"),
+            ..running.clone()
+        };
+        for pid in 10..13 {
+            sync_from(&[&running, &restarted(pid)]);
+            let asked = &load_antigravity_manifest().unwrap().servers_asked["shared"];
+            let expected = [running.fingerprint.clone(), format!("pid:{pid}")];
+            assert_eq!(asked.servers, BTreeSet::from(expected));
+        }
+        let requests = metadata_requests(&seen);
+        sync_from(&[&running, &restarted(12)]);
+        assert_eq!(metadata_requests(&seen), requests, "both were asked");
+        sync_from(&[&running]);
+        assert_eq!(metadata_requests(&seen), requests);
+    }
+
+    #[test]
+    #[serial]
+    fn the_history_of_a_backup_is_added_to_and_never_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let backup = temp
+            .path()
+            .join(".gemini/antigravity-backup/conversations/shared.pb");
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        fs::write(&backup, b"first").unwrap();
+        let (ide, _, _) = serve_history("antigravity-ide", &[("common", 1), ("ide", 3)], 1_000);
+        let (desktop, _, _) = serve_history("antigravity", &[("common", 1), ("desktop", 2)], 2_000);
+        sync_from(&[&ide]);
+        assert_eq!(exported_responses(), responses(&["common", "ide"]));
+        fs::write(&backup, b"restored").unwrap();
+        sync_from(&[&desktop]);
+        assert_eq!(
+            exported_responses(),
+            responses(&["common", "desktop", "ide"])
+        );
+        assert_eq!(sync_from(&[]), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn a_server_names_the_directory_of_its_app() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let gemini = temp.path().join(".gemini");
+        let elsewhere = temp.path().join("Jane Doe").join(".gemini");
+        for directory in [&gemini, &elsewhere] {
+            fs::create_dir_all(directory.join("antigravity-ide")).unwrap();
+        }
+        let expected = Some(gemini.join("antigravity-ide"));
+        for command in [
+            "language_server --app_data_dir antigravity-ide --port 1",
+            "language_server --app_data_dir=antigravity-ide",
+            r#"language_server --app_data_dir "antigravity-ide""#,
+        ] {
+            assert_eq!(server_data_dir(command), expected, "{command}");
+        }
+        let command = format!(
+            r#"language_server --gemini_dir "{}" --app_data_dir antigravity-ide"#,
+            elsewhere.display()
+        );
+        assert_eq!(
+            server_data_dir(&command),
+            Some(elsewhere.join("antigravity-ide"))
+        );
+        for command in [
+            "language_server --port 1",
+            "language_server --app_data_dir missing",
+            "language_server --gemini_dir /cut off --app_data_dir antigravity-ide",
+        ] {
+            assert_eq!(server_data_dir(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn a_readable_database_does_not_hide_an_export_in_another_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let root = |surface: &str| temp.path().join(".gemini").join(surface);
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [app_server(port, "antigravity")];
+        for (id, readable, exported) in [
+            ("cli", "antigravity-cli", "antigravity"),
+            ("backup", "antigravity", "antigravity-backup"),
+        ] {
+            let database = root(readable).join(format!("conversations/{id}.db"));
+            write_conversation_database(&database, &[readable_generation()]);
+            let brain = root(readable).join("brain").join(id);
+            fs::create_dir_all(&brain).unwrap();
+            // One beside the database itself is an older form of it.
+            fs::write(database.with_extension("pb"), b"older").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{id}");
+
+            let export = root(exported).join(format!("conversations/{id}.pb"));
+            fs::create_dir_all(export.parent().unwrap()).unwrap();
+            fs::write(&export, b"first").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1), "{id}");
+            assert_eq!(cached_input(id), Some(10));
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{id}");
+            fs::write(&export, b"another turn").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1), "{id}");
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{id}");
+
+            // What happens around the readable copy is the scanner's concern.
+            write_conversation_database(&database, &[readable_generation()]);
+            fs::write(brain.join("plan.md"), b"plan").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{id}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn a_link_to_another_file_of_the_same_size_and_age_is_requested_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let root = temp.path().join(".gemini/antigravity");
+        let conversations = root.join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::create_dir_all(root.join("brain")).unwrap();
+        let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let targets = ["first", "second"].map(|name| {
+            let target = temp.path().join(name);
+            let plans = target.join("plans");
+            fs::create_dir_all(&plans).unwrap();
+            drop(write_conversation_database(
+                &target.join("encoded.db"),
+                &[name.as_bytes().repeat(6)[..30].to_vec()],
+            ));
+            fs::write(target.join("encoded.pb"), &name.as_bytes()[..5]).unwrap();
+            for path in [target.join("encoded.db"), target.join("encoded.pb"), plans] {
+                fs::File::open(path).unwrap().set_modified(time).unwrap();
+            }
+            target
+        });
+        let links = [
+            (conversations.join("database.db"), "encoded.db"),
+            (conversations.join("export.pb"), "encoded.pb"),
+            (root.join("brain/leftover"), "plans"),
+        ];
+        let point_to = |target: &Path, (link, name): &(PathBuf, &str)| {
+            let _ = fs::remove_file(link);
+            std::os::unix::fs::symlink(target.join(name), link).unwrap();
+        };
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        links.iter().for_each(|link| point_to(&targets[0], link));
+        assert_eq!(sync_and_count(&connections, &seen), (1, 3));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        for link in &links {
+            let before = source_stamp(&link.0).unwrap();
+            point_to(&targets[1], link);
+            let after = source_stamp(&link.0).unwrap();
+            assert_ne!(before.path, after.path);
+            assert_eq!(
+                SourceStamp {
+                    path: String::new(),
+                    ..before
+                },
+                SourceStamp {
+                    path: String::new(),
+                    ..after
+                },
+                "only the target tells the two apart"
+            );
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1), "{}", link.1);
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{}", link.1);
+        }
     }
 
     #[test]
@@ -7589,7 +9737,6 @@ mod tests {
                     step_count: Some(1),
                     connection_fingerprint: String::new(),
                     artifact_hash: None,
-                    desktop_rpc_cache: None,
                     historical_rpc_reusable: false,
                 });
             }
@@ -7651,7 +9798,7 @@ mod tests {
                     .iter()
                     .filter(|method| *method == "GetCascadeTrajectoryGeneratorMetadata")
                     .count(),
-                3
+                if deleted_still_listed { 3 } else { 1 }
             );
         }
     }
@@ -7790,27 +9937,33 @@ mod tests {
         };
         let (broken_port, _) = serve_rpc_methods(|_| None);
         let broken = enrichment_test_connection(broken_port);
-        let result = fetch_session_artifact(
+        let answers = fetch_session_answers(
             &summary,
-            &[missing.clone(), broken],
+            &ListedSummaries::new(),
+            vec![&missing, &broken],
+            None,
             &mut TrajectoryEnrichmentBudget::new(),
             &mut SyncRpc::default(),
         );
         assert!(
-            result.is_err(),
+            answers.error.is_some(),
             "a missing session must not mask a broken connection"
         );
 
         let (healthy_port, _) = serve_rpc_methods(|_| Some(timestamped_test_metadata(22, 8)));
         let healthy = enrichment_test_connection(healthy_port);
-        let artifact = fetch_session_artifact(
+        let answers = fetch_session_answers(
             &summary,
-            &[missing, healthy],
+            &ListedSummaries::new(),
+            vec![&missing, &healthy],
+            None,
             &mut TrajectoryEnrichmentBudget::new(),
             &mut SyncRpc::default(),
-        )
-        .unwrap()
-        .expect("another connection can still hold this session");
+        );
+        let (_, artifact) = answers
+            .artifacts
+            .first()
+            .expect("another connection can still hold this session");
         let usage: Value = artifact
             .contents
             .lines()
@@ -8119,9 +10272,9 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
-            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
+            data_dir: None,
         };
         let err = rpc_request(&connection, "X", &serde_json::json!({})).unwrap_err();
         assert!(is_rpc_cap_error(&err), "expected cap error, got: {err:#}");
@@ -8145,9 +10298,9 @@ mod tests {
             pid: 1,
             port,
             verify_peer: false,
-            data_dir: "antigravity",
             csrf_token: "abcdef0123456789abcdef0123456789".to_string(),
             fingerprint: format!("pid:1:port:{port}"),
+            data_dir: None,
         };
         let err = rpc_request(&connection, "X", &serde_json::json!({})).unwrap_err();
         assert!(is_rpc_cap_error(&err), "expected cap error, got: {err:#}");
@@ -9383,6 +11536,9 @@ mod tests {
         save_antigravity_manifest(&sample_manifest()).unwrap();
         let path = get_antigravity_manifest_path().unwrap();
         let previous = fs::read(&path).unwrap();
+        let conversations = temp_dir.path().join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::write(conversations.join("pending.pb"), b"pending").unwrap();
 
         // Process discovery used 24.9s. The first probe gets 100ms and the
         // fallback must not start after the deadline.
@@ -9435,7 +11591,7 @@ mod tests {
             synced_at: Some("2026-01-01T00:00:00Z".to_owned()),
             connections: Vec::new(),
             sessions: Vec::new(),
-            last_attempted_ms: BTreeMap::new(),
+            ..Default::default()
         })
         .unwrap();
         let path = get_antigravity_manifest_path().unwrap();
@@ -9506,96 +11662,101 @@ mod tests {
 
     #[test]
     #[serial]
-    fn idle_uses_file_mtime_session_reuses_desktop_export_across_age_and_connection_change() {
+    fn exports_from_earlier_versions_are_reused_after_an_upgrade() {
         let temp_dir = tempfile::tempdir().unwrap();
         let _guard = TestEnvGuard::redirect_to(temp_dir.path());
-
-        let session_id = "22222222-2222-4222-8222-222222222222";
-        let db_dir = temp_dir.path().join(".gemini/antigravity/conversations");
-        fs::create_dir_all(&db_dir).unwrap();
-        let mut header = [0u8; 100];
-        header[..16].copy_from_slice(b"SQLite format 3\0");
-        fs::write(db_dir.join(format!("{session_id}.db")), header).unwrap();
-
-        let historical_ms: i64 = 1_732_406_400_000;
-        let summaries = serde_json::json!({
-            "cascadeTrajectories": [{
-                "cascadeId": session_id,
-                "lastModifiedTime": historical_ms,
-                "stepCount": 4,
-                "status": "CASCADE_RUN_STATUS_IDLE"
-            }]
-        })
-        .to_string();
-
+        let export = temp_dir
+            .path()
+            .join(".gemini/antigravity/conversations/upgraded.pb");
+        fs::create_dir_all(export.parent().unwrap()).unwrap();
+        fs::write(&export, b"export").unwrap();
         let (port, seen) = serve_rpc_requests(move |method, _| match method {
-            "GetAllCascadeTrajectories" => Some((200, summaries.clone())),
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
             "GetCascadeTrajectoryGeneratorMetadata" => Some((200, metadata_needing_enrichment())),
-            "GetCascadeTrajectory" => Some((200, r#"{"trajectory":{"steps":[]}}"#.to_string())),
+            "GetCascadeTrajectory" => Some((200, r#"{"trajectory":{"steps":[]}}"#.into())),
             _ => None,
         });
-        let connection = AntigravityConnection {
-            verify_peer: true,
-            data_dir: "antigravity",
-            ..enrichment_test_connection(port)
-        };
-        let mut desktop_conn = connection.clone();
-        desktop_conn.verify_peer = true;
-        // Bind to local test port with verify_peer = false? Note: desktop_dir
-        // requires verify_peer = true; test can_reuse_desktop_export directly
-        // AND test full sync with desktop_rpc_cache.
-        let mut budget = TrajectoryEnrichmentBudget::new();
-        let summary = TrajectorySummary {
-            session_id: session_id.to_string(),
-            last_modified_ms: Some(historical_ms),
-            step_count: Some(4),
-            idle: true,
-            connection_fingerprint: format!("pid:100:port:{port}"),
-        };
-        let plain_conn = enrichment_test_connection(port);
-        let artifact =
-            try_fetch_session_artifact(&summary, &plain_conn, &mut budget, &mut SyncRpc::default())
-                .unwrap()
-                .expect("undated session should export");
-        assert!(artifact.uses_file_mtime);
-        assert!(
-            artifact.can_reuse_rpc,
-            "unchanged uses_file_mtime session without enrichment failure must be cacheable"
-        );
+        let connections = [enrichment_test_connection(port)];
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
 
-        let path = write_session_artifact(
-            session_id,
-            &artifact.contents,
-            artifact.uses_file_mtime,
-            artifact.last_modified_ms,
+        // An export without timestamps is reused like any other.
+        let manifest = load_antigravity_manifest().unwrap();
+        let mut earlier = serde_json::to_value(&manifest).unwrap();
+        earlier
+            .as_object_mut()
+            .unwrap()
+            .remove("rpcSources")
+            .unwrap();
+        earlier["sessions"][0]["historicalRpcReusable"] = true.into();
+        fs::write(
+            get_antigravity_manifest_path().unwrap(),
+            earlier.to_string(),
         )
         .unwrap();
-        let stamp = desktop_database_stamp(&db_dir.join(format!("{session_id}.db"))).unwrap();
-        let entry = ManifestSessionEntry {
-            session_id: session_id.to_string(),
-            artifact_path: to_relative_artifact_path(&path).unwrap(),
-            last_modified_ms: artifact.last_modified_ms,
-            step_count: artifact.step_count,
-            connection_fingerprint: "pid:999:port:12345".to_string(),
-            artifact_hash: artifact.artifact_hash,
-            desktop_rpc_cache: Some(DesktopRpcCache {
-                database: stamp.clone(),
-                fetched_at: UNIX_EPOCH,
-            }),
-            historical_rpc_reusable: false,
-        };
-        assert!(
-            can_reuse_desktop_export(&entry, &summary, &stamp),
-            "idle uses_file_mtime session must reuse cache even when fetched_at > 5 min and connection_fingerprint changed"
-        );
-        assert_eq!(
-            seen.lock()
-                .unwrap()
-                .iter()
-                .filter(|m| *m == "GetCascadeTrajectory")
-                .count(),
-            1
-        );
+        let earlier = fs::read(get_antigravity_manifest_path().unwrap()).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+
+        seen.lock().unwrap().clear();
+        let result = sync_antigravity_cache_with_connections(&connections, true);
+        assert!(result.synced && !result.partial, "{result:?}");
+        assert_eq!(metadata_requests(&seen), 0);
+        let upgraded = load_antigravity_manifest().unwrap();
+        assert_eq!(upgraded.rpc_sources, manifest.rpc_sources);
+
+        // Recording a locked database rewrites the manifest without an RPC sync.
+        fs::write(get_antigravity_manifest_path().unwrap(), earlier).unwrap();
+        let locked = export.with_file_name("locked.db");
+        let writer = write_conversation_database(&locked, &[readable_generation()]);
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        let upgraded = load_antigravity_manifest().unwrap();
+        let key = manifest_key(&locked);
+        assert!(upgraded.unreadable_since_ms.contains_key(&key));
+        assert_eq!(upgraded.rpc_sources, manifest.rpc_sources);
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+    }
+
+    #[test]
+    #[serial]
+    fn exports_from_earlier_versions_follow_nested_changes_without_an_rpc_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let logs = temp
+            .path()
+            .join(".gemini/antigravity/brain/upgraded/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript.jsonl");
+        fs::write(&transcript, b"{}\n").unwrap();
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        let manifest = load_antigravity_manifest().unwrap();
+        let path = get_antigravity_manifest_path().unwrap();
+        let mut earlier = serde_json::to_value(&manifest).unwrap();
+        earlier.as_object_mut().unwrap().remove("rpcSources");
+        earlier["sessions"][0]["historicalRpcReusable"] = true.into();
+        fs::write(&path, earlier.to_string()).unwrap();
+
+        // Nothing is locked and nothing needs RPC.
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        let upgraded = load_antigravity_manifest().unwrap();
+        assert_eq!(upgraded.rpc_sources, manifest.rpc_sources);
+        assert!(!upgraded.sessions[0].historical_rpc_reusable);
+        let saved = fs::read(&path).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(fs::read(&path).unwrap(), saved, "upgraded only once");
+
+        let mut file = fs::File::options().append(true).open(&transcript).unwrap();
+        file.write_all(b"{}\n").unwrap();
+        drop(file);
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
     }
 
     #[test]
@@ -9619,10 +11780,9 @@ mod tests {
                 step_count: Some(1),
                 connection_fingerprint: "pid:1:port:1".to_string(),
                 artifact_hash: None,
-                desktop_rpc_cache: None,
                 historical_rpc_reusable: false,
             }],
-            last_attempted_ms: BTreeMap::new(),
+            ..Default::default()
         };
         save_antigravity_manifest(&initial_manifest).unwrap();
 
@@ -9708,7 +11868,6 @@ mod tests {
                     step_count: Some(50),
                     connection_fingerprint: "pid:1:port:1".to_string(),
                     artifact_hash: None,
-                    desktop_rpc_cache: None,
                     historical_rpc_reusable: false,
                 },
                 ManifestSessionEntry {
@@ -9718,11 +11877,10 @@ mod tests {
                     step_count: Some(5),
                     connection_fingerprint: "pid:1:port:1".to_string(),
                     artifact_hash: None,
-                    desktop_rpc_cache: None,
                     historical_rpc_reusable: false,
                 },
             ],
-            last_attempted_ms: BTreeMap::new(),
+            ..Default::default()
         };
         let summaries = vec![
             TrajectorySummary {
@@ -10007,7 +12165,7 @@ mod tests {
         });
         let connection = enrichment_test_connection(port);
 
-        // Pass 1: hist-a exports with failed enrichment -> historical_rpc_reusable = false.
+        // Pass 1: hist-a exports with failed enrichment -> not remembered as answered.
         ENRICH_CLOCK_ELAPSED_MS.store(0, Ordering::SeqCst);
         let pass1 = sync_antigravity_cache_impl_with_deadline(
             std::slice::from_ref(&connection),
@@ -10020,13 +12178,12 @@ mod tests {
         .unwrap();
         assert!(pass1.budget_exhausted && pass1.partial_error.is_none());
         let manifest1 = load_antigravity_manifest().unwrap();
-        let entry_a = manifest1
-            .sessions
-            .iter()
-            .find(|e| e.session_id == "hist-a")
-            .expect("hist-a should be checkpointed");
         assert!(
-            !entry_a.historical_rpc_reusable,
+            manifest1.sessions.iter().any(|e| e.session_id == "hist-a"),
+            "hist-a should be checkpointed"
+        );
+        assert!(
+            !manifest1.rpc_sources.contains_key("hist-a"),
             "failed enrichment must not mark historical session reusable"
         );
 
@@ -10048,14 +12205,7 @@ mod tests {
             manifest2.sessions.iter().any(|e| e.session_id == "hist-b"),
             "unvisited hist-b must not be starved by hist-a's enrichment retry"
         );
-        assert!(
-            manifest2
-                .sessions
-                .iter()
-                .find(|e| e.session_id == "hist-b")
-                .unwrap()
-                .historical_rpc_reusable
-        );
+        assert!(manifest2.rpc_sources.contains_key("hist-b"));
 
         // Pass 3 (enrichment endpoint recovered, unbounded): hist-a is retried and recovers
         // real timestamps, while hist-b is reused without another metadata RPC.
@@ -10073,7 +12223,7 @@ mod tests {
             .find(|e| e.session_id == "hist-a")
             .unwrap();
         assert!(
-            entry_a_recovered.historical_rpc_reusable,
+            manifest3.rpc_sources.contains_key("hist-a"),
             "hist-a should become reusable once enrichment succeeds"
         );
         let artifact_a_path =
@@ -10266,7 +12416,6 @@ mod tests {
                 step_count: Some(1),
                 connection_fingerprint: "pid:1:port:1".to_string(),
                 artifact_hash: None,
-                desktop_rpc_cache: None,
                 historical_rpc_reusable: false,
             });
         }
@@ -10354,7 +12503,6 @@ mod tests {
                     step_count: Some(1),
                     connection_fingerprint: "pid:1:port:1".to_string(),
                     artifact_hash: None,
-                    desktop_rpc_cache: None,
                     historical_rpc_reusable: false,
                 },
                 ManifestSessionEntry {
@@ -10364,11 +12512,10 @@ mod tests {
                     step_count: Some(1),
                     connection_fingerprint: "pid:1:port:1".to_string(),
                     artifact_hash: None,
-                    desktop_rpc_cache: None,
                     historical_rpc_reusable: false,
                 },
             ],
-            last_attempted_ms: BTreeMap::new(),
+            ..Default::default()
         };
         save_antigravity_manifest(&initial_manifest).unwrap();
 

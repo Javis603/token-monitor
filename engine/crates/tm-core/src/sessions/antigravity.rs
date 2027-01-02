@@ -88,7 +88,12 @@ fn parse_antigravity_file_inner(
                 is_v2_session = value.get("version").and_then(Value::as_u64) == Some(2);
             }
             "usage" => {
-                let fallback_ts = session_timestamp.filter(|&ts| ts > 0).or(fallback_file_ts);
+                // A row taken from an older export keeps the time that file had.
+                let own_fallback_ts = to_safe_i64(value.get("fallbackTimestamp"));
+                let fallback_ts = Some(own_fallback_ts)
+                    .filter(|&ts| ts > 0)
+                    .or(session_timestamp)
+                    .or(fallback_file_ts);
                 let row_is_v2 = is_v2_session
                     || value.get("v").and_then(Value::as_u64) == Some(2)
                     || value
@@ -244,6 +249,22 @@ fn to_safe_i64(value: Option<&Value>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_without_a_time_uses_its_own_fallback_first() {
+        let input = r#"{"type":"session_meta","sessionId":"abc","modelId":"claude-sonnet-4.6"}
+{"type":"usage","sessionId":"abc","timestamp":null,"fallbackTimestamp":1711200000000,"input":12,"v":2}
+{"type":"usage","sessionId":"abc","timestamp":1711300000000,"fallbackTimestamp":1711200000000,"input":13,"v":2}
+"#;
+        let path = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(path.path(), input).unwrap();
+
+        let (dated, undated) = parse_antigravity_file_partitioned(path.path());
+        assert_eq!(undated.len(), 1);
+        assert_eq!(undated[0].timestamp, 1_711_200_000_000);
+        assert_eq!(dated.len(), 1);
+        assert_eq!(dated[0].timestamp, 1_711_300_000_000);
+    }
 
     #[test]
     fn parse_usage_row_with_meta_fallback() {

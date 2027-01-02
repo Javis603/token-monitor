@@ -453,10 +453,11 @@ impl SourceFingerprint {
 
     #[cfg(test)]
     pub(crate) fn from_sqlite_path(path: &Path) -> Option<Self> {
-        let related_paths = ["-wal"]
-            .into_iter()
-            .map(|suffix| (suffix.to_string(), append_path_suffix(path, suffix)));
-        Self::from_path_with_related_mode(path, related_paths, ContentHashMode::SamplesOnly)
+        Self::from_path_with_related_mode(
+            path,
+            sqlite_related_paths(path)?,
+            ContentHashMode::SamplesOnly,
+        )
     }
 
     /// Fingerprint for a Jcode session snapshot and its append-only journal
@@ -680,15 +681,12 @@ impl SourceFingerprint {
         path: &Path,
         cached: Option<&Self>,
     ) -> Option<FingerprintStatus> {
-        let related_paths = ["-wal"]
-            .into_iter()
-            .map(|suffix| (suffix.to_string(), append_path_suffix(path, suffix)));
         // SQLite databases can be tens of GB; skip the whole-file content hash
         // (size + mtime + samples detect changes, and no SQLite source reads
         // content_hash). See ContentHashMode.
         Self::check_path_with_related_mode(
             path,
-            related_paths,
+            sqlite_related_paths(path)?,
             cached,
             ContentHashMode::SamplesOnly,
         )
@@ -6678,6 +6676,19 @@ fn file_fingerprint_parts(
     Some((size, modified_ns, sample_hashes, content_hash))
 }
 
+/// The WAL beside a database, and beside its target when it is a symlink. The
+/// stored target path also invalidates the entry when the link is repointed.
+fn sqlite_related_paths(path: &Path) -> Option<Vec<(String, PathBuf)>> {
+    let names = crate::sqlite_sidecars::database_names(path).ok()?;
+    Some(
+        ["-wal", "target-wal"]
+            .into_iter()
+            .zip(names)
+            .map(|(label, name)| (label.to_string(), append_path_suffix(&name, "-wal")))
+            .collect(),
+    )
+}
+
 fn append_path_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut os = OsString::from(path.as_os_str());
     os.push(suffix);
@@ -11431,9 +11442,9 @@ mod tests {
             assert_eq!(
                 identity.parser_version,
                 if client == ClientId::AntigravityCli {
-                    7
+                    8
                 } else {
-                    6
+                    7
                 }
             );
             for parser_version in 2..identity.parser_version {
@@ -14915,15 +14926,15 @@ mod tests {
     #[test]
     fn test_antigravity_family_bump_moves_the_parser_generation() {
         assert_eq!(parser_version(ClientId::Antigravity), 3);
-        assert_eq!(parser_version(ClientId::AntigravityCli), 7);
-        assert_eq!(parser_version(ClientId::AntigravityExtension), 6);
+        assert_eq!(parser_version(ClientId::AntigravityCli), 8);
+        assert_eq!(parser_version(ClientId::AntigravityExtension), 7);
 
-        for stale_version in [1, 2, 3, 4, 5, 6] {
+        for stale_version in [1, 2, 3, 4, 5, 6, 7] {
             let stale_generation = parser_generation_for_versions(
                 ClientId::ALL.iter().copied().map(|c| {
                     if (c == ClientId::Antigravity && stale_version < 3)
-                        || (c == ClientId::AntigravityCli && stale_version < 7)
-                        || (c == ClientId::AntigravityExtension && stale_version < 6)
+                        || (c == ClientId::AntigravityCli && stale_version < 8)
+                        || (c == ClientId::AntigravityExtension && stale_version < 7)
                     {
                         stale_version
                     } else {
@@ -14936,7 +14947,7 @@ mod tests {
             assert_ne!(
                 parser_generation(),
                 stale_generation,
-                "bumping Antigravity DB family to base v6 must invalidate v{stale_version} parser_generation(), \
+                "bumping Antigravity DB family to base v7 must invalidate v{stale_version} parser_generation(), \
                  preventing stale warm caches from reusing pre-transcript totals"
             );
         }
@@ -15030,8 +15041,8 @@ mod tests {
                 current_identity.parser_version,
                 match client {
                     ClientId::Antigravity => 3,
-                    ClientId::AntigravityCli => 7,
-                    _ => 6,
+                    ClientId::AntigravityCli => 8,
+                    _ => 7,
                 }
             );
             let stale_identity = CacheIdentity {

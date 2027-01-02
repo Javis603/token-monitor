@@ -33,6 +33,14 @@ function antigravityDataRoots(home = os.homedir()) {
   return ANTIGRAVITY_DATA_ROOTS.map((name) => path.join(home, '.gemini', name));
 }
 
+// Conversation databases under these roots are scanned directly. Only an older
+// encoded conversation needs the language server to read it.
+function isAntigravityEncodedConversation(filePath) {
+  const file = String(filePath || '');
+  return path.extname(file).toLowerCase() === '.pb'
+    && path.basename(path.dirname(file)).toLowerCase() === 'conversations';
+}
+
 // The engine can also reach an Insiders language server, on macOS only. Its
 // databases are scanned directly, so the root permits a scheduled sync but is
 // not a source root: a conversation write there must not spawn one.
@@ -348,6 +356,7 @@ module.exports = {
   antigravityDataRoots,
   antigravitySyncLockPath,
   createAntigravitySelfSync,
+  isAntigravityEncodedConversation,
   processIdIsAlive,
   removeOwnedAntigravitySyncLock,
   repairAntigravitySyncLock

@@ -283,7 +283,18 @@ test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine
       assert.match(result.stdout, /--budget-ms/);
       assert.equal(run(index, ['antigravity', 'sync', '--budget-ms', '0']).status, 2);
     }
-    if (process.platform !== 'win32') compare(['antigravity', 'sync', '--budget-ms', '25000'], 1, 'text');
+    if (process.platform === 'win32') return;
+    // Process discovery cannot run with this PATH, so success proves that the
+    // sync ended before it.
+    const sync = ['antigravity', 'sync', '--budget-ms', '25000'];
+    const settled = run(0, sync);
+    assert.equal(settled.status, 0, settled.stderr);
+    assert.match(settled.stdout, /No Antigravity conversation needs an RPC sync/);
+    const conversations = path.join(home, '.gemini', 'antigravity', 'conversations');
+    fs.mkdirSync(conversations, { recursive: true });
+    fs.writeFileSync(path.join(conversations, 'encoded.pb'), 'encoded');
+    compare(sync, 1, 'text');
+    fs.rmSync(path.dirname(conversations), { recursive: true });
   });
   await t.test('Amp missing executable and partial export preserve counts and exit status', () => {
     const args = ['amp', 'sync', '--json', '--timeout', '2'];

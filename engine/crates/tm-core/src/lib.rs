@@ -23,6 +23,7 @@ pub mod recovery;
 pub mod scanner;
 pub mod sessionize;
 pub mod sessions;
+pub mod sqlite_sidecars;
 pub mod token_monitor;
 
 pub use aggregator::*;
@@ -41,7 +42,7 @@ pub use sessions::{CostSource, SharedStr, UnifiedMessage};
 
 use rayon::prelude::*;
 use sessions::factory_cloud::SubscriptionScope as FactorySubscriptionScope;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -321,7 +322,7 @@ impl std::str::FromStr for GroupBy {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TokenBreakdown {
     pub input: i64,
     pub output: i64,
@@ -11837,11 +11838,10 @@ type AntigravitySourceParserWithV1 = fn(&Path) -> (Vec<UnifiedMessage>, Vec<Unif
 #[cfg(test)]
 mod antigravity_cache_tests;
 
-/// Read Antigravity surfaces in legacy-first order, but place cache entries that
-/// relied on fallback timestamps (e.g. file modification time when the usage record
-/// lacked a timestamp) after database sources (antigravity-cli and antigravity-extension).
-/// This ensures authoritative database timestamps win deduplication over cache mtime
-/// fallbacks, while preserving cache rows when no database record exists.
+/// Read Antigravity databases ahead of the RPC sync cache. Sync stops exporting
+/// a conversation once its database is readable, so a cached row may be out of
+/// date and only counts where no database still has it. Cached rows dated by
+/// file modification time come last, after the transcript fallback.
 fn parse_antigravity_family_messages(
     scan_result: &scanner::ScanResult,
     pricing: Option<&pricing::PricingService>,
@@ -11929,6 +11929,11 @@ fn parse_antigravity_family_messages(
         db_messages.extend(source_messages);
     }
 
+    drop_unidentified_database_copies(
+        &db_messages,
+        &mut antigravity_authoritative,
+        &mut antigravity_fallback,
+    );
     let covered_session_ids: HashSet<SharedStr> = antigravity_authoritative
         .iter()
         .chain(db_messages.iter())
@@ -11943,8 +11948,8 @@ fn parse_antigravity_family_messages(
     );
 
     let mut messages = Vec::new();
-    messages.extend(antigravity_authoritative);
     messages.extend(db_messages);
+    messages.extend(antigravity_authoritative);
     messages.extend(transcript_fallback.messages);
     messages.extend(antigravity_fallback);
 
@@ -12136,6 +12141,11 @@ fn parse_antigravity_family_messages_with_recount_proofs(
         db_v1_messages.extend(source_v1_messages);
     }
 
+    drop_unidentified_database_copies(
+        &db_messages,
+        &mut antigravity_authoritative,
+        &mut antigravity_fallback,
+    );
     let covered_session_ids: HashSet<SharedStr> = antigravity_authoritative
         .iter()
         .chain(db_messages.iter())
@@ -12175,11 +12185,12 @@ fn parse_antigravity_family_messages_with_recount_proofs(
         }
     }
     let mut messages = Vec::new();
-    messages.extend(antigravity_authoritative);
     messages.extend(db_messages);
+    messages.extend(antigravity_authoritative);
     messages.extend(transcript_fallback.messages);
     messages.extend(antigravity_fallback);
 
+    // The reading this recounts preferred exported rows, so it keeps that order.
     let mut v1_messages = Vec::new();
     v1_messages.extend(antigravity_v1);
     v1_messages.extend(db_v1_messages);
@@ -12241,7 +12252,7 @@ fn load_or_parse_antigravity_db_source(
     use message_cache::{CachedSourceEntry, FingerprintStatus, SourceFingerprint};
     let identity = message_cache::CacheIdentity::for_client(client);
     let cached = source_cache.take(identity, path);
-    let cache_eligible_before = antigravity_db_cache_eligible(path);
+    let cache_eligible_before = sqlite_sidecars::main_file_is_current(path);
     let before =
         SourceFingerprint::check_sqlite_path(path, cached.as_ref().map(|entry| &entry.fingerprint));
     if cache_eligible_before
@@ -12266,7 +12277,7 @@ fn load_or_parse_antigravity_db_source(
             Some(FingerprintStatus::Unchanged)
         )
     });
-    let cache_eligible_after = antigravity_db_cache_eligible(path);
+    let cache_eligible_after = sqlite_sidecars::main_file_is_current(path);
     if scan.complete
         && (scan.timestamp_pending || !cache_eligible_before || !cache_eligible_after || !stable)
     {
@@ -12293,24 +12304,6 @@ fn load_or_parse_antigravity_db_source(
     }
 }
 
-fn antigravity_db_cache_eligible(path: &Path) -> bool {
-    // SQLite can resolve a database symlink before locating its WAL. The
-    // alias's sibling WAL then says nothing about the snapshot SQLite reads.
-    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-        return false;
-    }
-    let mut wal = path.as_os_str().to_os_string();
-    wal.push("-wal");
-    antigravity_wal_allows_cache(std::fs::metadata(Path::new(&wal)))
-}
-
-fn antigravity_wal_allows_cache(metadata: std::io::Result<std::fs::Metadata>) -> bool {
-    match metadata {
-        Ok(metadata) => metadata.is_file() && metadata.len() == 0,
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
 fn refresh_antigravity_cached_messages(
     entry: message_cache::CachedSourceEntry,
 ) -> Vec<UnifiedMessage> {
@@ -12321,10 +12314,163 @@ fn refresh_antigravity_cached_messages(
     messages
 }
 
+/// A failed attempt can report usage without a response ID, which leaves the
+/// family dedup nothing to match. The sync cache exports the same attempts from
+/// the same conversation, so drop one cached row per database row that agrees on
+/// everything both sources record.
+fn drop_unidentified_database_copies(
+    database: &[UnifiedMessage],
+    dated: &mut Vec<UnifiedMessage>,
+    undated: &mut Vec<UnifiedMessage>,
+) {
+    #[derive(Default)]
+    struct Attempts<'a> {
+        copies: Vec<&'a UnifiedMessage>,
+        /// Position among the dated and then the undated rows.
+        exports: Vec<(usize, &'a UnifiedMessage)>,
+    }
+
+    let key = |message: &UnifiedMessage| (message.session_id.clone(), message.tokens.clone());
+    let mut buckets: HashMap<(SharedStr, TokenBreakdown), Attempts<'_>> = HashMap::new();
+    let mut replicated = HashSet::new();
+    for message in database {
+        // Replica rows were given a key in place of the missing response ID.
+        // Every replica holds the same attempt, which still counts once.
+        let unidentified = match message.dedup_key.as_deref() {
+            None => true,
+            Some(key) => key.starts_with("orca:") && replicated.insert(key),
+        };
+        if unidentified {
+            buckets
+                .entry(key(message))
+                .or_default()
+                .copies
+                .push(message);
+        }
+    }
+    if buckets.is_empty() {
+        return;
+    }
+    let first_undated = dated.len();
+    for (position, message) in dated.iter().chain(undated.iter()).enumerate() {
+        if message.dedup_key.is_none() {
+            if let Some(attempts) = buckets.get_mut(&key(message)) {
+                attempts.exports.push((position, message));
+            }
+        }
+    }
+
+    let mut dropped = HashSet::new();
+    for Attempts {
+        copies,
+        mut exports,
+    } in buckets.into_values()
+    {
+        // Both sources date an attempt by its generation. A row that has no
+        // time of its own can match any.
+        let same_time = |(position, export): &(usize, &UnifiedMessage), copy: &UnifiedMessage| {
+            *position >= first_undated || export.timestamp == copy.timestamp
+        };
+        // The best evidence goes first: an own time, then an equal model. The
+        // rest only breaks ties, so that the order in which the exports were
+        // read never decides which of them stays.
+        exports.sort_by_cached_key(|export| {
+            let (position, message) = *export;
+            let names_a_copy = copies
+                .iter()
+                .any(|copy| same_time(export, copy) && copy.model_id == message.model_id);
+            (
+                position >= first_undated,
+                !names_a_copy,
+                message.timestamp,
+                &message.model_id,
+                &message.pricing_model_id,
+                &message.provider_id,
+                message.billing_identity.id(),
+            )
+        });
+        let matched = match_in_order(exports.len(), copies.len(), |export, copy| {
+            same_time(&exports[export], copies[copy])
+                && antigravity_models_agree(copies[copy], exports[export].1)
+        });
+        dropped.extend(
+            exports
+                .iter()
+                .zip(matched)
+                .filter(|(_, partner)| partner.is_some())
+                .map(|((position, _), _)| *position),
+        );
+    }
+    let mut position = 0;
+    for messages in [dated, undated] {
+        messages.retain(|_| {
+            position += 1;
+            !dropped.contains(&(position - 1))
+        });
+    }
+}
+
+/// Pair as many left items as possible with a right item of their own, and
+/// return the partner of each. An earlier left item never loses its place to a
+/// later one, but may move to another right item to make room.
+#[doc(hidden)]
+pub fn match_in_order(
+    left: usize,
+    right: usize,
+    agree: impl Fn(usize, usize) -> bool,
+) -> Vec<Option<usize>> {
+    let mut partner_of_left: Vec<Option<usize>> = vec![None; left];
+    let mut partner_of_right: Vec<Option<usize>> = vec![None; right];
+    for start in 0..left {
+        let mut reached_from: Vec<Option<usize>> = vec![None; right];
+        let mut queue = VecDeque::from([start]);
+        let mut free = None;
+        'search: while let Some(item) = queue.pop_front() {
+            for candidate in 0..right {
+                if reached_from[candidate].is_some() || !agree(item, candidate) {
+                    continue;
+                }
+                reached_from[candidate] = Some(item);
+                match partner_of_right[candidate] {
+                    Some(owner) => queue.push_back(owner),
+                    None => {
+                        free = Some(candidate);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        // Move everyone on the way to the free item over by one.
+        while let Some(candidate) = free {
+            let item = reached_from[candidate].expect("a reached item has an origin");
+            partner_of_right[candidate] = Some(item);
+            free = partner_of_left[item].replace(candidate);
+        }
+    }
+    partner_of_left
+}
+
+/// The export keeps a placeholder for a generation without a model ID, while
+/// the database reader recovers the ID from the rest of the conversation.
+fn antigravity_models_agree(left: &UnifiedMessage, right: &UnifiedMessage) -> bool {
+    let unnamed = |message: &UnifiedMessage| {
+        let model = message
+            .pricing_model_id
+            .as_deref()
+            .unwrap_or(message.model_id.as_ref())
+            .trim()
+            .to_ascii_lowercase();
+        model == "unknown"
+            || model.starts_with("model_placeholder_")
+            || is_generic_routing_label(message.provider_id.as_ref(), &model)
+    };
+    left.model_id == right.model_id || unnamed(left) || unnamed(right)
+}
+
 /// Use response IDs across the family and exact generation identities
 /// within Orca replicas. Equal counts and timestamps alone are insufficient.
-/// Native databases can supply timing missing from the earlier sync-cache
-/// copy, but only when the model and every token bucket agree.
+/// A later copy can supply timing missing from the one that was kept, but only
+/// when the model and every token bucket agree.
 fn dedupe_antigravity_family_messages(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
     let mut seen_response_ids: HashMap<String, usize> = HashMap::new();
     let mut unique: Vec<UnifiedMessage> = Vec::new();
@@ -13376,13 +13522,13 @@ mod tests {
 
         assert_eq!(messages.len(), 3);
 
-        // 1. Authoritative cache row wins over DB row:
+        // 1. DB row wins even over a cache row with its own timestamp:
         let msg_auth = messages
             .iter()
             .find(|m| m.dedup_key.as_deref() == Some("resp-auth"))
             .unwrap();
-        assert_eq!(msg_auth.client, "antigravity");
-        assert_eq!(msg_auth.timestamp, 1_711_200_000_000);
+        assert_eq!(msg_auth.client, "antigravity-extension");
+        assert_eq!(msg_auth.timestamp, 1_711_050_000_000);
 
         // 2. DB row wins over fallback cache row:
         let msg_fallback = messages
@@ -13400,17 +13546,21 @@ mod tests {
         assert_eq!(msg_only.client, "antigravity");
         assert!(msg_only.timestamp > 0);
 
-        // Verify recount proof for antigravity-extension preserves cacheRead
-        let ext_proof = proofs.get("antigravity-extension");
-        assert!(ext_proof.is_some());
-        for models in ext_proof.unwrap().values() {
-            for entry in models.values() {
-                assert_eq!(
-                    entry.previous.tokens.cache_read, entry.corrected.tokens.cache_read,
-                    "cacheRead must not drop for extension"
-                );
-            }
-        }
+        // The previous reading counted resp-auth from the export, and the
+        // current one counts it from the database.
+        let total = |client: &str, bucket: fn(&super::RecountProofEntry) -> i64| -> i64 {
+            proofs[client]
+                .values()
+                .flat_map(|models| models.values())
+                .map(bucket)
+                .sum()
+        };
+        assert_eq!(total("antigravity", |e| e.previous.tokens.input), 30);
+        let extension = "antigravity-extension";
+        assert_eq!(total(extension, |e| e.previous.tokens.input), 1_232);
+        assert_eq!(total(extension, |e| e.corrected.tokens.input), 200);
+        assert_eq!(total(extension, |e| e.previous.tokens.cache_read), 500);
+        assert_eq!(total(extension, |e| e.corrected.tokens.cache_read), 1_000);
     }
 
     #[test]

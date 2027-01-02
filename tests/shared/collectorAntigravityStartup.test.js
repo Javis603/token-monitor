@@ -296,7 +296,7 @@ for (const sourceChanged of [false, true]) test(
       fs.rmSync(homeDir, { force: true, recursive: true });
     });
     await collector.whenIdle();
-    if (sourceChanged) watcher.emit('all', 'change', path.join(homeDir, '.gemini', 'antigravity', 'conversations', 'test.db'));
+    if (sourceChanged) watcher.emit('all', 'change', path.join(homeDir, '.gemini', 'antigravity', 'conversations', 'test.pb'));
     t.mock.timers.tick(1);
     await collector.whenIdle();
     assert.equal(attempts, 1);

@@ -26,11 +26,10 @@ const {
 // Re-running these syncs on every ordinary tick is pure overhead, so they keep
 // their own slow cadence rather than the collector's.
 const SYNC_MIN_INTERVAL_MS = 5 * 60 * 1000;
-// A watch event on an Antigravity conversation source can make the cache stale,
+// A write to an encoded Antigravity conversation makes its cached export stale,
 // so waiting out the idle cadence would delay live updates. The shorter floor
-// still matters because `tokscale antigravity sync` discovers processes, probes
-// their listening ports, and fetches sessions over RPC when it cannot reuse a
-// verified export. The source SQLite WAL can change throughout a turn.
+// still matters because `tokscale antigravity sync` then discovers processes,
+// probes their listening ports, and fetches the conversation over RPC.
 const SYNC_SOURCE_EVENT_MIN_INTERVAL_MS = 10 * 1000;
 
 // What a failed sync is allowed to say about itself. A stable code rather than

@@ -29,7 +29,25 @@ Token Monitor recognizes these native Antigravity roots under `~/.gemini/`:
 
 An `antigravity-insiders` directory also permits scheduled syncs on macOS. Its databases are scanned directly, so writes there do not start a sync. The Insiders language server writes its port and token to private `hub_*.json` files under `antigravity-insiders/daemon`. The engine uses a file only when it belongs to the current user, its PID runs an Insiders language server from `/Applications`, and that process owns the loopback listener. Each new connection rechecks socket ownership before the token is sent. Hubs that offer only HTTPS are skipped, because that client cannot verify the connected process.
 
-When Antigravity tracking is enabled and at least one native root exists, `maybeSyncAntigravity()` in `src/shared/providers/antigravity/selfSync.js` runs `tokscale antigravity sync` before the relevant scan. It is built once by the collector, which injects the process-wide self-sync throttle and the tokscale command resolver rather than letting this module create either. `tokscale` writes the normalized cache under its configured `antigravity-cache` directory.
+When Antigravity tracking is enabled and at least one native root exists, `maybeSyncAntigravity()` in `src/shared/providers/antigravity/selfSync.js` runs `tokscale antigravity sync` before the relevant scan. The sync first checks whether any conversation [needs RPC](#when-a-conversation-needs-rpc) and otherwise exits without looking for a language server. It is built once by the collector, which injects the process-wide self-sync throttle and the tokscale command resolver rather than letting this module create either. `tokscale` writes the normalized cache under its configured `antigravity-cache` directory.
+
+#### When a conversation needs RPC
+
+Each RPC makes the language server load that conversation and keep it in memory until it restarts, so the engine asks only for usage it cannot read itself:
+
+- A readable `.db` never uses RPC, whether it is a symlink, active or still without usage. Its rows also outrank an older export. Exports already in `antigravity-cache` stay on disk, including those of deleted conversations.
+- A `.db` whose rows all fail to decode, a `.pb` without a `.db` in the same directory, and a `brain/<id>` directory of a conversation without either are requested once. The manifest's `rpcSources` records the files behind each answer by their resolved path: the conversation file, pending SQLite sidecars and everything inside its `brain` directory. The conversation is requested again when one of them changes, or when its cached export is missing or damaged. An answer without usage has no export to check.
+- A `.db` that is locked or cannot be read in full keeps its last scanned usage and is checked again on each sync. Only one that stays that way for 10 minutes is requested. Each copy has its own 10 minutes.
+- Copies of one conversation in several roots are judged separately, because one can hold usage another does not. A readable `.db` in one root therefore does not stop the request for a `.pb` in another.
+- Each app's server answers only for the copies in its own data directory, taken from `--app_data_dir` and `--gemini_dir` on its command line. A copy whose server is not running stays pending, whatever another server answers. Any server can answer for `antigravity-backup`, which no app opens. A server whose directory is unknown covers only a conversation with a single copy.
+- Different histories of one conversation share one export, in which an attempt they have in common counts once. A shared ID settles that. Otherwise two rows are the same attempt when their model and tokens agree and neither their IDs nor their times contradict. An answer replaces the export only when the answering servers hold every copy and none is in `antigravity-backup`. Otherwise it is added to what is there.
+- A usage row without a time takes that of its generation, or else the time the answering app last changed the conversation. Combining exports writes that time to the row as `fallbackTimestamp`, so older usage does not move to another day.
+- `rpcServersAsked` records the servers that left a copy pending, such as one that does not know a `.pb`. Later syncs still look for language servers, but request the conversation only from one not asked yet. A change to its files clears this, and a restarted server counts as a new one.
+- On Windows, SQLite looks for a symlinked database's WAL beside the name it opened. The engine opens whichever of the link and its target has a pending sidecar. When both do, no name shows everything, so the database counts as unreadable.
+
+Retried generations are one row per attempt, as in the RPC export. The database keeps attempts in `chatModel` field 17, and their sum in field 4 is used only when no attempt has usage.
+
+#### Scheduling
 
 The widget publishes its first local usage scan from the existing cache before a due startup sync. The normal source catch-up queue then syncs Antigravity and runs a complete collection to pick up newly imported historical usage. Source changes after startup still use targeted Today scans. Explicit refreshes and one-shot collection still await the sync before scanning.
 
@@ -47,7 +65,7 @@ Normal scans include both database identities. A custom Antigravity root is pass
 
 ### Watch behavior
 
-The native roots are watched so that a change there triggers an Antigravity-targeted refresh. Read-only SQLite scans can rewrite `*.db-shm` wal-indexes and create and remove empty `*.db-wal` sidecars for quiescent conversations. The collector ignores SHM events and empty WAL additions and changes. It also ignores removal of a conversation WAL last observed at 0 bytes. Database writes, non-empty WAL changes and WAL removals without a prior empty observation still trigger a refresh. Runtime and summary-mirror files such as `agyhub_summaries_proto.pb` stay ignored. Summary updates use `conversation_summaries.db(-wal)` without requesting RPC self-sync.
+The native roots are watched so that a change there triggers an Antigravity-targeted refresh. Only a write to `conversations/*.pb` also requests a self-sync. An undecodable database waits for the next scheduled or explicit one. Read-only SQLite scans can rewrite `*.db-shm` wal-indexes and create and remove empty `*.db-wal` sidecars for quiescent conversations. The collector ignores SHM events and empty WAL additions and changes. It also ignores removal of a conversation WAL last observed at 0 bytes. Database writes, non-empty WAL changes and WAL removals without a prior empty observation still trigger a refresh. Runtime and summary-mirror files such as `agyhub_summaries_proto.pb` stay ignored. Summary updates use `conversation_summaries.db(-wal)`.
 
 For a conversation with neither usable database rows nor synced usage, Tokscale falls back to `brain/<id>/.system_generated/logs/transcript.jsonl`. Those transcripts are not watched, so their usage updates on the next full scan and carries no project.
 

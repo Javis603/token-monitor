@@ -46,6 +46,14 @@
 //!     - `#9` (varint)           → `thinking_output_tokens` (reasoning tokens)
 //!     - `#10` (varint)          → `response_output_tokens` (text output tokens)
 //!     - `#11` (string)          → `response_id` (dedup key)
+//!   - `#17` (message, repeated) → one entry per attempt (`retryInfos`)
+//!     - `#2` (message)          → that attempt's `ModelUsageStats`, same
+//!       fields as `#4`. Absent on an attempt that failed before using tokens.
+//!
+//! `#4` holds the sum over all attempts under the last attempt's response ID,
+//! while the RPC export lists each attempt under its own. Rows therefore come
+//! from `#17` when it carries usage, and from `#4` otherwise.
+//!
 //! - `trajectory_metadata_blob.#2` = `{#1: seconds, #2: nanos}` → created-at
 //! - `trajectory_metadata_blob.#1.#1` (string)                  → workspace URI
 //!
@@ -59,11 +67,13 @@
 //! (High)`) and could be localized.
 
 use super::utils::{
-    open_readonly_sqlite_opt, parse_timestamp_str, read_bounded_jsonl_line, sqlite_for_each_row_on,
-    BoundedJsonlRead, SqliteScan,
+    open_readonly_sqlite, open_readonly_sqlite_opt, parse_timestamp_str, read_bounded_jsonl_line,
+    sqlite_for_each_row_on, BoundedJsonlRead, SqliteScan,
 };
 use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
+use crate::sqlite_sidecars::name_to_open;
 use crate::{pricing, provider_identity, TokenBreakdown};
+use rayon::prelude::*;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -72,7 +82,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_ANTIGRAVITY_TRANSCRIPT_RECORD_BYTES: usize = 16 * 1024 * 1024;
@@ -89,7 +99,8 @@ const MAX_ANTIGRAVITY_TRANSCRIPT_RECORD_BYTES: usize = 16 * 1024 * 1024;
 /// to invalidate warm TUI aggregate caches.
 /// v4->v6 (downstream): retire snapshots with potentially stale inferred
 /// timestamps. Vendor builds already shipped v5 without the transcript fallback.
-pub const ANTIGRAVITY_DB_PARSER_BASE_VERSION: u32 = 6;
+/// v6->v7 (downstream): count every retry attempt under its own response ID.
+pub const ANTIGRAVITY_DB_PARSER_BASE_VERSION: u32 = 7;
 
 /// Parse an Antigravity CLI conversation database.
 pub fn parse_antigravity_cli_file(path: &Path) -> Vec<UnifiedMessage> {
@@ -387,7 +398,8 @@ fn parse_antigravity_db_file_inner(
     replica: bool,
     now_ms: i64,
 ) -> AntigravityDbRead {
-    let Some(conn) = open_readonly_sqlite_opt(path) else {
+    let name = name_to_open(path);
+    let Some(conn) = open_readonly_sqlite_opt(&name.path) else {
         return AntigravityDbRead::default();
     };
     if conn.busy_timeout(Duration::from_millis(100)).is_err()
@@ -434,8 +446,8 @@ fn parse_antigravity_db_file_inner(
     // must not declare this client's history complete then: the rest of the
     // family's snapshot could otherwise replace what this file still holds.
     let read_complete = match scan {
-        SqliteScan::Ran => true,
-        SqliteScan::NotPrepared => !has_gen_metadata(&conn),
+        SqliteScan::Ran => name.complete,
+        SqliteScan::NotPrepared => name.complete && !has_gen_metadata(&conn),
         SqliteScan::NotOpened | SqliteScan::NotExecuted | SqliteScan::Incomplete => false,
     };
     let session_models = SessionModels::from_blobs(rows.iter().map(|(_, blob)| blob.as_slice()));
@@ -459,8 +471,9 @@ fn parse_antigravity_db_file_inner(
         // NULL indices have no guaranteed order in SQL. Number occurrences
         // per payload so a reordered copy still matches, and identical calls
         // within one database survive. Both recounts use the same ordinal.
-        let mut copy_key = None;
-        let mut identify_copy = |message: &mut UnifiedMessage| {
+        let mut copy_key: Option<String> = None;
+        // `position` tells apart the attempts of one row that have no ID.
+        let mut identify_copy = |message: &mut UnifiedMessage, position: usize| {
             if replica && message.dedup_key.is_none() {
                 let key = copy_key.get_or_insert_with(|| {
                     let digest = Sha256::digest(blob);
@@ -473,30 +486,36 @@ fn parse_antigravity_db_file_inner(
                         }
                     }
                 });
-                message.dedup_key = Some(key.clone());
+                message.dedup_key = Some(match position {
+                    0 => key.clone(),
+                    _ => format!("{key}:{position}"),
+                });
             }
         };
         // `fallback_ms` is the per-row timestamp fallback; each row prefers its
         // own per-generation wall-clock stamp (see `parse_gen_metadata`).
         // `created_ms` travels separately because only a genuinely decoded
         // session created-at may anchor the inferred 1.1.18 reading.
-        if let Some(mut message) = parse_gen_metadata(blob, &ctx, &mut seen_response_ids, *gen_idx)
-        {
+        let mut unidentified = 0;
+        for mut message in parse_gen_metadata(blob, &ctx, &mut seen_response_ids, *gen_idx) {
             if meta.workspace_key.is_some() {
                 message.set_workspace(meta.workspace_key.clone(), meta.workspace_label.clone());
             }
-            identify_copy(&mut message);
+            if message.dedup_key.is_none() {
+                identify_copy(&mut message, unidentified);
+                unidentified += 1;
+            }
             messages.push(message);
         }
         if include_v1 {
             if let Some(mut v1_message) =
-                parse_gen_metadata_with_mode(blob, &ctx, &mut seen_v1_response_ids, *gen_idx, true)
+                parse_gen_metadata_v1(blob, &ctx, &mut seen_v1_response_ids, *gen_idx)
             {
                 if meta.workspace_key.is_some() {
                     v1_message
                         .set_workspace(meta.workspace_key.clone(), meta.workspace_label.clone());
                 }
-                identify_copy(&mut v1_message);
+                identify_copy(&mut v1_message, 0);
                 v1_messages.push(v1_message);
             }
         }
@@ -524,6 +543,134 @@ fn has_gen_metadata(conn: &Connection) -> bool {
         |row| row.get::<_, bool>(0),
     )
     .unwrap_or(true)
+}
+
+/// What a conversation database offers to a reader without RPC access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConversationDbState {
+    /// The scanner reads all of this database, which may hold no usage yet.
+    Readable,
+    /// The database opens, but none of its usage is in a layout this parser
+    /// knows. Only the language server can still decode it.
+    Undecodable,
+    /// Locked, damaged or otherwise not readable in full right now. The scanner
+    /// keeps its last complete reading meanwhile.
+    Unreadable,
+}
+
+/// Classify each database, in order. Generations are decoded only as far as the
+/// first usage.
+pub fn conversation_db_states(paths: &[PathBuf]) -> Vec<ConversationDbState> {
+    paths
+        .par_iter()
+        .map(|path| read_conversation_db_state(path).unwrap_or(ConversationDbState::Unreadable))
+        .collect()
+}
+
+fn read_conversation_db_state(path: &Path) -> rusqlite::Result<ConversationDbState> {
+    let name = name_to_open(path);
+    if !name.complete {
+        return Ok(ConversationDbState::Unreadable);
+    }
+    let conn = open_readonly_sqlite(&name.path)?;
+    conn.busy_timeout(Duration::from_millis(100))?;
+    conn.execute_batch("BEGIN")?;
+    let (has_tables, has_generations) = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'),
+                EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata')",
+        [],
+        |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+    )?;
+    if !has_generations {
+        // A database that is still being created has no tables at all.
+        return Ok(if has_tables {
+            ConversationDbState::Undecodable
+        } else {
+            ConversationDbState::Readable
+        });
+    }
+    if !scan_can_complete(&conn, path)? {
+        return Ok(ConversationDbState::Unreadable);
+    }
+    let mut statement = conn.prepare("SELECT data FROM gen_metadata ORDER BY idx")?;
+    let mut rows = statement.query([])?;
+    let mut state = ConversationDbState::Readable;
+    while let Some(row) = rows.next()? {
+        match generation_usage(row.get_ref(0)?.as_blob()?) {
+            GenerationUsage::Tokens => return Ok(ConversationDbState::Readable),
+            GenerationUsage::Nothing => {}
+            GenerationUsage::Unknown => state = ConversationDbState::Undecodable,
+        }
+    }
+    Ok(state)
+}
+
+/// Whether every column [`parse_antigravity_db_file_inner`] reads has a type it
+/// accepts. One value of another type makes that scan incomplete. Comparing
+/// types leaves the values themselves, which can be large, unread.
+fn scan_can_complete(conn: &Connection, path: &Path) -> rusqlite::Result<bool> {
+    let all = |query: &str| conn.query_row(query, [], |row| row.get::<_, bool>(0));
+    Ok(read_trajectory_meta(conn, path).1
+        && all("SELECT NOT EXISTS(SELECT 1 FROM gen_metadata
+                 WHERE typeof(data) <> 'blob' OR typeof(idx) NOT IN ('integer', 'null'))")?
+        && (!steps_have_metadata(conn)?
+            || all(
+                "SELECT NOT EXISTS(SELECT 1 FROM steps WHERE metadata IS NOT NULL AND (
+                     typeof(metadata) <> 'blob' OR typeof(idx) NOT IN ('integer', 'null')
+                     OR typeof(step_type) NOT IN ('integer', 'null')))",
+            )?))
+}
+
+enum GenerationUsage {
+    Tokens,
+    /// A known layout that reports none, as a failed generation does.
+    Nothing,
+    /// Not a layout this parser knows.
+    Unknown,
+}
+
+/// What this parser can tell about a row's usage. Requiring each message to
+/// parse to its end keeps encrypted bytes from passing as a row by chance.
+fn generation_usage(blob: &[u8]) -> GenerationUsage {
+    /// The fields Antigravity writes to `ModelUsageStats`.
+    const USAGE_FIELDS: RangeInclusive<u64> = 1..=12;
+    const TOKEN_FIELDS: [u64; 6] = [2, 3, 4, 5, 9, 10];
+
+    let parses = |bytes: &[u8], accepts: &dyn Fn(u64, &Wire<'_>) -> bool| {
+        let mut reader = ProtoReader::new(bytes);
+        while reader.pos < bytes.len() {
+            // A truncated field also ends at the last byte.
+            if !matches!(reader.next_field(), Some((field, wire)) if accepts(field, &wire)) {
+                return false;
+            }
+        }
+        true
+    };
+    let anything = |_: u64, _: &Wire<'_>| true;
+    let Some(chat_model) = message_field(blob, 1) else {
+        return GenerationUsage::Unknown;
+    };
+    if !parses(blob, &anything) || !parses(chat_model, &anything) {
+        return GenerationUsage::Unknown;
+    }
+    let mut usages = attempt_usages(chat_model);
+    usages.extend(message_field(chat_model, 4));
+    if usages
+        .iter()
+        .any(|usage| parses(usage, &anything) && usage_tokens(usage).total() > 0)
+    {
+        return GenerationUsage::Tokens;
+    }
+    // Without a counter to go by, anything unfamiliar may be usage that moved.
+    let known = |field: u64, wire: &Wire<'_>| {
+        USAGE_FIELDS.contains(&field)
+            && (!TOKEN_FIELDS.contains(&field) || matches!(wire, Wire::Varint(_)))
+    };
+    if !usages.is_empty() && usages.iter().all(|usage| parses(usage, &known)) {
+        GenerationUsage::Nothing
+    } else {
+        GenerationUsage::Unknown
+    }
 }
 
 /// Model attribution recovered from the conversation as a whole, for rows whose
@@ -686,60 +833,130 @@ struct GenContext<'a> {
     timestamp_pending: Cell<bool>,
 }
 
+/// One message per attempt of a generation, in the order they were made.
 fn parse_gen_metadata(
     blob: &[u8],
     ctx: &GenContext<'_>,
     seen_response_ids: &mut HashSet<String>,
     gen_idx: Option<i64>,
-) -> Option<UnifiedMessage> {
-    parse_gen_metadata_with_mode(blob, ctx, seen_response_ids, gen_idx, false)
+) -> Vec<UnifiedMessage> {
+    let Some(chat_model) = message_field(blob, 1) else {
+        return Vec::new();
+    };
+    let total = message_field(chat_model, 4);
+    let mut usages = attempt_usages(chat_model);
+    usages.retain(|usage| usage_tokens(usage).total() > 0);
+    if usages.is_empty() {
+        usages.extend(total);
+    }
+    // The generation's latency describes the attempt that produced the reply,
+    // whose response ID the summed usage repeats.
+    let response_id = total.and_then(|usage| string_field(usage, 11));
+    let timed = usages
+        .iter()
+        .rposition(|usage| response_id.is_some() && string_field(usage, 11) == response_id)
+        .or_else(|| usages.len().checked_sub(1));
+    usages
+        .iter()
+        .enumerate()
+        .filter_map(|(attempt, usage)| {
+            let mut message = parse_usage(
+                blob,
+                chat_model,
+                usage,
+                usage_tokens(usage),
+                ctx,
+                seen_response_ids,
+                gen_idx,
+            )?;
+            if Some(attempt) != timed {
+                message.duration_ms = None;
+            }
+            Some(message)
+        })
+        .collect()
 }
 
-fn parse_gen_metadata_with_mode(
+/// The pre-v2 token attribution, which only ever read the summed usage.
+fn parse_gen_metadata_v1(
     blob: &[u8],
     ctx: &GenContext<'_>,
     seen_response_ids: &mut HashSet<String>,
     gen_idx: Option<i64>,
-    v1_compat: bool,
 ) -> Option<UnifiedMessage> {
     let chat_model = message_field(blob, 1)?;
     let usage = message_field(chat_model, 4)?;
-
-    // Clamp untrusted u64 varints into i64 (a corrupt/malicious blob could
-    // encode a value > i64::MAX, which `as i64` would wrap to a negative count).
-    let to_i64 = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
-    let (input, output, cache_read, cache_write, reasoning) = if v1_compat {
-        let input = to_i64(varint_field(usage, 1).unwrap_or(0))
-            .saturating_add(to_i64(varint_field(usage, 2).unwrap_or(0)));
-        let cache_read = to_i64(varint_field(usage, 5).unwrap_or(0));
-        let output = to_i64(varint_field(usage, 9).unwrap_or(0));
-        let reasoning = to_i64(varint_field(usage, 10).unwrap_or(0));
-        (input, output, cache_read, 0, reasoning)
-    } else {
-        // ModelUsageStats protobuf fields:
-        //   #1: model enum (MODEL_PLACEHOLDER_*) — NOT a token count
-        //   #2: input_tokens
-        //   #3: output_tokens (total output = #9 + #10)
-        //   #4: cache_write_tokens
-        //   #5: cache_read_tokens
-        //   #9: thinking_output_tokens (reasoning)
-        //   #10: response_output_tokens (text output)
-        let input = to_i64(varint_field(usage, 2).unwrap_or(0));
-        let total_output = to_i64(varint_field(usage, 3).unwrap_or(0));
-        let cache_write = to_i64(varint_field(usage, 4).unwrap_or(0));
-        let cache_read = to_i64(varint_field(usage, 5).unwrap_or(0));
-        let reasoning = to_i64(varint_field(usage, 9).unwrap_or(0));
-        let resp_out = to_i64(varint_field(usage, 10).unwrap_or(0));
-        let output = if resp_out > 0 {
-            resp_out
-        } else if total_output > 0 {
-            total_output.saturating_sub(reasoning)
-        } else {
-            0
-        };
-        (input, output, cache_read, cache_write, reasoning)
+    let tokens = TokenBreakdown {
+        input: token_field(usage, 1).saturating_add(token_field(usage, 2)),
+        output: token_field(usage, 9),
+        cache_read: token_field(usage, 5),
+        cache_write: 0,
+        cache_write_1h: 0,
+        reasoning: token_field(usage, 10),
     };
-    if input == 0 && output == 0 && cache_read == 0 && cache_write == 0 && reasoning == 0 {
+    parse_usage(
+        blob,
+        chat_model,
+        usage,
+        tokens,
+        ctx,
+        seen_response_ids,
+        gen_idx,
+    )
+}
+
+/// The `ModelUsageStats` of every attempt that reported one.
+fn attempt_usages(chat_model: &[u8]) -> Vec<&[u8]> {
+    let mut reader = ProtoReader::new(chat_model);
+    let mut usages = Vec::new();
+    while let Some((field, wire)) = reader.next_field() {
+        if let (17, Wire::Len(attempt)) = (field, wire) {
+            usages.extend(message_field(attempt, 2));
+        }
+    }
+    usages
+}
+
+/// A token counter, clamped because a corrupt blob could encode a value above
+/// `i64::MAX`, which `as i64` would wrap to a negative count.
+fn token_field(usage: &[u8], field: u64) -> i64 {
+    i64::try_from(varint_field(usage, field).unwrap_or(0)).unwrap_or(i64::MAX)
+}
+
+/// ModelUsageStats protobuf fields:
+///   #1: model enum (MODEL_PLACEHOLDER_*), not a token count
+///   #2: input_tokens
+///   #3: output_tokens (total output = #9 + #10)
+///   #4: cache_write_tokens
+///   #5: cache_read_tokens
+///   #9: thinking_output_tokens (reasoning)
+///   #10: response_output_tokens (text output)
+fn usage_tokens(usage: &[u8]) -> TokenBreakdown {
+    let reasoning = token_field(usage, 9);
+    let output = match token_field(usage, 10) {
+        0 => token_field(usage, 3).saturating_sub(reasoning).max(0),
+        response => response,
+    };
+    TokenBreakdown {
+        input: token_field(usage, 2),
+        output,
+        cache_read: token_field(usage, 5),
+        cache_write: token_field(usage, 4),
+        cache_write_1h: 0,
+        reasoning,
+    }
+}
+
+fn parse_usage(
+    blob: &[u8],
+    chat_model: &[u8],
+    usage: &[u8],
+    tokens: TokenBreakdown,
+    ctx: &GenContext<'_>,
+    seen_response_ids: &mut HashSet<String>,
+    gen_idx: Option<i64>,
+) -> Option<UnifiedMessage> {
+    if tokens.total() == 0 {
         return None;
     }
 
@@ -801,14 +1018,7 @@ fn parse_gen_metadata_with_mode(
         provider_id,
         ctx.session_id,
         timestamp,
-        TokenBreakdown {
-            input,
-            output,
-            cache_read,
-            cache_write,
-            cache_write_1h: 0,
-            reasoning,
-        },
+        tokens,
         0.0,
         dedup_key,
     )
@@ -942,6 +1152,16 @@ struct StepTimestamps {
     by_gen_idx: HashMap<i64, i64>,
 }
 
+/// Some IDE schemas have step_payload but no metadata timestamp column. Confirm
+/// its absence rather than treating every query failure as optional.
+fn steps_have_metadata(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('steps') WHERE name = 'metadata' COLLATE NOCASE)",
+        [],
+        |row| row.get(0),
+    )
+}
+
 /// Read per-step generation timestamps from the `steps` table.
 ///
 /// Root `gen_metadata.#2` joins `steps.idx` for both native clients. Older
@@ -955,13 +1175,7 @@ struct StepTimestamps {
 /// a turn timestamp (it holds cache metadata instead). Looking up by `responseId`
 /// (or generation index) restores the genuine per-turn execution time.
 fn read_step_timestamps(conn: &Connection, path: &Path) -> (StepTimestamps, bool) {
-    // Some IDE schemas have step_payload but no metadata timestamp column.
-    // Confirm its absence rather than treating every query failure as optional.
-    match conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('steps') WHERE name = 'metadata' COLLATE NOCASE)",
-        [],
-        |row| row.get::<_, bool>(0),
-    ) {
+    match steps_have_metadata(conn) {
         Ok(true) => {}
         Ok(false) => return (StepTimestamps::default(), true),
         Err(_) => return (StepTimestamps::default(), false),
@@ -1649,6 +1863,7 @@ mod tests {
             timestamp_pending: Cell::new(false),
         };
         parse_gen_metadata(&build_row_with_gen9(gen9, "resp"), &ctx, &mut seen, None)
+            .pop()
             .expect("row parses")
             .timestamp
     }
@@ -1674,7 +1889,7 @@ mod tests {
             now_ms: chrono::Utc::now().timestamp_millis(),
             timestamp_pending: Cell::new(false),
         };
-        parse_gen_metadata(blob, &ctx, seen_response_ids, None)
+        parse_gen_metadata(blob, &ctx, seen_response_ids, None).pop()
     }
 
     fn build_gen_metadata() -> Vec<u8> {
@@ -1757,6 +1972,154 @@ mod tests {
         assert_eq!(original.len(), 3);
         assert_eq!(copy.len(), 2);
         assert!(copy.is_subset(&original));
+    }
+
+    #[test]
+    fn replicas_tell_apart_unidentified_attempts_of_one_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("same.db");
+        let attempt = enc_len(17, &enc_len(2, &enc_varint(2, 10)));
+        let chat_model = [
+            enc_len(4, &enc_varint(2, 20)),
+            attempt.clone(),
+            attempt,
+            enc_len(19, b"gemini-3-flash-a"),
+        ]
+        .concat();
+        write_conversation(&path, &[enc_len(1, &chat_model)]);
+        let (messages, legacy, complete) = parse_cli_replica(&path, true);
+        assert!(complete);
+        let keys: HashSet<_> = messages
+            .iter()
+            .map(|message| message.dedup_key.as_deref().unwrap())
+            .collect();
+        assert_eq!((messages.len(), keys.len()), (2, 2));
+        assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 20);
+        assert_eq!(legacy.len(), 1);
+    }
+
+    #[test]
+    fn summed_usage_counts_when_no_attempt_reports_any() {
+        let without_usage = enc_len(17, &enc_len(3, b"unavailable"));
+        let empty_usage = enc_len(17, &enc_len(2, &[]));
+        for attempts in [Vec::new(), without_usage, empty_usage] {
+            let chat_model = [enc_len(4, &enc_varint(2, 20)), attempts].concat();
+            let blob = enc_len(1, &chat_model);
+            let row = parse_isolated_row(&blob, "s", 1, &mut HashSet::new()).unwrap();
+            assert_eq!(row.tokens.input, 20);
+        }
+    }
+
+    #[test]
+    fn conversation_db_states_separate_empty_undecodable_and_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = |name: &str, blobs: &[Vec<u8>]| {
+            let path = dir.path().join(name);
+            write_conversation(&path, blobs);
+            path
+        };
+        let garbage: Vec<u8> = (0..400_u32).map(|n| (n * 167 + 13) as u8).collect();
+        let failed_generation = enc_len(1, &[enc_len(4, &[]), enc_len(17, &[])].concat());
+        let moved_usage = enc_len(1, &enc_len(30, &enc_varint(2, 20)));
+        let usage = |fields: &[u8]| enc_len(1, &enc_len(4, fields));
+        let attempt = |fields: &[u8]| enc_len(1, &enc_len(17, &enc_len(2, fields)));
+        let identified_only = [enc_varint(1, 1132), enc_len(11, b"resp")].concat();
+        let retyped_counter = enc_len(2, &enc_varint(1, 20));
+        let with_column = |name: &str, table: &str, value: &str| {
+            let path = conversation(name, &[build_gen_metadata()]);
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(&format!("CREATE TABLE {table}; INSERT INTO {value}"))
+                .unwrap();
+            path
+        };
+        let renamed = dir.path().join("renamed.db");
+        Connection::open(&renamed)
+            .unwrap()
+            .execute_batch("CREATE TABLE generations (data blob)")
+            .unwrap();
+        let created = dir.path().join("created.db");
+        std::fs::write(&created, b"").unwrap();
+        let damaged = dir.path().join("damaged.db");
+        std::fs::write(&damaged, &garbage).unwrap();
+        let locked = conversation("locked.db", &[build_gen_metadata()]);
+        let lock = Connection::open(&locked).unwrap();
+        lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        use ConversationDbState::{Readable, Undecodable, Unreadable};
+        let cases = [
+            (conversation("usage.db", &[build_gen_metadata()]), Readable),
+            (conversation("empty.db", &[]), Readable),
+            (conversation("failed.db", &[failed_generation]), Readable),
+            (
+                conversation("mixed.db", &[garbage.clone(), build_gen_metadata()]),
+                Readable,
+            ),
+            (created, Readable),
+            (conversation("garbage.db", &[garbage]), Undecodable),
+            (conversation("moved.db", &[moved_usage]), Undecodable),
+            // Usage is where it belongs, but not in a form that counts.
+            (
+                conversation("zero.db", &[usage(&identified_only)]),
+                Readable,
+            ),
+            (conversation("nested.db", &[usage(&[0xff; 9])]), Undecodable),
+            (
+                conversation("attempt.db", &[attempt(&[0xff; 9])]),
+                Undecodable,
+            ),
+            (
+                conversation("renumbered.db", &[usage(&enc_varint(30, 20))]),
+                Undecodable,
+            ),
+            (
+                conversation("retyped.db", &[usage(&retyped_counter)]),
+                Undecodable,
+            ),
+            (
+                conversation("failed-first.db", &[usage(&[]), usage(&[0xff; 9])]),
+                Undecodable,
+            ),
+            // The scanner serves its last complete reading of these.
+            (
+                with_column(
+                    "metadata.db",
+                    "trajectory_metadata_blob (data blob)",
+                    "trajectory_metadata_blob VALUES ('text')",
+                ),
+                Unreadable,
+            ),
+            (
+                with_column(
+                    "steps.db",
+                    "steps (idx integer, step_type integer, metadata blob)",
+                    "steps VALUES (0, 15, 'text')",
+                ),
+                Unreadable,
+            ),
+            (
+                with_column("plain-steps.db", "steps (idx integer)", "steps VALUES (0)"),
+                Readable,
+            ),
+            (renamed, Undecodable),
+            (damaged, Unreadable),
+            (locked, Unreadable),
+            (dir.path().join("missing.db"), Unreadable),
+        ];
+        let paths: Vec<PathBuf> = cases.iter().map(|(path, _)| path.clone()).collect();
+        for (state, (path, expected)) in conversation_db_states(&paths).iter().zip(&cases) {
+            assert_eq!(state, expected, "{}", path.display());
+            let scan = scan_antigravity_db_file(path, "antigravity-cli");
+            if *state == Readable && path.extension().is_some_and(|name| name == "db") {
+                assert!(scan.complete, "{}", path.display());
+            } else {
+                assert!(
+                    scan.messages.is_empty() || !scan.complete,
+                    "{}",
+                    path.display()
+                );
+            }
+        }
     }
 
     fn build_trajectory_meta() -> Vec<u8> {

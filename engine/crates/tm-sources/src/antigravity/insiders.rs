@@ -157,9 +157,11 @@ fn connect(
         pid,
         port,
         verify_peer: true,
-        data_dir: DATA_DIR,
         csrf_token: hub.csrf_token,
         fingerprint: format!("pid:{pid}:port:{port}"),
+        data_dir: home_dir()
+            .ok()
+            .map(|home| home.join(".gemini").join(DATA_DIR)),
     };
     (heartbeat(&connection) && probe_endpoint_identity(|method| identity(&connection, method)))
         .then_some(connection)
@@ -352,8 +354,8 @@ mod tests {
                 },
             );
             assert_eq!(
-                found.map(|c| (c.pid, c.port, c.verify_peer, c.data_dir)),
-                valid.then_some((42, 453, true, DATA_DIR))
+                found.map(|c| (c.pid, c.port, c.verify_peer)),
+                valid.then_some((42, 453, true))
             );
         }
     }
@@ -396,9 +398,9 @@ mod tests {
                 pid,
                 port,
                 verify_peer: true,
-                data_dir: DATA_DIR,
                 csrf_token: "fixture-token".into(),
                 fingerprint: "fixture".into(),
+                data_dir: None,
             };
             let response = identity_probe(&connection, "GetAllCascadeTrajectories", None);
             let request = server.join().unwrap();

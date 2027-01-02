@@ -322,6 +322,29 @@ test('a drained source request waits through failed recovery and runs once at th
   assert.deepEqual(f.scans.slice(offset), ['antigravity']);
 });
 
+test('only encoded Antigravity conversations request a sync, while every write requests a scan', async t => {
+  const f = await fixture(t, { mode: 'live', clients: 'antigravity' });
+  const syncs = f.syncs;
+  const floor = 11000;
+  const write = async file => {
+    const offset = f.scans.length;
+    t.mock.timers.tick(floor);
+    f.write(`.gemini/antigravity/${file}`);
+    t.mock.timers.tick(10);
+    await f.handle.whenIdle();
+    return f.scans.slice(offset);
+  };
+  for (const file of [
+    'conversations/session.db', 'conversations/session.db-journal',
+    'conversations/session.db-wal', 'annotations/session.pbtxt', 'brain/session'
+  ]) {
+    assert.deepEqual(await write(file), ['antigravity'], file);
+    assert.equal(f.syncs, syncs, file);
+  }
+  assert.deepEqual(await write('conversations/session.pb'), ['antigravity']);
+  assert.equal(f.syncs, syncs + 1);
+});
+
 for (const mixed of [false, true]) {
   test(`Live defers a blocked sync until recovery ${mixed ? 'with a healthy peer' : 'as the only target'}`, async t => {
     const f = await fixture(t, { mode: 'live', clients: mixed ? 'claude,antigravity' : 'antigravity' });
