@@ -163,7 +163,7 @@ function refreshReadings() {
       accounts.push(row);
       continue;
     }
-    // In CLI only, Remove never reaches the linked OAuth account behind a shared row.
+    // In CLI mode, Remove never reaches the linked OAuth account behind a shared row.
     if (row.source === 'saved-cli' && isCliOnly()) {
       accounts[index] = row;
       continue;
