@@ -21,7 +21,7 @@
    *   systemRead(request:{prefs:true}): Promise<Prefs|null>,
    *   systemRead(request:{deviceInfo:true}): Promise<import('./charts').DeviceInfo|null>,
    *   systemRead(request:{storageOnly:true}): Promise<ReturnType<typeof import('../../../shared/system/storage').poll>|null>,
-   *   systemRead(request:{rank:boolean,field?:string,needIo:boolean,needStorage:boolean,fleet:boolean,since?:number,revision?:number,icons?:number[]}): Promise<SystemSnapshot|null>,
+   *   systemRead(request:{rank:boolean,field?:string,needIo:boolean,needStorage:boolean,fleet:boolean,fleetActivity?:boolean,since?:number,revision?:number,icons?:number[]}): Promise<SystemSnapshot|null>,
    *   systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>,
    *   onSystemPrefs(listener:(prefs:Prefs|null) => void): void
    * }} */
@@ -292,10 +292,17 @@
   }
   /** @param {number} count */
   function sessionCount(count) {
-    const sessions=el('span','sm-activity-count',count);
+    const sessions=el('span','sm-activity-reading sm-activity-count',count);
+    const name=t('sessions')+' '+count;
     sessions.setAttribute('role','img');
-    sessions.setAttribute('aria-label',t('sessions')+' '+count);
+    sessions.setAttribute('aria-label',name);
     return sessions;
+  }
+  /** @param {number|string} value */
+  function tokenRate(value, idle=false) {
+    const rate=el('span','sm-activity-reading sm-activity-rate'+(idle?' sm-activity-idle':''));
+    rate.append(el('span','',value),el('small','',translate('edgeDock.rate.speedUnit')));
+    return rate;
   }
   const usageKeys = ['sysCpu','sysRam','sysGpu'];
   const transferKeys = ['sysNet','sysDisk'];
@@ -308,6 +315,32 @@
   /** @param {SystemReading['storage']} storage */
   function storagePercent(storage) {
     return storage ? (storage.total-storage.free)*100/storage.total : null;
+  }
+  /** @param {string} key @param {SystemReading} row */
+  function fleetPercent(key,row) {
+    return key==='sysStorage' ? storagePercent(row.storage) : percentOf(key,row) ?? null;
+  }
+  /** @param {string} key @param {SystemReading} row */
+  function usageReading(key,row,shareRamUnit=false) {
+    const percent=fleetPercent(key,row);
+    let detail=null;
+    if (key==='sysRam') {
+      const used=fmt('ram',row.ram), total=fmt('ram',row.total);
+      const [amount,unit]=used.split(' ');
+      const usedLabel=shareRamUnit && unit && total.endsWith(' '+unit) ? amount : used;
+      detail=el('small','sm-dim',usedLabel+' / '+total);
+    } else if (key==='sysStorage' && row.storage) detail=storageFree(row.storage.free);
+    return {percent,detail};
+  }
+  /** @param {number} at */
+  function updatedAgo(at) {
+    const age=Math.max(0,Math.floor((Date.now()-at)/1000));
+    return age ? translate('system.updatedAgo',{n:age}) : translate('settings.age.justNow');
+  }
+  /** @param {number} at */
+  function staleReading(at) {
+    const time = new Date(at).toLocaleString(document.documentElement.lang,{dateStyle:'short',timeStyle:'medium'});
+    return translate('system.staleReading',{time});
   }
   function fleetSort() {
     const sort=el('div','sm-range sm-fleet-sort');
@@ -332,12 +365,10 @@
     const grid=el('div','sm-peer-metrics');
     for (const key of fleetUsage) {
       const item=el('div','sm-peer-metric');
-      const storage=key==='sysStorage';
-      const percent=storage ? storagePercent(row.storage) : percentOf(key,row);
+      const {percent,detail}=usageReading(key,row);
       const line=el('div','sm-peer-number');
       line.append(el('strong','',fmt('cpu',percent)));
-      if (key==='sysRam') line.append(el('small','sm-dim',fmt('ram',row.ram)+' / '+fmt('ram',row.total)));
-      if (storage && row.storage) line.append(storageFree(row.storage.free));
+      if (detail) line.append(detail);
       item.append(title(key),line,usageBar(key,percent));
       grid.append(item);
     }
@@ -377,31 +408,36 @@
     const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
     mark.setAttribute('aria-hidden','true');
     const identity=el('span','sm-peer-identity');
-    const meta=el('span','sm-dim sm-peer-meta');
-    if (machine?.platformLabel) meta.append(el('span','sm-platform',machine.platformLabel),el('span','','·'));
-    meta.append(el('span','',status));
-    identity.append(el('b','',deviceName(id)),meta);
+    identity.append(el('b','',deviceName(id)));
+    if (machine?.platformLabel || status) {
+      const meta=el('span','sm-dim sm-peer-meta');
+      if (machine?.platformLabel) meta.append(el('span','sm-platform',machine.platformLabel));
+      if (status) {
+        if (machine?.platformLabel) meta.append(el('span','','·'));
+        meta.append(el('span','sm-peer-status',status));
+      }
+      identity.append(meta);
+    }
     head.append(mark,identity);
     const sessions=machine?.activeSessionCount, tokPerSec=machine?.liveTokPerSec;
     if (sessions && sessions>0) head.append(sessionCount(sessions));
     if (tokPerSec!=null && Number.isFinite(tokPerSec)) {
       const speed=Math.round(tokPerSec);
-      const rate=el('strong',speed?'sm-peer-rate':'sm-peer-rate sm-dim',speed);
-      rate.append(el('small','sm-dim',' tok/s'));
-      head.append(rate);
+      head.append(tokenRate(speed,!speed));
     }
     card.append(head);
     if (row) card.append(...deviceReadings(row));
     return card;
   }
-  /** @param {boolean} compact */
-  function fleet(compact) {
+  /** @param {'dashboard'|'detailed'|'compact'} layout */
+  function fleet(layout) {
+    const dashboard=layout==='dashboard';
     const box = el('div','sm-fleet');
     const readings = new Map(devices().map(row=>[row.deviceId,row]));
-    const known = fleetIds(readings.keys(),!compact);
+    const known = fleetIds(readings.keys(),dashboard);
     /** @type {Iterable<string>} */
     let ids=known;
-    if (!compact) {
+    if (dashboard) {
       // Keep the local-first order independent of the live ranking and Hub reply order.
       fleetOrder = [...fleetOrder.filter(id=>known.delete(id)),...known];
       ids=fleetOrder;
@@ -423,36 +459,84 @@
     }
     for (const id of ids) {
       const row = readings.get(id);
-      const machine = machines.find(m=>m.deviceId===id);
-      const age = row ? Math.max(0,Math.floor((Date.now()-row.at)/1000)) : 0;
-      const status = !row?t('unavailable'):id===snapshot?.localDeviceId?t('local'):
-        compact?age+' s':age?translate('system.updatedAgo',{n:age}):translate('settings.age.justNow');
-      if (!compact) {
-        box.append(peerCard(id,row,machine,status));
+      const local=id===snapshot?.localDeviceId;
+      if (!dashboard) {
+        box.append(dockPeer(id,row,local,layout));
         continue;
       }
-      const card=el('div','sm-peer');
-      const head=el('div','sm-between');
-      head.append(el('b','',deviceName(id)),el('small',row?'sm-online':'sm-dim',status));
-      card.append(head,strip(row));
-      box.append(card);
+      const machine = machines.find(m=>m.deviceId===id);
+      const lastReading = !local && !row ? history(id).at(-1) : undefined;
+      const status = row ? (local ? t('local') : '') : lastReading ? staleReading(lastReading.at) : t('unavailable');
+      box.append(peerCard(id,row,machine,status));
     }
     return box;
   }
-  /** @param {SystemReading|undefined} row */
-  function strip(row) {
-    const line = el('div','sm-strip');
-    for (const k of fleetKeys) {
-      const item = el('div','sm-item');
-      const storage = k==='sysStorage';
-      const detail = storage ? 'used' : metrics[k][5];
-      const field = storage ? 'cpu' : metrics[k][1];
-      const value = storage ? storagePercent(row?.storage) : row?.[field];
-      item.ariaLabel = label(k)+(detail?' · '+t(detail):'');
-      item.append(icon(k),el('span','',fmt(field,value,true)));
-      line.append(item);
+  /** @param {SystemReading} row */
+  function fleetStrip(row) {
+    const strip=el('div','sm-fleet-strip');
+    for (const key of fleetKeys) {
+      const usage=fleetUsage.includes(key);
+      const field=usage ? 'cpu' : metrics[key][1];
+      const caption=key==='sysStorage' ? t('used') : metrics[key]?.[5] ? t(metrics[key][5]) : '';
+      const value=usage ? fleetPercent(key,row) : row[field];
+      const item=el('div','sm-fleet-reading');
+      item.setAttribute('role','img');
+      item.setAttribute('aria-label',[label(key),caption,fmt(field,value)].filter(Boolean).join(' · '));
+      item.append(icon(key),el('span','',fmt(field,value,true)));
+      strip.append(item);
     }
-    return line;
+    return strip;
+  }
+  /** @param {string} id @param {SystemReading|undefined} row @param {boolean} local @param {'detailed'|'compact'} layout */
+  function dockPeer(id,row,local,layout) {
+    const card=el('div','sm-peer sm-dock-peer');
+    const name=deviceName(id);
+    card.setAttribute('role','group');
+    card.setAttribute('aria-label',name);
+    if (!local && row) card.setAttribute('aria-description',updatedAgo(row.at));
+    const head=el('div','sm-between');
+    head.append(el('b','',name));
+    if (local) head.append(el('small','sm-local-tag',t('local')));
+    const activeCount=snapshot?.activeSessionsByDevice?.[id];
+    if (typeof activeCount==='number') head.append(sessionCount(activeCount));
+    card.append(head);
+    if (!row) {
+      card.append(el('span','sm-dim',t('unavailable')));
+      return card;
+    }
+    card.append(layout==='compact' ? fleetStrip(row) : fleetReadings(row));
+    return card;
+  }
+  /** @param {SystemReading} row */
+  function fleetReadings(row) {
+    const grid=el('div','sm-dock-metrics');
+    for (const key of ['sysCpu','sysGpu','sysRam','sysStorage']) {
+      const item=el('div','sm-dock-metric');
+      const {percent,detail}=usageReading(key,row,true);
+      const heading=title(key);
+      heading.append(el('strong','',fmt('cpu',percent)));
+      item.append(heading,usageBar(key,percent));
+      if (detail) item.append(detail);
+      grid.append(item);
+    }
+    const transfers=el('div','sm-dock-transfers');
+    for (const key of transferKeys) {
+      const [,first,,,second]=metrics[key];
+      if (!second) continue;
+      const item=el('div','sm-dock-transfer');
+      item.append(title(key));
+      const [forward,reverse]=key==='sysNet' ? ['↓','↑'] : ['→','←'];
+      for (const [field,arrow] of /** @type {const} */ ([[first,forward],[second,reverse]])) {
+        const value=fmt(field,row[field]);
+        const rate=el('span','sm-dock-rate',arrow+' '+value);
+        rate.setAttribute('role','img');
+        rate.setAttribute('aria-label',t('transfer.'+field)+' '+value);
+        item.append(rate);
+      }
+      transfers.append(item);
+    }
+    grid.append(transfers);
+    return grid;
   }
   /** @param {string} key @param {SystemReading} row @param {HTMLButtonElement} [existing] @param {number} [from] */
   function tile(key,row,existing,from) {
@@ -534,21 +618,30 @@
     if (!all && scope==='all' && selected===localId) selected='';
     const id = scope!=='all'?scope:selected || (!all?localId:'');
     const current = devices().find(p=>p.deviceId===id);
-    // Hub age estimates can jitter slightly between polls of the same reading.
-    const remote = current && id!==localId;
+    const remote = Boolean(id && id!==localId);
+    // Use the recorded timestamp to avoid Hub age jitter between polls.
+    // When a peer stops reporting, its buffered readings are still available for inspection.
     const row = remote ? history(id).at(-1) : current;
     const machine=machines.find(m=>m.deviceId===id) || (id===localId ? machines.find(m=>m.isLocal) : undefined);
     if (all && selected) {
+      name.classList.add('sm-device-heading');
+      const back=button('sm-option sm-back','',()=>{
+        selected=''; panel.reset(); paint(); refresh();
+      },'fleet');
+      const arrow=el('span','back-home-icon');
+      arrow.setAttribute('aria-hidden','true');
+      back.append(arrow,el('span','',t('fleet')));
+
+      const identity=el('span','sm-device-identity');
       const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
       mark.setAttribute('aria-hidden','true');
-      name.append(button('sm-option','‹ '+t('fleet'),()=>{
-        selected=''; panel.reset(); paint(); refresh();
-      },'fleet'),mark,el('b','',deviceName(id)));
+      identity.append(mark,el('b','',deviceName(id)));
+      name.append(back,identity);
     } else if (!id) {
       const count=fleetIds(devices().map(m=>m.deviceId),true).size;
       name.append(el('small','sm-dim',translate('dashboard.fleet.machineCount',{count})));
     }
-    if (row) name.append(el('small','sm-dim',id===localId?t('local'):new Date(row.at).toLocaleTimeString()));
+    if (row && !remote) name.append(el('span','dash-session-badge',t('local')));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
       const count=machine.activeSessionCount || 0;
@@ -556,7 +649,7 @@
       const sample=Object.hasOwn(rateSamples,machine.deviceId) ? rateSamples[machine.deviceId] : null;
       const details=rateCard.describe({t:translate,locale:document.documentElement.lang,compactUnits,
         sample:sample?.idle ? null : sample,mode:'speed'});
-      if (details.live) ai.append(el('b','',details.reading));
+      if (details.live) ai.append(tokenRate(details.value));
       if (count>0 || details.live) name.append(sessionDisclosure(ai,details));
     }
     header.append(name);
@@ -571,8 +664,17 @@
     const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
       row?.deviceId, !id && snapshot.failed]);
     const previous = pane.dataset.shape===shape ? pane.querySelector('.sm-body') : null;
+    const oldNotice = previous?.querySelector('.sm-stale-reading');
+    if (remote && row && !current) {
+      const content = previous || body;
+      const notice = oldNotice || el('p','sm-stale-reading');
+      setText(notice,staleReading(row.at));
+      if (!oldNotice) content.insertBefore(notice,content.firstChild);
+    } else {
+      oldNotice?.remove();
+    }
     const from = remote && previous ? Number(previous.getAttribute('data-reading')) : undefined;
-    if (!id) body.append(fleet(false));
+    if (!id) body.append(fleet('dashboard'));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
     else if (row.at!==from) {
       if (remote) (previous || body).setAttribute('data-reading',String(row.at));
@@ -751,10 +853,11 @@
       return;
     }
     if (mode==='bubble') {
-      if (key==='sysFleet' && snapshot) {
+      if (key==='sysFleet') {
+        if (!snapshot) return node.replaceChildren(el('span','sm-dim',t('unavailable')));
         const scroll = node.querySelector('.sm-fleet')?.scrollTop ?? 0;
-        const list = fleet(true);
-        node.replaceChildren(title(key),list);
+        const list = fleet(node.dataset.fleetLayout==='compact' ? 'compact' : 'detailed');
+        node.replaceChildren(list);
         list.scrollTop = scroll;
       }
       else if (key==='sysStorage') {
@@ -882,17 +985,15 @@
       const fleetView = enabled && scope==='all' && !selected &&
         (machines.some(m=>m.deviceId!==localId) || snapshot?.remote.length);
       const rank = !fleetView && local && rankingFields.includes(String(field));
-      const summaryVisible = visible.some(n=>{
-        const mode = n.getAttribute('mode');
-        return mode==='home' || (mode==='bubble' && n.dataset.key==='sysFleet');
-      });
+      const fleetActivity = visible.some(n=>n.getAttribute('mode')==='bubble' && n.dataset.key==='sysFleet');
+      const summaryVisible = fleetActivity || visible.some(n=>n.getAttribute('mode')==='home');
       // Network rates come from the basic counters on every platform.
       const needIo = enabled || summaryVisible || visible.some(n=>n.dataset.key==='sysGpu' || n.dataset.key==='sysDisk');
       /** @type {{revision?:number, icons?:number[]}} */
       const processRequest = enabled && rank ? panel.request() : {};
       const needStorage = (enabled && local) || summaryVisible || visible.some(n=>n.dataset.key==='sysStorage');
       const next = await api.systemRead({rank,field,needIo,needStorage,...processRequest,
-        fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
+        fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),fleetActivity,since:snapshot?.local?.at});
       if (started === session && next && acceptGeneration(next.generation)) {
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
@@ -1031,12 +1132,16 @@
     },
     /** @param {boolean} hidden */
     visibility(hidden) { surfaceHidden=hidden; syncVisibility(); },
-    /** @param {string} mode @param {string} [key] @param {(percent:number, color:string, mark:HTMLElement) => Node} [ringNode] */
-    meter(mode,key='sysCpu',ringNode) {
+    /** @param {string} mode @param {string} [key] @param {(percent:number, color:string, mark:HTMLElement) => Node} [ringNode] @param {'detailed'|'compact'} [fleetLayout] */
+    meter(mode,key='sysCpu',ringNode,fleetLayout='compact') {
       const node = document.createElement('system-meter');
       node.setAttribute('mode',mode);
       node.dataset.domIsland = mode+'-'+key;
       node.dataset.key=key;
+      if (mode==='bubble' && key==='sysFleet') {
+        node.dataset.fleetLayout=fleetLayout;
+        node.dataset.domIsland+='-'+fleetLayout;
+      }
       if (mode==='rail' && key==='sysFleet') {
         node.append(icon(key,true),el('span','edge-dock-stat-value','—'));
       } else if (mode==='rail') {
