@@ -1161,7 +1161,7 @@ async function collectUsageOnce(options) {
   // WSL stays outside the native delta anchor. Watch ticks and slow resident
   // refreshes reuse only a snapshot from this accounting day and configuration.
   const windowsPeriods = { today, month, allTime };
-  let wslBundle = emptyWslBundle();
+  let wslSnapshot = null;
   let wslDetected = [];
   let reuseWsl = false;
   let wslResult = null;
@@ -1184,12 +1184,15 @@ async function collectUsageOnce(options) {
         ? await options.wslRefresh.read(options.wslContext, request, anchorUsed)
         : await collectWsl(request);
       if (wslResult) {
-        wslBundle = wslResult.bundle;
+        wslSnapshot = wslResult.bundle;
         wslDetected = wslResult.detected;
       } else reuseWsl = true;
     }
-    if (reuseWsl && options.wslAnchor) wslBundle = options.wslAnchor;
+    if (reuseWsl && options.wslAnchor) wslSnapshot = options.wslAnchor;
   }
+  // The empty merge operand is not a snapshot. Only a completed scan can
+  // establish a same-day anchor, even when it reports zero usage.
+  const wslBundle = wslSnapshot ?? emptyWslBundle();
   const wslPending = Boolean(!wslResult && options.wslRefresh?.pending);
   // The host periods are already normalized. Re-normalizing them here walked
   // every retained session on each watch tick; only the WSL overlay is new.
@@ -1390,7 +1393,7 @@ async function collectUsageOnce(options) {
       revokedT3ThreadKeys: [...localSessionMetadataDeps.revokedT3ThreadKeys],
       changedT3ThreadKeys: [...changedT3ThreadKeys],
       catalogProjects,
-      wslBundle,
+      wslBundle: wslSnapshot,
       wslStatus,
       wslResult,
       wslPending,
@@ -2287,7 +2290,11 @@ function startCollector(options) {
         // the configFingerprint intentionally ignores the toggle (host periods
         // stay valid), so without this gate a warm-scan preview would briefly
         // re-merge the old WSL totals before the first full tick clears them.
-        wslAnchor = options.wslScanEnabled === true ? (saved.wslBundle || null) : null;
+        // Older anchors also saved an empty bundle while disabled or waiting
+        // for the first scan. A completed Windows scan always supplies a status.
+        const wslPlaceholder = saved.wslStatus?.state === 'disabled'
+          || (saved.wslCoverageIncomplete && !saved.wslStatus && (options.platform || process.platform) === 'win32');
+        wslAnchor = options.wslScanEnabled === true && !wslPlaceholder ? (saved.wslBundle || null) : null;
         wslStatusAnchor = options.wslScanEnabled === true ? (saved.wslStatus || null) : null;
         // A saved legacy range has no extra day for daily publication. Keep the
         // anchor for previews and let the first interval tick rebuild it.
@@ -2910,7 +2917,10 @@ function startCollector(options) {
           ? activityBaseline(visibleSummary)
           : visibleSummary;
       }
-      if (historyEnabled !== false && options.dailyHistoryArchiveEnabled) {
+      // Replay can restore WSL sessions before the first same-day snapshot
+      // arrives. Capturing them now would permanently raise the live maximum.
+      const wslToday = captured?.wslBundle?.today;
+      if (historyEnabled !== false && options.dailyHistoryArchiveEnabled && (!captured?.wslPending || wslToday)) {
         try {
           // The scanner window owns the date, even if the OS timezone changes
           // while the runtime awaits its archive/presentation transform.
@@ -2918,8 +2928,8 @@ function startCollector(options) {
           let retainedToday = tickLocalView?.sessionKeys?.length
             ? applyPeriodDelta(visibleSummary.today, emptyPeriod(), tickLocalView.today)
             : visibleSummary.today;
-          if (periodHasUsage(captured?.wslBundle?.today)) {
-            retainedToday = applyPeriodDelta(retainedToday, emptyPeriod(), normalizePeriod(captured.wslBundle.today));
+          if (periodHasUsage(wslToday)) {
+            retainedToday = applyPeriodDelta(retainedToday, emptyPeriod(), normalizePeriod(wslToday));
           }
           const retainedLive = retainLiveDailyHistory(retainedToday, {
             ...(options.dailyHistoryArchiveOptions || {}),

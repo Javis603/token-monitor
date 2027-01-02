@@ -761,6 +761,41 @@ for (const scope of ['period', 'client']) {
   });
 }
 
+test('live history ignores cost roundoff without model buckets but keeps real usage', () => {
+  const todayKey = '2026-08-05';
+  const noise = 0.1 + 0.2 - 0.3;
+  const archive = captureLiveDailyHistory({}, {
+    totalTokens: 12, costUsd: 0.5 + noise,
+    clients: { claude: 12 },
+    clientCosts: { codex: noise, gemini: 0.5 }
+  }, { todayKey });
+  const rows = Object.values(archive.liveDays[todayKey].observations);
+  assert.deepEqual(rows.map(row => [row.client, row.modelId, row.tokens, row.cost]), [
+    ['claude', 'unknown', 12, 0],
+    ['gemini', 'unknown', 0, 0.5]
+  ]);
+});
+
+test('live history excludes combined client roundoff from unallocated period costs', () => {
+  const todayKey = '2026-08-05';
+  const noise = 2 ** -30; // Each residual is below 1e-9, but their sum exceeds it.
+  for (const unallocated of [0, 0.5]) {
+    const archive = captureLiveDailyHistory({}, {
+      totalTokens: 30, costUsd: 3 + 2 * noise + unallocated,
+      clients: { claude: 10, codex: 20 },
+      clientCosts: { claude: 1 + noise, codex: 2 + noise },
+      clientModels: { claude: { opus: 10 }, codex: { gpt: 20 } },
+      clientModelCosts: { claude: { opus: 1 }, codex: { gpt: 2 } }
+    }, { todayKey });
+    const rows = Object.values(archive.liveDays[todayKey].observations);
+    assert.deepEqual(rows.map(row => [row.client, row.modelId, row.tokens, row.cost]), [
+      ['claude', 'opus', 10, 1],
+      ['codex', 'gpt', 20, 2],
+      ...(unallocated ? [['unknown', 'unknown', 0, 0.5]] : [])
+    ]);
+  }
+});
+
 test('retainLiveDailyHistory persists only a higher live snapshot', async () => {
   let stored = {};
   let writes = 0;

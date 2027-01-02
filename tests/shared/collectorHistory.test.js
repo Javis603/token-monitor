@@ -873,6 +873,92 @@ test('startCollector retains host replay from a watch tick without its frozen WS
   assertHostLiveDay(wslCalendar(options, latest), date, 125);
 });
 
+test('startCollector captures host growth during a slow refresh with a zero-usage WSL snapshot', async t => {
+  const { emptyWslBundle } = require('../../src/shared/wslUsage');
+  const options = wslHistoryOptions(t);
+  const now = new Date(2026, 5, 8, 12);
+  const date = localTodayKey(now);
+  const refresh = Promise.withResolvers();
+  const empty = { bundle: emptyWslBundle(), detected: [] };
+  const updates = [];
+  let host = 100, scans = 0;
+  const runtime = startCollector({
+    ...options, now,
+    runTokscale: async () => hostSnapshot(host),
+    collectWslUsage: async () => ++scans === 1 ? empty : refresh.promise,
+    onUpdate: summary => updates.push(summary)
+  });
+  try {
+    await waitForInitialUpdate(runtime, updates);
+    assertHostLiveDay(wslCalendar(options, updates[0]), date, 100);
+    host = 200;
+    await runtime.tick('manual', { refreshWsl: true, forceHistory: true });
+    assert.equal(scans, 2);
+    assert.equal(updates[1].sessionUsageArchiveFullScan, false);
+    assert.equal(updates[1].today.totalTokens, 200);
+    assertHostLiveDay(wslCalendar(options, updates[1]), date, 200);
+  } finally {
+    runtime.stop();
+    refresh.resolve(empty);
+    await runtime.whenIdle();
+  }
+});
+
+test('startCollector defers live history until it can subtract replayed WSL sessions', async t => {
+  const { createSessionUsageArchiveStore } = require('../../src/shared/usage/sessionUsageArchiveStore');
+  const { createUsageTransform } = require('../../src/shared/usage/usageTransform');
+  const options = wslHistoryOptions(t);
+  const now = new Date(2026, 5, 8, 12);
+  const date = localTodayKey(now);
+  const store = createSessionUsageArchiveStore({
+    databasePath: ':memory:',
+    path: path.join(options.homeDir, 'sessions.json')
+  });
+  const { transform } = createUsageTransform({ store, getSettings: () => options });
+  const remote = { client: 'codebuddy', model: 'gpt', sessionId: 'wsl', input: 5000 };
+  const wsl = extractUsageFromTokscale({ entries: [remote] });
+  const saved = extractUsageFromTokscale({ entries: [
+    remote, { client: 'claude', model: 'opus', sessionId: 'retained', input: 25 }
+  ] });
+  transform({ updatedAt: now.toISOString(), today: saved, month: saved, allTime: saved });
+
+  const scan = Promise.withResolvers();
+  const updates = [];
+  const runtime = startCollector({
+    ...options, now, runGraph: async () => SAMPLE_GRAPH,
+    collectWslUsage: () => scan.promise,
+    onUpdate(summary) {
+      const visible = transform(summary);
+      updates.push(visible);
+      return visible;
+    }
+  });
+  t.after(async () => {
+    runtime.stop();
+    await runtime.whenIdle();
+    store.close();
+  });
+  try {
+    await waitForInitialUpdate(runtime, updates);
+    const pending = updates[0];
+    assert.equal(pending.today.sessions['codebuddy:wsl'].totalTokens, 5000);
+    assert.equal(pending.today.totalTokens, 5125);
+    assert.equal(wslCalendar(options, pending).liveDays?.[date], undefined);
+    await runtime.tick('manual', { refreshWsl: true, forceHistory: true });
+    assert.equal(updates[1].today.totalTokens, 5125);
+    assert.equal(wslCalendar(options, updates[1]).liveDays?.[date], undefined);
+  } finally {
+    scan.resolve({ bundle: { today: wsl, month: wsl, allTime: wsl }, detected: ['codebuddy'] });
+  }
+  await waitForCondition(() => updates.length === 3);
+  await runtime.whenIdle();
+  const latest = updates[2];
+  for (const period of [latest.today, latest.month, latest.allTime]) {
+    assert.equal(period.totalTokens, 5125);
+  }
+  assertHostLiveDay(wslCalendar(options, latest), date, 125);
+});
+
 test('startCollector leaves today empty in history when only WSL has usage', async t => {
   const options = wslHistoryOptions(t);
   const now = new Date(2026, 5, 8, 12);
