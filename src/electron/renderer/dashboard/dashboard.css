@@ -69,9 +69,14 @@ html.native-high-contrast .dash-drawer {
   align-items: center;
   gap: 10px;
   padding-block: var(--dash-header-padding-block);
-  padding-inline: max(var(--dash-gutter), calc((100% - var(--dash-content-width)) / 2 + var(--dash-gutter)));
+  --dash-header-inset: max(var(--dash-gutter), calc((100vw - var(--dash-content-width)) / 2 + var(--dash-gutter)));
+  padding-inline: var(--dash-header-inset);
   background: transparent;
 }
+/* macOS draws its window buttons over the header. The space it reserves for them
+   already ends with a gap, and the device picker adds its own. */
+.dash-header-brand { margin-left: max(0px, calc(env(titlebar-area-x, 0px) - 10px - var(--dash-header-inset))); }
+html.system-window-buttons :is(#minBtn, #closeBtn, .dash-brand-mark) { display: none; }
 
 body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 
@@ -443,6 +448,33 @@ html.native-liquid-glass .seg-indicator {
   height: 26px;
   border-radius: 7px;
   font-size: 14px;
+}
+
+/* Without the window buttons beside them, Refresh and Settings are bare until
+   pointed at, and Refresh takes the line weight of the settings gear. */
+.system-window-buttons .dash-header-actions {
+  gap: 2px;
+  color: var(--muted);
+
+  .icon-button {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .refresh-button-icon {
+    width: 13px;
+    height: 13px;
+    -webkit-mask-image: url("../icons/actions/rotate-cw.svg");
+    mask-image: url("../icons/actions/rotate-cw.svg");
+  }
+  .icon-button:hover:not(:disabled) { background: rgba(var(--overlay-rgb), 0.09); }
+  .icon-button:hover:not(.is-refreshing, .is-refreshed, .is-refresh-error) { color: var(--text); }
+}
+.system-window-buttons .dash-shell:has(.dash-settings:popover-open) .dash-settings-trigger {
+  background: rgba(var(--overlay-rgb), 0.09);
+  color: var(--text);
 }
 
 .dash-shell .row-icon:not(.dash-brand-mark, .tm-ui-mark),

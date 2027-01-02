@@ -12,6 +12,7 @@ const { EventEmitter } = require('node:events');
 const rootDir = path.join(__dirname, '..', '..');
 const read = (...p) => fs.readFileSync(path.join(rootDir, ...p), 'utf8');
 const { usageConfigFromSettings } = require('../../src/electron/runtimeConfig');
+const windowControls = require('../../src/electron/dashboard/windowControls.mts');
 const sessionRowsApi = require('../../src/electron/renderer/sessionRows');
 
 function dashboardFunction(name, endMarker, context) {
@@ -21,6 +22,27 @@ function dashboardFunction(name, endMarker, context) {
   const body = source.slice(start, source.indexOf(endMarker));
   return new vm.Script(`${body}\n${name};`).runInNewContext(context);
 }
+
+test('the Dashboard shows macOS window buttons centred in the zoomed header', () => {
+  const settings = { zoomFactor: 1 };
+  const mac = dashboardWindowFixture('darwin', settings);
+  const win = mac.open();
+  assert.equal(win.options.titleBarStyle, 'hidden');
+  assert.equal(win.inactiveAppearance, true);
+  assert.equal(win.options.titleBarOverlay, true);
+  assert.deepEqual(win.options.trafficLightPosition, { x: 16, y: 17 });
+  mac.context.applyZoomFactor(win, 1.5);
+  assert.deepEqual(win.buttonPosition, { x: 16, y: 29 });
+
+  for (const platform of ['win32', 'linux']) {
+    const fixture = dashboardWindowFixture(platform, settings);
+    const other = fixture.open();
+    assert.equal(other.options.frame, false);
+    assert.equal(other.options.titleBarStyle, undefined);
+    fixture.context.applyZoomFactor(other, 1.5);
+    assert.equal(other.buttonPosition, undefined);
+  }
+});
 
 function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const windows = [];
@@ -70,6 +92,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     }
     focus() { this.calls.push('focus'); }
     setBackgroundColor(color) { this.calls.push(['background', color]); }
+    setWindowButtonPosition(position) { this.buttonPosition = position; }
     restore() {
       this.minimized = false;
       this.calls.push('restore');
@@ -96,10 +119,6 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     pendingDashboardWindowBounds: null,
     previewZoomFactor: null,
     clampZoom,
-    applyZoomFactor(target = context.mainWindow, zoomFactor = settings.zoomFactor) {
-      if (!target || target.isDestroyed()) return;
-      target.webContents.setZoomFactor(clampZoom(zoomFactor));
-    },
     handleZoomShortcut(event, input, sourceWindow) { shortcutCalls.push([event, input, sourceWindow]); },
     BrowserWindow: Window, process: { platform }, path, __dirname: path.join(rootDir, 'src', 'electron'),
     screen: {
@@ -119,6 +138,9 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     windowsBackdropFallback: () => false,
     nativeBlurEnabled: (source = settings) => source.systemGlass !== false,
     ...require('../../src/electron/windowPresentation.mts'),
+    dashboardWindowControlOptions: zoom => windowControls.dashboardWindowControlOptions(zoom, platform),
+    syncDashboardWindowControls: (win, zoom) => windowControls.syncDashboardWindowControls(win, zoom, platform),
+    keepInactiveAppearance: win => { win.inactiveAppearance = true; },
     ...require('../../src/electron/deferredWindowSend'),
     attachNativeMaterialVisibility() {}, syncNativeMaterialVisibility() {},
     normalizeDashboardBackdrop: require('../../src/electron/settings/dashboard.mts').normalizeDashboardBackdrop,
@@ -138,6 +160,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function isBoundsOnScreen('), main.indexOf('let persistBoundsTimer'))
     + main.slice(main.indexOf('function displayForBounds('), main.indexOf('function displayForPoint('))
     + main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble(')), context);
+  vm.runInContext(main.slice(main.indexOf('function applyZoomFactor('), main.indexOf('function setZoomFactor(')), context);
   vm.runInContext(main.slice(main.indexOf('function dashboardMaterialSettings('), main.indexOf('function withHistoryPreview(')), context);
   vm.runInContext(main.slice(main.indexOf('function canOutliveMainWindow('), main.indexOf('function trimHibernatedRenderer('))
     + main.slice(main.indexOf('function releaseRendererSnapshots('), main.indexOf('function hibernateMainWindow('))

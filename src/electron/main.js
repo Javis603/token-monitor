@@ -777,6 +777,8 @@ function setCodexManagedAccountEnabled(...args) { return codexAccountService().s
 const { registerDashboardRecapIpc } = require('./dashboard/recapExportIpc.mts');
 const { registerDashboardRecapVideoIpc } = require('./dashboard/recapVideoExport.mts');
 let recapVideoExporter = null;
+const { dashboardWindowControlOptions, syncDashboardWindowControls } = require('./dashboard/windowControls.mts');
+const { keepInactiveAppearance } = require('./dashboard/inactiveAppearance');
 const { normalizeRecapYear, recapSeasonYear } = require('./dashboard/recapInvite.mts');
 const { createWidgetInvites, registerWidgetInviteIpc } = require('./widgetInvites.mts');
 const { registerProviderAccountIpc } = require('./limits/providerAccountIpc.mts');
@@ -1864,6 +1866,7 @@ function intendedWindowBounds(bounds) {
 function applyZoomFactor(target = mainWindow, zoomFactor = settings.zoomFactor) {
   if (!target || target.isDestroyed()) return;
   target.webContents.setZoomFactor(clampZoom(zoomFactor));
+  if (target === dashboardWindow) syncDashboardWindowControls(target, clampZoom(zoomFactor));
 }
 
 function setZoomFactor(value) {
@@ -2470,7 +2473,8 @@ function nativeMaterialOptions(source = (typeof settingsWithOnboardingPreview ==
     reducedTransparency: nativeTheme.prefersReducedTransparency === true,
     highContrast: nativeTheme.shouldUseHighContrastColors === true,
     dark: !isLightHex(palette?.bg),
-    radius: !dashboard && floatingBubbleState.collapsed ? 17 : 14
+    radius: !dashboard && floatingBubbleState.collapsed ? 17 : 14,
+    systemButtons: dashboard
   };
 }
 
@@ -7491,7 +7495,7 @@ function createDashboardWindow({ playRecap = false } = {}) {
     ...bounds,
     minWidth: Math.min(bounds.width, DASHBOARD_WINDOW_LIMITS.minWidth),
     minHeight: Math.min(bounds.height, DASHBOARD_WINDOW_LIMITS.minHeight),
-    frame: false,
+    ...dashboardWindowControlOptions(clampZoom(previewZoomFactor ?? settings.zoomFactor)),
     transparent: true,
     show: false,
     backgroundColor: '#00000000',
@@ -7514,6 +7518,7 @@ function createDashboardWindow({ playRecap = false } = {}) {
   applyWindowsChrome(win, { round: true });
   suppressLinuxSystemContextMenu(win);
   applyDashboardWindowBehavior(win);
+  keepInactiveAppearance(win);
   syncDashboardWindowsBackdrop(win);
   attachNativeMaterialVisibility(win, () => nativeMaterialOptions(settings, true));
   syncNativeMaterialVisibility(win, nativeMaterialOptions(settings, true));
@@ -8375,7 +8380,7 @@ app.whenReady().then(() => {
       const zoomFactor = clampZoom(patch.zoomFactor);
       previewZoomFactor = zoomFactor;
       for (const target of [mainWindow, dashboardWindow]) {
-        if (target && !target.isDestroyed()) target.webContents.setZoomFactor(zoomFactor);
+        applyZoomFactor(target, zoomFactor);
       }
     }
     if (patch && patch.edgeDockCustomScale !== undefined && edgeDockController?.isRunning()) {
