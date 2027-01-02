@@ -1271,10 +1271,11 @@ test('the history of someone new starts with today and makes a line after one ni
   await service.upload(ann, [source(A, usage(100))]);
   await service.rebuild();
   assert.deepEqual((await board(service)).rows[0].trend, [1]);
+  assert.equal('trend' in (await board(service, 'period=day')).rows[0], false);
   service.advance(86_400);
   await service.rebuild();
   assert.deepEqual((await board(service)).rows[0].trend, [1, 1]);
-  assert.equal('trend' in (await board(service, 'period=week')).rows[0], false);
+  assert.deepEqual((await board(service, 'period=week')).rows[0].trend, [1, 1]);
 });
 
 test('tokens and cost each have their own ranks, moves and history', async (t) => {
@@ -1290,23 +1291,99 @@ test('tokens and cost each have their own ranks, moves and history', async (t) =
   await service.rebuild();
   await service.upload(bob, [source(B, priced('2026-12-24', 2e6, 'claude-haiku-4-5'))]);
 
-  const ranking = async (sort) => (await board(service, `sort=${sort}`)).rows.map(row => [row.login, row.move, row.trend]);
-  assert.deepEqual(await ranking('tokens'), [['bob', 1, [2, 2, 1]], ['ann', -1, [1, 1, 2]]]);
-  assert.deepEqual(await ranking('cost'), [['bob', 0, [1, 1, 1]], ['ann', 0, [2, 2, 2]]]);
+  const ranking = async (sort, period) => (await board(service, `period=${period}&sort=${sort}`)).rows.map(row => [row.login, row.move, row.trend]);
+  for (const period of ['week', 'month', 'all']) {
+    assert.deepEqual(await ranking('tokens', period), [['bob', 1, [2, 2, 1]], ['ann', -1, [1, 1, 2]]], period);
+    assert.deepEqual(await ranking('cost', period), [['bob', 0, [1, 1, 1]], ['ann', 0, [2, 2, 2]]], period);
+  }
   const { body } = await service.call('GET', '/v1/profiles/2');
   assert.deepEqual([body.trend.tokens.month, body.trend.cost.month], [[['2026-12-22', 2], ['2026-12-23', 2], ['2026-12-24', 1]], [['2026-12-22', 1], ['2026-12-23', 1], ['2026-12-24', 1]]]);
   assert.deepEqual([body.periods.tokens.month.rank, body.periods.cost.month.rank, body.periods.cost.month.people], [1, 1, 2]);
   const replay = query => service.call('GET', '/v1/people?replay=1&' + query);
-  for (const sort of ['tokens', 'cost']) {
-    const { body: batch } = await replay('period=month&ids=1,2&sort=' + sort);
+  for (const [sort, period] of [['tokens', 'month'], ['cost', 'month'], ['tokens', 'week'], ['cost', 'week']]) {
+    const { body: batch } = await replay(`period=${period}&ids=1,2&sort=${sort}`);
     const history = batch.rows.find(row => row.id === 2).history;
-    assert.deepEqual(history.map(([date, rank]) => [date, rank]), body.trend[sort].month);
+    assert.deepEqual(history.map(([date, rank]) => [date, rank]), body.trend[sort][period]);
     assert.deepEqual(history.map(entry => entry.slice(2)), [
       [1e6, initial.cost], [1e6, initial.cost], [3e6, body.periods.tokens.month.cost]
     ]);
   }
-  assert.equal((await replay('period=week&ids=2')).status, 400);
+  assert.equal((await replay('period=day&ids=2')).status, 400);
   assert.equal((await service.call('GET', '/v1/board?sort=output')).status, 400);
+});
+
+test('a new week or month starts its rank history and moves again', async t => {
+  // A Wednesday. The next Monday is the 28th, and the month ends that Thursday.
+  const service = await createService(t);
+  const ann = await service.join(1, 'ann', A);
+  const bob = await service.join(2, 'bob', B);
+  await service.upload(ann, [source(A, usage(200))]);
+  await service.upload(bob, [source(B, usage(100))]);
+  await service.rebuild();
+  const next = async (annTokens, bobTokens) => {
+    service.advance(86_400);
+    // The first ranking of a day, before anyone uploads, is how the day before ended.
+    await service.rebuild();
+    const date = new Date().toISOString().slice(0, 10);
+    await service.upload(ann, [source(A, usage(annTokens, date))]);
+    await service.upload(bob, [source(B, usage(bobTokens, date))]);
+    await service.rebuild();
+  };
+  const of = async (period, id = 2) => (await board(service, 'period=' + period)).rows.find(row => row.id === id);
+  const history = async period => (await service.call('GET', '/v1/profiles/2')).body.trend.tokens[period];
+  const replay = async period => (await service.call('GET', `/v1/people?replay=1&ids=2&period=${period}`)).body.rows[0].history.map(([date]) => date);
+
+  for (let day = 24; day < 28; day++) await next(1, 1);
+  assert.deepEqual((await of('week')).trend, [2, 2, 2, 2, 2, 2], 'Tuesday closed before anyone joined, and holds the first ranking');
+  await next(1, 50);
+  const monday = await of('week');
+  assert.deepEqual([monday.rank, monday.trend, 'move' in monday], [1, [1], false]);
+  assert.deepEqual(await history('week'), [['2026-12-28', 1]]);
+  assert.deepEqual(await replay('week'), ['2026-12-28']);
+  assert.equal((await of('month')).trend.length, 7, 'the month goes on');
+  await next(100, 1);
+  const tuesday = await of('week');
+  assert.deepEqual([tuesday.rank, tuesday.trend, tuesday.move], [2, [1, 2], -1]);
+  assert.deepEqual(await replay('week'), ['2026-12-28', '2026-12-29']);
+
+  for (let day = 30; day < 32; day++) await next(1, 1);
+  await next(1, 50);
+  const first = await of('month');
+  assert.deepEqual([first.rank, first.trend, 'move' in first], [1, [1], false]);
+  assert.deepEqual(await history('month'), [['2027-01-01', 1]]);
+  assert.equal((await of('week')).trend.length, 5, 'the week goes on');
+  assert.equal((await of('all')).trend.length, 11);
+});
+
+test('a week of ranks begins on each person\'s own Monday', async t => {
+  const service = await createService(t, { now: '2026-12-19T17:00:00Z' });
+  const east = await service.join(1, 'east', A);
+  const west = await service.join(2, 'west', B);
+  await service.upload(east, [source(A, usage(100, '2026-12-19'))]);
+  await service.upload(west, [source(B, usage(200, '2026-12-19'))], { offset: -480 });
+  await service.rebuild();
+  const trends = async () => Object.fromEntries((await board(service, 'period=week')).rows.map(row => [row.login, row.trend]));
+  assert.deepEqual(await trends(), { west: [1, 1], east: [2, 2] });
+  // Sunday evening in UTC is Monday in UTC+8 and still Sunday in UTC-8.
+  service.advance(86_400);
+  await service.upload(east, [source(A, usage(10, '2026-12-21'))]);
+  await service.rebuild();
+  assert.deepEqual(await trends(), { west: [1, 1, 1], east: [2] });
+});
+
+test('closes from before the week was recorded still count for the other periods', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  service.db.sqlite.prepare('UPDATE accounts SET trend = ?, replay_snapshots = ?')
+    .run('2026-12-21,4,5,6,7;2026-12-22,3,4,5,6;', '[["2026-12-21",50,0,60,0],["2026-12-22",70,0,80,0]]');
+  await service.rebuild();
+  const trends = await Promise.all(['week', 'month', 'all'].map(async period => (await board(service, 'period=' + period)).rows[0]));
+  assert.deepEqual(trends.map(row => [row.trend, row.move]), [[[1], undefined], [[4, 3, 1], 2], [[5, 4, 1], 3]]);
+  const replay = async period => (await service.call('GET', '/v1/people?ids=1&replay=1&period=' + period)).body.rows[0].history;
+  assert.deepEqual(await replay('week'), [['2026-12-23', 1, 100, 0]]);
+  assert.deepEqual(await replay('month'), [['2026-12-21', 4, 50, 0], ['2026-12-22', 3, 70, 0], ['2026-12-23', 1, 100, 0]]);
 });
 
 test('replay keeps only the last fortnight and starts monthly ranks at the UTC month boundary', async t => {
@@ -2206,14 +2283,15 @@ test('list highlights match legacy accounts and trim only the list trend', async
   await service.upload(key, [source(A, usage(100))]);
   await service.rebuild();
   const db = service.db.sqlite;
-  const trend = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')},${i % 2 ? i : 0},0,0,${i + 101}`);
+  const trend = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')},${i + 1},${i % 2 ? i : 0},0,${i + 101}`);
   db.prepare('UPDATE accounts SET trend = ?').run('11-01,12,34,56,78;' + trend.join(';'));
-  const history = (await service.call('GET', '/v1/profiles/1')).body.trend.tokens.month;
+  const history = (await service.call('GET', '/v1/profiles/1')).body.trend.tokens.all;
   assert.equal(history.length, 16);
   const list = async period => (await service.call('GET', '/v1/board?period=' + period)).body.rows[0];
   const periods = ['day', 'week', 'month', 'all'];
   const rows = await Promise.all(periods.map(list));
-  assert.deepEqual(rows[2].trend, history.slice(-14).map(([, rank]) => rank));
+  assert.deepEqual(rows[2].trend, [1], 'nothing from last month');
+  assert.deepEqual(rows[3].trend, history.slice(-14).map(([, rank]) => rank));
   const byCost = await board(service, 'period=all&sort=cost');
   assert.deepEqual(byCost.rows[0].trend, [...Array.from({ length: 13 }, (_, i) => 118 + i), 1]);
   assert.equal(db.prepare("SELECT json_extract(recent, '$.board.all.model') AS model FROM accounts").get().model, 'gpt-6.1-sol');

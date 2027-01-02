@@ -23,7 +23,8 @@ const REFRESH_PER_RUN = 100;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const UNUSED_KEY_MS = 30 * DAY_MS;
-const TREND_CHARS = 5000;
+// About half a year of closes.
+const TREND_CHARS = 6500;
 const ROWS_PER_UPLOAD = 3;
 // Doubling keeps a stretched interval above the point where it would relax again.
 const INTERVALS = [DEFAULT_INTERVAL, 600, 1200, 2400, 4800];
@@ -40,12 +41,16 @@ function calendarAt(now) {
   };
 }
 
-// Trends exist for the month and for all time, by each figure people are ranked by.
-const RANKED = SORTS.flatMap(sort => ['month', 'all'].map(period => [sort, period]));
+// Columns of a `trend` entry after its date. Stored entries keep their order, so only append here.
+// A day is too short for one close a day, and everyone's begins at another hour.
+const RANKED = [...SORTS.flatMap(sort => ['month', 'all'].map(period => [sort, period])), ...SORTS.map(sort => [sort, 'week'])];
+export const TREND_PERIODS = ['week', 'month', 'all'];
 export const trendColumn = (sort, period) => RANKED.findIndex(([a, b]) => a === sort && b === period) + 1;
 // Long enough for the newest entry of `trend`, which holds the ranks of the last day.
-const NEWEST_CHARS = 48;
+const NEWEST_CHARS = 64;
 const lastRanks = (text) => text.split(';').at(-2)?.split(',') || [];
+// Ranks start over with their period: closes dated before this belong to an earlier one.
+export const periodStart = (period, day) => period === 'week' ? weekStart(day) : period === 'month' ? day.slice(0, 7) : '';
 
 // Number even the first part so a single-row reader cannot mistake it for a whole ranking.
 // Each part carries its own totals so a page need not download the other parts.
@@ -241,12 +246,14 @@ export async function rebuildBoards(env, now) {
     if (status !== 'ok') return;
     const ranks = Array(SORTS.length * PERIODS.length).fill(0);
     // Only the first two fields enter rank_index. Keep amounts with the same scan as their ranks.
-    index.push([id, ranks, trendDay && [trendDay, monthT, monthC, allT, allC]]);
-    const previous = lastRanks(newest);
-    if (day === current.day && (dayT || dayC)) entries.day.push({ id, ranks, previous, tokens: dayT, cost: dayC, unpriced: dayU });
-    if (week === current.week && (weekT || weekC)) entries.week.push({ id, ranks, previous, tokens: weekT, cost: weekC, unpriced: weekU });
-    if (month === current.month && (monthT || monthC)) entries.month.push({ id, ranks, previous, tokens: monthT, cost: monthC, unpriced: monthU });
-    if (allT || allC) entries.all.push({ id, ranks, previous, tokens: allT, cost: allC, unpriced: allU });
+    index.push([id, ranks, trendDay && [trendDay, monthT, monthC, allT, allC, weekT, weekC]]);
+    const last = lastRanks(newest);
+    // No move on the first day of a week or month, when the last close ranked another one.
+    const since = start => last[0] >= start ? last : [];
+    if (day === current.day && (dayT || dayC)) entries.day.push({ id, ranks, previous: [], tokens: dayT, cost: dayC, unpriced: dayU });
+    if (week === current.week && (weekT || weekC)) entries.week.push({ id, ranks, previous: since(current.week), tokens: weekT, cost: weekC, unpriced: weekU });
+    if (month === current.month && (monthT || monthC)) entries.month.push({ id, ranks, previous: since(current.month), tokens: monthT, cost: monthC, unpriced: monthU });
+    if (allT || allC) entries.all.push({ id, ranks, previous: last, tokens: allT, cost: allC, unpriced: allU });
   }, rev);
 
   // Discard incompatible rankings in the publication batch. A different writer
