@@ -49,6 +49,7 @@ const els = {
   periodSelect: document.getElementById('periodSelect'),
   refreshBtn: document.getElementById('refreshBtn'),
   minBtn: document.getElementById('minBtn'),
+  maximizeBtn: document.getElementById('maximizeBtn'),
   closeBtn: document.getElementById('closeBtn'),
   tabsContainer: document.querySelector('.dash-tabs'),
   trendsPane: document.getElementById('trendsPane'),
@@ -536,6 +537,11 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
+function updateMaximizeLabel() {
+  const label = t(els.maximizeBtn.classList.contains('is-maximized') ? 'dashboard.window.restore' : 'dashboard.window.maximize');
+  els.maximizeBtn.setAttribute('aria-label', label);
+}
+
 function applyTranslations() {
   document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.getAttribute('data-i18n')); });
   els.trendFilter.setAttribute('aria-label', t('dashboard.filter.title'));
@@ -546,6 +552,7 @@ function applyTranslations() {
   if (els.refreshBtn && !manualRefreshBusy && !refreshFeedbackTimer) {
     els.refreshBtn.setAttribute('aria-label', t('refreshButton.label'));
   }
+  if (els.maximizeBtn) updateMaximizeLabel();
   if (els.skylineReset) els.skylineReset.setAttribute('aria-label', t('dashboard.skyline.reset'));
   els.periodSelect?.setAttribute('aria-label', t('periodRange.tabsTitle'));
   document.documentElement.lang = state.locale;
@@ -5757,6 +5764,10 @@ async function boot() {
     window.tokenMonitor.getAppInfo?.().catch(() => null)
   ]);
   state.platform = appInfo?.platform;
+  if (state.platform === 'win32') {
+    els.maximizeBtn.hidden = false;
+    window.TokenMonitorWindowControls.install({ minimize: els.minBtn, maximize: els.maximizeBtn, close: els.closeBtn }, window);
+  }
   state.osRelease = appInfo?.osRelease;
   if (state.platform === 'darwin') document.documentElement.classList.add('system-window-buttons');
   const settings = { ...initialSettings, ...state.settings };
@@ -6741,6 +6752,12 @@ els.refreshBtn.addEventListener('click', () => {
   void manualRefresh();
 });
 els.minBtn.addEventListener('click', () => window.tokenMonitor.dashboard.minimize());
+els.maximizeBtn?.addEventListener('click', () => window.tokenMonitor.dashboard.toggleMaximized());
+window.tokenMonitor.dashboard.onMaximizedChanged?.((maximized) => {
+  if (!els.maximizeBtn) return;
+  els.maximizeBtn.classList.toggle('is-maximized', maximized);
+  updateMaximizeLabel();
+});
 els.closeBtn.addEventListener('click', () => window.tokenMonitor.dashboard.close());
 
 els.chart.addEventListener('mousemove', (ev) => {

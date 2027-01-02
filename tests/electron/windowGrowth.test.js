@@ -49,7 +49,7 @@ function fixture(scale, settings) {
     applyNativeMaterial: () => false,
     floatingBubbleState: { collapsed: false, contentSize: { width: 34, height: 34 } },
     mainWindowChrome: { collapsedFloatingBubble: false },
-    dashboardWindow: null, dashboardWindowReady: true, pendingDashboardWindowBounds: null,
+    dashboardWindow: null, dashboardWindowReady: true, pendingDashboardWindowBounds: null, dashboardMaximize: null,
     setTimeout(callback, delay) { if (delay === 400) save = callback; },
     replaceMainWindow(bounds, { collapsedFloatingBubble }) {
       context.mainWindowChrome = { collapsedFloatingBubble };

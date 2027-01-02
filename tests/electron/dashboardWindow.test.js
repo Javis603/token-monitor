@@ -67,6 +67,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       this.webContents.isLoading = () => this.loading === true;
       this.webContents.setZoomFactor = value => { this.zoomFactor = value; this.calls.push(['zoom', value]); };
       this.webContents.id = windows.length + 1;
+      this.webContents.mainFrame = {};
       this.webContents.draft = { tab: 'activity', range: 'month' };
       this.webContents.send = (channel, readings) => {
         this.sent.push(channel);
@@ -77,8 +78,38 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     isDestroyed() { return this.destroyed === true; }
     isVisible() { return this.visible === true; }
     isMinimized() { return this.minimized === true; }
+    // Electron also calls a transparent window maximized while it equals the work area.
+    isMaximized() {
+      const area = displays[0].workArea;
+      return this.zoomed === true || Object.keys(area).every(key => this.bounds[key] === area[key]);
+    }
+    isMaximizable() { return true; }
+    isResizable() { return this.resizable !== false; }
+    zoom(zoomed) {
+      const before = this.bounds;
+      const { x, y, width, height } = displays[0].workArea;
+      this.bounds = zoomed ? { x: x - 7, y: y - 7, width: width + 14, height: height + 14 } : this.unzoomed;
+      this.unzoomed = before;
+      this.zoomed = zoomed;
+      for (const event of ['resize', 'move', zoomed ? 'maximize' : 'unmaximize']) this.emit(event);
+    }
+    unmaximize() { this.zoom(false); }
+    getNormalBounds() { return { x: 0, y: 0, width: 0, height: 0 }; }
     getBounds() { return { ...this.bounds }; }
-    setBounds(bounds) { Object.assign(this.bounds, bounds); this.calls.push('bounds'); }
+    setBounds(bounds) {
+      Object.assign(this.bounds, bounds);
+      this.calls.push('bounds');
+      if (!this.scale) return;
+      // Windows at a fractional scale: whole pixels plus one, read back as the enclosing DIPs.
+      for (const [origin, length] of [['x', 'width'], ['y', 'height']]) {
+        const start = Math.floor(this.bounds[origin] * this.scale);
+        const end = start + Math.floor(this.bounds[length] * this.scale) + 1;
+        this.bounds[origin] = Math.round(start / this.scale);
+        this.bounds[length] = Math.ceil(end / this.scale) - Math.floor(start / this.scale);
+      }
+      this.emit('resize');
+      this.emit('move');
+    }
     setMinimumSize() {}
     getPosition() { return [this.bounds.x, this.bounds.y]; }
     setPosition(x, y) { Object.assign(this.bounds, { x, y }); }
@@ -116,17 +147,18 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     dashboardWindow: null, dashboardWindowReady: false, mainWindow: null, lastRendererStatsFingerprint: null,
     idleHeapCollector: null, latestStats: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
-    pendingDashboardWindowBounds: null,
+    pendingDashboardWindowBounds: null, dashboardMaximize: null,
     previewZoomFactor: null,
     clampZoom,
     handleZoomShortcut(event, input, sourceWindow) { shortcutCalls.push([event, input, sourceWindow]); },
     BrowserWindow: Window, process: { platform }, path, __dirname: path.join(rootDir, 'src', 'electron'),
-    screen: {
+    screen: Object.assign(new EventEmitter(), {
       getDisplayMatching: ({ x }) => displays.findLast(({ workArea }) => x >= workArea.x) || displays[0],
       getPrimaryDisplay: () => displays[0]
-    },
+    }),
     canPositionWindow: () => true,
     keepIntendedSize: require('../../src/electron/windowState').keepIntendedSize,
+    createDashboardMaximize: require('../../src/electron/dashboard/windowsMaximize.mts').createDashboardMaximize,
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
     updateDesktopLiveRate() {}, dashboardLiveRates: { all: null, devices: {} }, dashboardLiveRatesSent: null,
@@ -167,7 +199,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function dashboardStatsPushWanted()'), main.indexOf('function statsHistoryRevision('))
     + main.slice(main.indexOf('function sendDesktopLiveRatesToDashboard()'), main.indexOf('function updateDesktopLiveRate('))
     + main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
-  vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:minimize'")), context);
+  vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:close'")), context);
   const app = new EventEmitter();
   let quits = 0;
   app.quit = () => { quits += 1; };
@@ -192,6 +224,8 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
     materialOptions: () => context.nativeMaterialOptions(settings, true),
     ready: win => handlers.get('dashboard:ready')({ sender: win.webContents }),
+    toggleMaximized: (win, frame = win.webContents.mainFrame) =>
+      handlers.get('dashboard:toggleMaximized')({ sender: win.webContents, senderFrame: frame }),
     runTimers(delay) {
       for (const [id, timer] of boundsTimers) {
         if (timer.delay !== delay) continue;
@@ -538,6 +572,260 @@ test('opening a prepared Dashboard restores the same page and closed windows sta
   assert.deepEqual(next.calls, ['load'], 'a late ready event from the old page must not reveal its replacement');
   f.ready(next);
   assert.deepEqual(next.calls, ['load', 'show', 'focus']);
+});
+
+// The 2880x1800 laptop at 175% where Electron's own maximize got stuck.
+function fractionalDashboard(saved = { x: 211, y: 103, width: 1180, height: 760 }) {
+  const settings = { dashboardWindowBounds: saved };
+  const f = dashboardWindowFixture('win32', settings);
+  f.displays[0].workArea = { x: 0, y: 0, width: 1646, height: 981 };
+  const win = f.open();
+  const states = [];
+  const send = win.webContents.send;
+  win.webContents.send = (channel, value) => {
+    if (channel === 'dashboard:maximized') states.push(value);
+    send(channel, value);
+  };
+  win.scale = 1.75;
+  win.setBounds(saved);
+  f.ready(win);
+  return { f, win, settings, states, savedSize: () => [settings.dashboardWindowBounds.width, settings.dashboardWindowBounds.height] };
+}
+// The user's own drag, which alone emits the will-* events.
+function dragTo(win, next, event = 'move') {
+  win.emit(`will-${event}`, {}, next);
+  win.bounds = { ...next };
+  win.emit(event);
+}
+const FILLED = { x: 0, y: 0, width: 1647, height: 982 };
+
+test('only the Windows Dashboard main frame can maximize, and a locked window can still restore', () => {
+  const { f, win, states } = fractionalDashboard();
+  f.toggleMaximized(win, {});
+  f.toggleMaximized({ webContents: { mainFrame: {} } });
+  win.setResizable(false);
+  f.toggleMaximized(win);
+  assert.deepEqual(states, [false]);
+
+  win.setResizable(true);
+  f.toggleMaximized(win);
+  win.setResizable(false);
+  f.toggleMaximized(win);
+  assert.deepEqual(states, [false, true, false]);
+
+  for (const platform of ['darwin', 'linux']) {
+    const other = dashboardWindowFixture(platform);
+    const otherWin = other.open();
+    const before = otherWin.getBounds();
+    other.ready(otherWin);
+    other.toggleMaximized(otherWin);
+    assert.deepEqual(otherWin.getBounds(), before);
+    assert.equal(otherWin.sent.includes('dashboard:maximized'), false);
+  }
+});
+
+test('the Dashboard maximizes and restores exactly when 175% scaling rounds it past the work area', () => {
+  const { f, win, states, savedSize } = fractionalDashboard();
+  const normal = win.getBounds();
+  assert.deepEqual(normal, { x: 211, y: 103, width: 1182, height: 762 });
+  for (let cycle = 0; cycle < 4; cycle++) {
+    states.length = 0;
+    f.toggleMaximized(win);
+    assert.deepEqual(win.getBounds(), FILLED);
+    assert.equal(win.isMaximized(), false, 'Electron never recognizes this window as maximized');
+    f.runTimers(400);
+    assert.deepEqual(savedSize(), [1180, 760]);
+    f.toggleMaximized(win);
+    assert.deepEqual(win.getBounds(), normal);
+    f.runTimers(400);
+    assert.deepEqual(savedSize(), [1180, 760]);
+    assert.deepEqual(states, [true, false]);
+  }
+});
+
+test('a Dashboard resized by hand restores to the size it had', () => {
+  const { f, win, savedSize } = fractionalDashboard();
+  dragTo(win, { x: 211, y: 103, width: 1000, height: 640 }, 'resize');
+  f.runTimers(400);
+  for (let cycle = 0; cycle < 3; cycle++) {
+    f.toggleMaximized(win);
+    f.toggleMaximized(win);
+    f.runTimers(400);
+    assert.deepEqual(win.getBounds(), { x: 211, y: 103, width: 1000, height: 640 });
+    assert.deepEqual(savedSize(), [1000, 640]);
+  }
+});
+
+test('closing or minimizing a maximized Dashboard keeps the normal bounds and state', () => {
+  // At 100% Electron does report the window as maximized, with empty normal bounds.
+  for (const scale of [1.75, 0]) {
+    const { f, win, settings, states } = fractionalDashboard();
+    win.scale = scale;
+    f.toggleMaximized(win);
+    win.minimized = true;
+    win.emit('move');
+    win.restore();
+    win.emit('move');
+    assert.deepEqual(states, [false, true]);
+    win.close();
+    assert.deepEqual({ ...settings.dashboardWindowBounds }, { x: 211, y: 103, width: 1180, height: 760 });
+  }
+});
+
+test('dragging a maximized Dashboard ends that state without adopting the work-area size', () => {
+  const { f, win, settings, states } = fractionalDashboard();
+  f.toggleMaximized(win);
+  dragTo(win, { ...FILLED, x: 1 });
+  assert.deepEqual(states, [false, true], 'rounding is not a move');
+
+  dragTo(win, { ...FILLED, x: 91, y: 91 });
+  assert.deepEqual(states, [false, true, false]);
+  f.runTimers(400);
+  assert.deepEqual({ ...settings.dashboardWindowBounds }, { x: 91, y: 91, width: 1180, height: 760 });
+
+  f.toggleMaximized(win);
+  assert.deepEqual(win.getBounds(), FILLED);
+  f.toggleMaximized(win);
+  assert.deepEqual(win.getBounds(), { x: 91, y: 91, width: 1182, height: 762 });
+  assert.deepEqual(states, [false, true, false, true, false]);
+});
+
+test('resizing a maximized Dashboard ends that state and keeps the new size', () => {
+  const { f, win, states, savedSize } = fractionalDashboard();
+  f.toggleMaximized(win);
+  dragTo(win, { ...FILLED, width: 1300 }, 'resize');
+  f.runTimers(400);
+  assert.deepEqual(states, [false, true, false]);
+  assert.deepEqual(savedSize(), [1300, 982]);
+  f.toggleMaximized(win);
+  f.toggleMaximized(win);
+  assert.deepEqual(win.getBounds(), { ...FILLED, width: 1300 });
+});
+
+test('a maximized Dashboard follows its display and restores inside a changed one', () => {
+  const { f, win, states } = fractionalDashboard({ x: 440, y: 200, width: 1180, height: 760 });
+  const normal = win.getBounds();
+  f.toggleMaximized(win);
+  f.displays[0].workArea = { x: 0, y: 0, width: 1280, height: 700 };
+  win.emit('resize');
+  assert.deepEqual(win.getBounds(), { x: 0, y: 0, width: 1281, height: 701 });
+  assert.deepEqual(states, [false, true]);
+
+  f.toggleMaximized(win);
+  const { x, y } = win.getBounds();
+  assert.deepEqual([x, y], [100, 0]);
+  assert.notDeepEqual(win.getBounds(), normal);
+
+  // Returning to the larger mode, Windows stretches the window over the whole
+  // display before Electron reports the new work area.
+  const redocked = fractionalDashboard();
+  const { screen } = redocked.f.context;
+  const before = redocked.win.getBounds();
+  const [display] = redocked.f.displays;
+  const { workArea } = display;
+  redocked.f.toggleMaximized(redocked.win);
+  display.workArea = { x: 0, y: 0, width: 1536, height: 912 };
+  redocked.win.emit('resize');
+  redocked.win.bounds = { x: 0, y: 0, width: 2304, height: 1440 };
+  redocked.win.emit('resize');
+  redocked.f.runTimers(400);
+  assert.deepEqual(redocked.savedSize(), [1180, 760]);
+  display.workArea = workArea;
+  screen.emit('display-metrics-changed');
+  assert.deepEqual(redocked.win.getBounds(), FILLED);
+  assert.deepEqual(redocked.states, [false, true]);
+  redocked.f.toggleMaximized(redocked.win);
+  assert.deepEqual(redocked.win.getBounds(), before);
+  redocked.win.close();
+  assert.equal(screen.listenerCount('display-metrics-changed') + screen.listenerCount('display-removed'), 0);
+
+  const moved = fractionalDashboard();
+  moved.f.displays.push({ workArea: { x: 1646, y: 0, width: 1920, height: 1040 } });
+  moved.f.toggleMaximized(moved.win);
+  moved.win.bounds.x = 1646;
+  moved.win.emit('move');
+  assert.equal(moved.win.getBounds().width, 1922);
+  moved.f.toggleMaximized(moved.win);
+  assert.equal(moved.win.getBounds().x, 1646);
+  assert.deepEqual(moved.states, [false, true, false]);
+});
+
+test('a Dashboard zoomed by another program reports it and never saves those bounds', () => {
+  const { f, win, settings, states } = fractionalDashboard();
+  const normal = win.getBounds();
+  win.zoom(true);
+  f.runTimers(400);
+  assert.deepEqual(states, [false, true]);
+  assert.deepEqual({ ...settings.dashboardWindowBounds }, { x: 211, y: 103, width: 1180, height: 760 });
+  f.toggleMaximized(win);
+  assert.deepEqual(states, [false, true, false]);
+  assert.deepEqual(win.getBounds(), normal);
+
+  f.toggleMaximized(win);
+  win.zoom(true);
+  win.zoom(false);
+  assert.equal(states.at(-1), true, 'leaving the zoom returns to the maximized Dashboard');
+  f.toggleMaximized(win);
+  assert.deepEqual(win.getBounds(), normal);
+});
+
+test('the Windows caption icons keep straight edges on whole pixels at every scale', () => {
+  const { icons } = require('../../src/electron/renderer/dashboard/windowControls');
+  const numbers = (svg, pattern) => [...svg.matchAll(pattern)].map(match => match.slice(1).map(Number));
+  for (const scale of [0.7, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3]) {
+    const { minimize, maximize, restore } = icons(scale);
+    const rect = /<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" rx="[\d.]+" stroke-width="(\d+)"/g;
+    for (const svg of [minimize, maximize, restore]) {
+      const [[box, size]] = numbers(svg, /width="([\d.]+)" height="[\d.]+" viewBox="0 0 (\d+)/g);
+      assert.ok(Math.abs(box * scale - size) < 1e-9, `one unit is one pixel at ${scale}`);
+    }
+    for (const svg of [maximize, restore]) {
+      const [[x, y, width, height, line]] = numbers(svg, rect);
+      for (const edge of [x - line / 2, y - line / 2, x + width + line / 2, y + height + line / 2]) {
+        assert.ok(Number.isInteger(edge), `edge ${edge} at ${scale}`);
+      }
+    }
+    const [[y, line]] = numbers(minimize, /M0 ([\d.]+)H\d+" stroke-width="(\d+)"/g);
+    assert.ok(Number.isInteger(y - line / 2));
+  }
+  // The 150% icons Windows 11 draws: a 15px box, 2px lines and a 1px gap.
+  assert.match(icons(1.5).maximize, /viewBox="0 0 15 15".*stroke-width="2"/);
+  assert.match(icons(1.5).maximize, /<rect x="1" y="1" width="13" height="13" rx="2"/);
+  assert.match(icons(1.5).restore, /<rect x="1" y="4" width="10" height="10" rx="2"/);
+});
+
+test('the Windows caption icons are redrawn when the display scale changes', () => {
+  const { install } = require('../../src/electron/renderer/dashboard/windowControls');
+  const buttons = { minimize: {}, maximize: {}, close: {} };
+  const queries = [];
+  const view = {
+    devicePixelRatio: 1.75,
+    matchMedia: query => ({ addEventListener: (_type, change) => queries.push({ query, change }) })
+  };
+  install(buttons, view);
+  assert.match(buttons.maximize.innerHTML, /window-icon-maximize.*viewBox="0 0 18 18".*window-icon-restore/);
+  view.devicePixelRatio = 1;
+  queries[0].change();
+  assert.match(buttons.close.innerHTML, /viewBox="0 0 10 10"/);
+  assert.deepEqual(queries.map(({ query }) => query), ['(resolution: 1.75dppx)', '(resolution: 1dppx)']);
+});
+
+test('onMaximizedChanged returns an unsubscribe for its own listener', () => {
+  const ipcRenderer = Object.assign(new EventEmitter(), { send() {}, invoke() {} });
+  let api;
+  vm.runInNewContext(read('src', 'electron', 'preload.js'), {
+    process: { platform: 'win32', argv: [] }, console,
+    require: () => ({ ipcRenderer, webUtils: {}, contextBridge: { exposeInMainWorld: (name, value) => { if (name === 'tokenMonitor') api = value; } } })
+  });
+  const first = [];
+  const second = [];
+  const unsubscribe = api.dashboard.onMaximizedChanged(value => first.push(value));
+  api.dashboard.onMaximizedChanged(value => second.push(value));
+  ipcRenderer.emit('dashboard:maximized', {}, true);
+  unsubscribe();
+  ipcRenderer.emit('dashboard:maximized', {}, false);
+  assert.deepEqual(first, [true]);
+  assert.deepEqual(second, [true, false]);
 });
 
 test('preload exposes the dashboard IPC surface', () => {
@@ -4919,7 +5207,7 @@ for (const [search, first] of [['', 'render'], ['?recap=play', 'playRecap']]) {
   test(`a Dashboard opened with "${search}" first draws through ${first}`, async () => {
     const drawn = [];
     const boot = dashboardFunction('boot', '\nwindow.tokenMonitor.onSettingsPush', {
-      state: { settings: {} }, document: {}, navigator: { languages: ['en'] }, URLSearchParams,
+      state: { settings: {} }, document: {}, els: {}, navigator: { languages: ['en'] }, URLSearchParams,
       i18n: { resolveLocale: () => 'en' }, compactTokenApi: { normalizeCompactTokenUnits: value => value },
       nativeMaterialRevision: 0, statsSourceGeneration: 0, dashboardReady: false,
       applyAppearance() {}, applyTranslations() {}, populateDashboardSettings() {}, syncDashboardSettings() {},
@@ -4939,6 +5227,7 @@ test('Dashboard preserves pushed settings during both startup reads', async () =
   const boot = dashboardFunction('boot', '\nwindow.tokenMonitor.onSettingsPush', {
     state,
     document: {},
+    els: {},
     navigator: { languages: ['en'] },
     i18n: { resolveLocale: () => 'en' },
     compactTokenApi: { normalizeCompactTokenUnits: value => value },

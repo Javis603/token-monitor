@@ -438,6 +438,12 @@ html.native-liquid-glass .seg-indicator {
   transition: background-color 140ms ease, border-color 140ms ease;
 }
 
+#maximizeBtn[hidden],
+body.desktop-mode #maximizeBtn:not(.is-maximized) { display: none; }
+
+#maximizeBtn:not(.is-maximized) .window-icon-restore,
+#maximizeBtn.is-maximized .window-icon-maximize { display: none; }
+
 .icon-button:hover:not(:disabled) {
   background: rgba(var(--overlay-rgb), 0.12);
   border-color: var(--surface-border);
