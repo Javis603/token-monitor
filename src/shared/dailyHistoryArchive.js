@@ -13,6 +13,7 @@ const {
 } = require('./clientIdentitySplits');
 
 const ARCHIVE_VERSION = 1;
+const COST_EPSILON = 1e-9;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function observationKey(value) {
@@ -524,6 +525,7 @@ function periodLiveDay(period, date) {
   const clientCosts = period.clientCosts && typeof period.clientCosts === 'object' ? period.clientCosts : {};
   const clientIds = new Set([...Object.keys(clientModels), ...Object.keys(clients), ...Object.keys(clientCosts)]);
 
+  let accountedCost = 0;
   for (const client of clientIds) {
     const models = clientModels[client] && typeof clientModels[client] === 'object'
       ? clientModels[client]
@@ -542,7 +544,9 @@ function periodLiveDay(period, date) {
     const clientCost = Math.max(0, num(clientCosts[client]));
     const remainderTokens = Math.max(0, clientTokens - modeledTokens);
     const remainderCost = Math.max(0, clientCost - modeledCost);
-    if (modelIds.length === 0 || remainderTokens > 0 || remainderCost > 0) {
+    // Count suppressed client roundoff here so it cannot resurface as unallocated cost.
+    accountedCost += Math.max(clientCost, modeledCost);
+    if (remainderTokens > 0 || remainderCost > COST_EPSILON) {
       addObservation(client, 'unknown', remainderTokens, remainderCost);
     }
   }
@@ -551,13 +555,13 @@ function periodLiveDay(period, date) {
   const totalCost = Math.max(0, num(period.costUsd));
   const observed = [...observations.values()];
   const observedTokens = observed.reduce((sum, observation) => sum + observation.tokens, 0);
-  const observedCost = observed.reduce((sum, observation) => sum + observation.cost, 0);
-  if (totalTokens > observedTokens || totalCost > observedCost) {
+  const unallocatedCost = Math.max(0, totalCost - accountedCost);
+  if (totalTokens > observedTokens || unallocatedCost > COST_EPSILON) {
     addObservation(
       'unknown',
       'unknown',
       Math.max(0, totalTokens - observedTokens),
-      Math.max(0, totalCost - observedCost)
+      unallocatedCost
     );
   }
 
