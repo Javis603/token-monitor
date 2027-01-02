@@ -1543,3 +1543,223 @@ test('native Vibe completions retain disjoint reasoning in sessions and daily hi
     assert.equal(historyFrom(raw, dates[1]).daily.find(day => day.date === date).tokens, 1400);
   }
 });
+
+test('fullScanRebase lowers today liveDays only when rebaseClients covers every retained client', () => {
+  const date = '2026-12-25';
+  const tz = 'Asia/Shanghai';
+  const spiked = {
+    totalTokens: 1380,
+    costUsd: 13.8,
+    clients: { antigravity: 1280, codex: 100 },
+    clientCosts: { antigravity: 12.8, codex: 1 },
+    models: { 'gemini-carbon': 640, 'gemini-4-carbon': 640, 'gpt-6': 100 },
+    modelCosts: { 'gemini-carbon': 6.4, 'gemini-4-carbon': 6.4, 'gpt-6': 1 },
+    clientModels: {
+      antigravity: { 'gemini-carbon': 640, 'gemini-4-carbon': 640 },
+      codex: { 'gpt-6': 100 }
+    },
+    clientModelCosts: {
+      antigravity: { 'gemini-carbon': 6.4, 'gemini-4-carbon': 6.4 },
+      codex: { 'gpt-6': 1 }
+    }
+  };
+  const cleaned = {
+    totalTokens: 740,
+    costUsd: 7.4,
+    clients: { antigravity: 640, codex: 100 },
+    clientCosts: { antigravity: 6.4, codex: 1 },
+    models: { 'gemini-4-carbon': 640, 'gpt-6': 100 },
+    modelCosts: { 'gemini-4-carbon': 6.4, 'gpt-6': 1 },
+    clientModels: {
+      antigravity: { 'gemini-4-carbon': 640 },
+      codex: { 'gpt-6': 100 }
+    },
+    clientModelCosts: {
+      antigravity: { 'gemini-4-carbon': 6.4 },
+      codex: { 'gpt-6': 1 }
+    }
+  };
+  const archive = captureLiveDailyHistory({}, spiked, { todayKey: date, timeZone: tz });
+  const totalFor = (doc) => Object.values(doc.calendars[tz].liveDays[date].observations)
+    .reduce((sum, row) => sum + row.tokens, 0);
+  assert.equal(totalFor(archive), 1380);
+
+  // Without fullScanRebase: max-wins remains intact.
+  const withoutFlag = captureLiveDailyHistory(archive, cleaned, { todayKey: date, timeZone: tz });
+  assert.equal(totalFor(withoutFlag), 1380);
+
+  // With incomplete client coverage: retain spike so a disabled/skipped client is never lost.
+  const partialCoverage = captureLiveDailyHistory(archive, cleaned, {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['antigravity']
+  });
+  assert.equal(totalFor(partialCoverage), 1380);
+
+  // With full client coverage: rebase today down to the clean full-scan total.
+  const rebased = captureLiveDailyHistory(archive, cleaned, {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['antigravity-cli', 'codex']
+  });
+  assert.equal(totalFor(rebased), 740);
+  assert.equal(rebased.calendars[tz].liveDays[date].observations['["antigravity","gemini-carbon"]'], undefined);
+
+  // An unattributed "unknown" observation blocks rebasing.
+  const withUnknown = captureLiveDailyHistory({}, {
+    totalTokens: 500,
+    costUsd: 0,
+    clients: { antigravity: 400 },
+    clientCosts: { antigravity: 0 },
+    models: { 'gemini-4-carbon': 400 },
+    modelCosts: { 'gemini-4-carbon': 0 },
+    clientModels: { antigravity: { 'gemini-4-carbon': 400 } },
+    clientModelCosts: { antigravity: { 'gemini-4-carbon': 0 } }
+  }, { todayKey: date, timeZone: tz });
+  const unknownKept = captureLiveDailyHistory(withUnknown, cleaned, {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['antigravity', 'codex']
+  });
+  assert.equal(totalFor(unknownKept), 740, 'incoming larger total still updates normally');
+  const unknownNotDropped = captureLiveDailyHistory(withUnknown, {
+    totalTokens: 300, costUsd: 0, clients: { antigravity: 300 },
+    clientModels: { antigravity: { 'gemini-4-carbon': 300 } }
+  }, { todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['antigravity'] });
+  assert.equal(totalFor(unknownNotDropped), 500, 'retained unknown observation must not be dropped by rebase');
+});
+
+test('retainLiveDailyHistory skips rebasing if liveDays[today] changed concurrently mid-scan', () => {
+  const date = '2026-12-25';
+  const tz = 'Asia/Shanghai';
+  let reads = 0;
+  let stored = captureLiveDailyHistory({}, livePeriod(1000, 10), { todayKey: date, timeZone: tz });
+  let writes = 0;
+  const options = {
+    todayKey: date,
+    timeZone: tz,
+    fullScanRebase: true,
+    rebaseClients: ['claude'],
+    readJson: () => {
+      reads += 1;
+      if (reads === 2) {
+        // Simulate another collector recording higher live tokens mid-scan.
+        stored = captureLiveDailyHistory(stored, livePeriod(1200, 12), { todayKey: date, timeZone: tz });
+      }
+      return JSON.parse(JSON.stringify(stored));
+    },
+    writeJsonAtomic: (_file, value) => {
+      writes += 1;
+      stored = value;
+    }
+  };
+  const result = retainLiveDailyHistory(livePeriod(600, 6), options);
+  const tokens = Object.values(result.calendars[tz].liveDays[date].observations)[0].tokens;
+  assert.equal(tokens, 1200, 'concurrent higher write must win over a stale rebase');
+  assert.equal(writes, 0);
+
+  // When liveDays[today] stayed unchanged between reads, the full-scan rebase commits.
+  reads = 0;
+  writes = 0;
+  const stableOptions = {
+    ...options,
+    readJson: () => JSON.parse(JSON.stringify(stored))
+  };
+  const rebased = retainLiveDailyHistory(livePeriod(600, 6), stableOptions);
+  const rebasedTokens = Object.values(rebased.calendars[tz].liveDays[date].observations)[0].tokens;
+  assert.equal(rebasedTokens, 600);
+  assert.equal(writes, 1);
+});
+
+test('fullScanRebase can correct today liveDays down to zero when coverage is complete', () => {
+  const date = '2026-12-25';
+  const tz = 'Asia/Shanghai';
+  const spiked = captureLiveDailyHistory({}, livePeriod(1200, 12), { todayKey: date, timeZone: tz });
+  const zeroPeriod = { totalTokens: 0, costUsd: 0, clients: {}, clientCosts: {}, models: {}, modelCosts: {} };
+
+  // Without opt-in or with incomplete coverage, max-wins retains 1200.
+  const withoutFlag = captureLiveDailyHistory(spiked, zeroPeriod, { todayKey: date, timeZone: tz });
+  assert.equal(Object.values(withoutFlag.calendars[tz].liveDays[date].observations)[0].tokens, 1200);
+  const partialCoverage = captureLiveDailyHistory(spiked, zeroPeriod, {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['codex']
+  });
+  assert.equal(Object.values(partialCoverage.calendars[tz].liveDays[date].observations)[0].tokens, 1200);
+
+  // Verified full scan covering the retained client clears liveDays[date] and bumps liveDayRebases.
+  const cleared = captureLiveDailyHistory(spiked, zeroPeriod, {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['claude']
+  });
+  assert.equal(cleared.calendars[tz].liveDays?.[date], undefined);
+  assert.equal(cleared.calendars[tz].liveDayRebases?.[date], 1);
+});
+
+test('stale collector liveDays overlays predating an accepted rebase are rejected while same-generation updates survive', () => {
+  const date = '2026-12-25';
+  const tz = 'Asia/Shanghai';
+  const initial = captureLiveDailyHistory({}, livePeriod(1200, 12), { todayKey: date, timeZone: tz });
+  const staleOverlay = JSON.parse(JSON.stringify(initial.calendars[tz].liveDays));
+
+  // Collector A rebases disk down to 600 (generation 1).
+  let stored = captureLiveDailyHistory(initial, livePeriod(600, 6), {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['claude']
+  });
+  assert.equal(stored.calendars[tz].liveDayRebases?.[date], 1);
+  assert.equal(stored.calendars[tz].liveDays[date].rebaseGeneration, 1);
+
+  // Collector B still holds its stale gen-0 1200-token overlay and runs a non-rebasing write with 650.
+  const afterCollectorB = retainLiveDailyHistory(livePeriod(650, 6.5), {
+    todayKey: date,
+    timeZone: tz,
+    liveDays: staleOverlay,
+    readJson: () => JSON.parse(JSON.stringify(stored)),
+    writeJsonAtomic: (_file, value) => { stored = value; }
+  });
+  const tokensB = Object.values(afterCollectorB.calendars[tz].liveDays[date].observations)[0].tokens;
+  assert.equal(tokensB, 650, 'stale gen-0 overlay must not restore the 1200 spike');
+  assert.equal(afterCollectorB.calendars[tz].liveDays[date].rebaseGeneration, 1);
+
+  // A genuinely newer unwritten watch observation on gen-1 is preserved.
+  const newerGen1Overlay = captureLiveDailyHistory(afterCollectorB, livePeriod(800, 8), {
+    todayKey: date, timeZone: tz
+  }).calendars[tz].liveDays;
+  assert.equal(newerGen1Overlay[date].rebaseGeneration, 1);
+  const withWatchOverlay = retainLiveDailyHistory(livePeriod(700, 7), {
+    todayKey: date,
+    timeZone: tz,
+    liveDays: newerGen1Overlay,
+    readJson: () => JSON.parse(JSON.stringify(stored)),
+    writeJsonAtomic: (_file, value) => { stored = value; }
+  });
+  const tokensWatch = Object.values(withWatchOverlay.calendars[tz].liveDays[date].observations)[0].tokens;
+  assert.equal(tokensWatch, 800, 'newer same-generation unwritten watch observation must be preserved');
+
+  // Stale gen-0 overlay also cannot revive a day that was rebased to zero.
+  stored = captureLiveDailyHistory(stored, { totalTokens: 0, costUsd: 0, clients: {} }, {
+    todayKey: date, timeZone: tz, fullScanRebase: true, rebaseClients: ['claude']
+  });
+  assert.equal(stored.calendars[tz].liveDays?.[date], undefined);
+  assert.equal(stored.calendars[tz].liveDayRebases?.[date], 2);
+  const afterZero = retainLiveDailyHistory({ totalTokens: 0, costUsd: 0, clients: {} }, {
+    todayKey: date,
+    timeZone: tz,
+    liveDays: staleOverlay,
+    readJson: () => JSON.parse(JSON.stringify(stored)),
+    writeJsonAtomic: (_file, value) => { stored = value; }
+  });
+  assert.equal(afterZero.calendars[tz].liveDays?.[date], undefined);
+});
+
+test('retainLiveDailyHistory withholds downward rebase when archive changed after baselineArchive snapshot', () => {
+  const date = '2026-12-25';
+  const tz = 'Asia/Shanghai';
+  const baselineArchive = captureLiveDailyHistory({}, livePeriod(700, 7), { todayKey: date, timeZone: tz });
+  // Peer writes 1200 during the async full scan, before retainLiveDailyHistory runs.
+  let stored = captureLiveDailyHistory(baselineArchive, livePeriod(1200, 12), { todayKey: date, timeZone: tz });
+  let writes = 0;
+  const result = retainLiveDailyHistory(livePeriod(600, 6), {
+    todayKey: date,
+    timeZone: tz,
+    fullScanRebase: true,
+    rebaseClients: ['claude'],
+    baselineArchive,
+    readJson: () => JSON.parse(JSON.stringify(stored)),
+    writeJsonAtomic: (_file, value) => { writes += 1; stored = value; }
+  });
+  const tokens = Object.values(result.calendars[tz].liveDays[date].observations)[0].tokens;
+  assert.equal(tokens, 1200, 'peer write during scan window must block stale downward rebase');
+  assert.equal(writes, 0);
+});

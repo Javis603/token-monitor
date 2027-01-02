@@ -140,7 +140,7 @@ async function collectWslUsage(options = {}, deps = {}) {
   const bundle = emptyWslBundle();
   const detected = new Set();
   throwIfAborted(options.signal, 'WSL usage scan aborted');
-  if (!trackedClients) return { bundle, detected: [] };
+  if (!trackedClients) return { bundle, detected: [], complete: true };
   // Only attribute markers for clients the user is actually tracking — a marker
   // for an untracked client must not surface in the panel.
   // Reasonix aggregate usage is supported on the host, but remains excluded
@@ -150,8 +150,9 @@ async function collectWslUsage(options = {}, deps = {}) {
   const clientsCsv = String(clients || '').split(',').map((c) => c.trim()).filter(Boolean)
     .filter((client) => !WSL_EXCLUDED_CLIENTS.has(client))
     .join(',');
-  const { homes, state } = await discoverWslHomes(deps, options.signal);
+  const { homes, state, discoveryFailed } = await discoverWslHomes(deps, options.signal);
   throwIfAborted(options.signal, 'WSL usage scan aborted');
+  let failedHomes = 0;
   for (const { home, clients: homeDataClients } of homes) {
     throwIfAborted(options.signal, 'WSL usage scan aborted');
     for (const id of homeDataClients) {
@@ -181,10 +182,12 @@ async function collectWslUsage(options = {}, deps = {}) {
       bundle.allTime = mergePeriods(bundle.allTime, periods.allTime);
     } catch (error) {
       throwIfAborted(options.signal, 'WSL usage scan aborted');
+      failedHomes += 1;
       if (typeof logger === 'function') logger(`wsl usage scan failed for ${home}: ${error.message}`);
     }
   }
-  return { bundle, detected: [...detected], state };
+  const complete = state === 'not-installed' || (state === 'ok' && !discoveryFailed && failedHomes === 0);
+  return { bundle, detected: [...detected], state, complete };
 }
 
 // Give fast homes one second to join the initiating publication. A slow
@@ -300,7 +303,7 @@ async function pathExistsAsync(target) {
 async function discoverWslHomes(deps, signal, target = null) {
   const homes = [];
   const detected = new Set();
-  const result = { homes, detected, state: 'not-installed' };
+  const result = { homes, detected, state: 'not-installed', discoveryFailed: false };
   if ((deps.platform || process.platform) !== 'win32' || target?.size === 0) return result;
   const exec = deps.exec || defaultExecAsync;
   const exists = deps.exists || deps.existsSync || pathExistsAsync;
@@ -325,7 +328,9 @@ async function discoverWslHomes(deps, signal, target = null) {
       for (const user of await readdir(homeRoot)) {
         candidates.push(`${homeRoot}\\${user}`);
       }
-    } catch (_) { /* distro has no /home or it is unreadable */ }
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') result.discoveryFailed = true;
+    }
     candidates.push(`\\\\wsl$\\${distro}\\root`);
     for (const home of candidates) {
       const ids = new Set();
@@ -346,7 +351,9 @@ async function discoverWslHomes(deps, signal, target = null) {
               break;
             }
           }
-        } catch (_) { /* workspaceStorage missing or unreadable */ }
+        } catch (error) {
+          if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') result.discoveryFailed = true;
+        }
       }
       if (wants('mcode')) {
         try {
@@ -357,7 +364,9 @@ async function discoverWslHomes(deps, signal, target = null) {
               break;
             }
           }
-        } catch (_) { /* home unreadable */ }
+        } catch (error) {
+          if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') result.discoveryFailed = true;
+        }
       }
       throwIfAborted(signal);
       if (ids.size) homes.push({ home, clients: ids });

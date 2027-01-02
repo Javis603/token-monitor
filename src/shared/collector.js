@@ -2576,6 +2576,18 @@ function startCollector(options) {
         antigravitySourceScanDue = true;
       }
       const watchEvent = String(reason || '').startsWith('watch:');
+      let preScanDailyHistoryArchive = null;
+      if (!anchored && historyEnabled !== false && options.dailyHistoryArchiveEnabled) {
+        try {
+          const preScanTimeZone = tickCalendarKey.split('|')[0] || '';
+          preScanDailyHistoryArchive = readDailyHistoryArchive({
+            ...(options.dailyHistoryArchiveOptions || {}),
+            ...(preScanTimeZone ? { timeZone: preScanTimeZone } : {})
+          });
+        } catch (_) {
+          preScanDailyHistoryArchive = null;
+        }
+      }
       const summary = await collectUsageOnce({
         ...options,
         ampSyncManaged: true,
@@ -2921,12 +2933,28 @@ function startCollector(options) {
           const retainedToday = tickLocalView?.sessionKeys?.length
             ? applyPeriodDelta(visibleSummary.today, emptyPeriod(), tickLocalView.today)
             : visibleSummary.today;
+          const wslComplete = (options.platform || process.platform) !== 'win32'
+            || options.wslScanEnabled !== true
+            || captured?.wslResult?.complete === true;
+          const fullScanRebase = Boolean(
+            !anchored
+            && captured
+            && preScanDailyHistoryArchive
+            && trackedClients.size > 0
+            && captured.timedOutClients.length === 0
+            && captured.wslPending !== true
+            && wslComplete
+            && !ampImportInProgress
+          );
           const retainedLive = retainLiveDailyHistory(retainedToday, {
             ...(options.dailyHistoryArchiveOptions || {}),
             liveDays: liveDailyHistoryDays,
             timeZone: summary.periodWindows.timeZone,
             todayKey: visibleDateKey,
             pricingRevision: tickPricingRevision,
+            fullScanRebase,
+            rebaseClients: fullScanRebase ? [...trackedClients] : undefined,
+            baselineArchive: fullScanRebase ? preScanDailyHistoryArchive : undefined,
             // Watch ticks update the in-memory maximum on every refresh, but
             // only full/history ticks write it. This avoids a disk write for
             // every few-second watch event without dropping the value before

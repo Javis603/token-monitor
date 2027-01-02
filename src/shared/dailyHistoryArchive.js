@@ -189,6 +189,7 @@ function normalizeDay(value, fallbackDate = '') {
   const componentSummary = normalizeComponentSummary(
     normalizeTokscaleModelComponentSummary(value?.componentSummary, source), observations
   );
+  const rebaseGeneration = Math.max(0, Math.floor(num(value?.rebaseGeneration)));
   return {
     date,
     activeTimeMs: Math.max(0, Math.round(num(value?.activeTimeMs))),
@@ -198,6 +199,7 @@ function normalizeDay(value, fallbackDate = '') {
     ...(value?.clientIdentityGeneration !== undefined
       ? { clientIdentityGeneration: num(value.clientIdentityGeneration) }
       : {}),
+    ...(rebaseGeneration > 0 ? { rebaseGeneration } : {}),
     observations,
     ...(componentSummary ? { componentSummary } : {})
   };
@@ -220,6 +222,13 @@ function normalizeDailyHistoryArchive(value, includeCalendars = true) {
     if (day) liveDays[day.date] = day;
   }
   if (Object.keys(liveDays).length > 0) normalized.liveDays = liveDays;
+  const rebaseSource = value?.liveDayRebases && typeof value.liveDayRebases === 'object' ? value.liveDayRebases : {};
+  const liveDayRebases = {};
+  for (const [date, rawGeneration] of Object.entries(rebaseSource)) {
+    const generation = Math.max(0, Math.floor(num(rawGeneration)));
+    if (DAY_KEY_RE.test(date) && generation > 0) liveDayRebases[date] = generation;
+  }
+  if (Object.keys(liveDayRebases).length > 0) normalized.liveDayRebases = liveDayRebases;
   if (includeCalendars && value?.calendars) {
     normalized.calendars = Object.fromEntries(Object.entries(value.calendars).map(([zone, scope]) => [zone, {
       ...normalizeDailyHistoryArchive(scope, false),
@@ -243,6 +252,7 @@ function captureCalendar(existing, options, capture) {
   const scope = {
     days: firstCalendar && archive.days[date] ? { [date]: archive.days[date] } : {},
     liveDays: firstCalendar && archive.liveDays?.[date] ? { [date]: archive.liveDays[date] } : {},
+    ...(firstCalendar && archive.liveDayRebases?.[date] ? { liveDayRebases: { [date]: archive.liveDayRebases[date] } } : {}),
     ...(firstCalendar && archive.pricingRevision ? { pricingRevision: archive.pricingRevision } : {}),
     ...savedScope,
     since: archive.activeCalendar === options.timeZone ? savedScope.since : date
@@ -700,6 +710,17 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
   };
 }
 
+function canRebaseLiveDay(previous, options) {
+  if (options.fullScanRebase !== true || !Array.isArray(options.rebaseClients) || options.rebaseClients.length === 0) {
+    return false;
+  }
+  const covered = new Set(options.rebaseClients.map(normalizeTokscaleClientName).filter(Boolean));
+  if (covered.size === 0) return false;
+  const previousObservations = Object.values(previous?.observations || {});
+  if (previousObservations.length === 0) return false;
+  return previousObservations.every((observation) => covered.has(normalizeTokscaleClientName(observation?.client)));
+}
+
 // The live-day half of captureLiveDailyHistory, without the archive read or
 // normalization. A watch tick that may not write only needs the in-memory live
 // maximum; keeping this pure lets that path avoid a synchronous read, parse and
@@ -707,13 +728,22 @@ function mergeLiveDayMetadata(liveDay, previousDay) {
 function captureLiveDay(previous, period, options = {}) {
   const date = String(options.todayKey || '').slice(0, 10);
   const incoming = periodLiveDay(period, date);
-  if (!incoming) return previous || null;
+  const baseGeneration = Math.max(
+    Math.floor(num(options.rebaseGeneration)),
+    Math.floor(num(previous?.rebaseGeneration))
+  );
+  if (!incoming) {
+    if (previous && canRebaseLiveDay(previous, options)) return null;
+    return previous || null;
+  }
   if (typeof options.pricingRevision === 'string') {
     for (const observation of Object.values(incoming.observations)) {
       observation.pricingRevision = options.pricingRevision;
     }
   }
-  if (!previous) return incoming;
+  if (!previous) {
+    return baseGeneration > 0 ? { ...incoming, rebaseGeneration: baseGeneration } : incoming;
+  }
   const equalUsage = dayTokens(incoming) === dayTokens(previous);
   // Revision provenance comes from the retained rows, not a missing model key.
   // Equal totals can also be reattributed by a parser correction independently
@@ -728,7 +758,10 @@ function captureLiveDay(previous, period, options = {}) {
       observation.tokens !== previous.observations[key]?.tokens
     ))
   );
-  if (!liveDayIsGreater(incoming, previous) && !revisionChanged && !attributionChanged) {
+  // A complete full scan covering every retained client may lower today's live
+  // snapshot so transient overcount spikes do not stay locked in indefinitely.
+  const shouldRebaseLower = dayTokens(incoming) < dayTokens(previous) && canRebaseLiveDay(previous, options);
+  if (!liveDayIsGreater(incoming, previous) && !revisionChanged && !attributionChanged && !shouldRebaseLower) {
     return previous;
   }
   let selected = incoming;
@@ -739,6 +772,8 @@ function captureLiveDay(previous, period, options = {}) {
       selected.componentSummary = previous.componentSummary;
     }
   }
+  const nextGeneration = shouldRebaseLower ? baseGeneration + 1 : baseGeneration;
+  if (nextGeneration > 0) selected = { ...selected, rebaseGeneration: nextGeneration };
   return selected;
 }
 
@@ -752,6 +787,7 @@ function captureLiveDays(liveDays, period, options = {}) {
   }
   const selected = captureLiveDay(next[date], period, options);
   if (selected) next[date] = selected;
+  else if (Object.hasOwn(next, date)) delete next[date];
   return next;
 }
 
@@ -766,10 +802,30 @@ function captureLiveDailyHistory(existingArchive, period, options = {}) {
       if (liveDate > date) delete archive.liveDays[liveDate];
     }
   }
+  if (DAY_KEY_RE.test(date) && archive.liveDayRebases) {
+    for (const liveDate of Object.keys(archive.liveDayRebases)) {
+      if (liveDate > date) delete archive.liveDayRebases[liveDate];
+    }
+    if (Object.keys(archive.liveDayRebases).length === 0) delete archive.liveDayRebases;
+  }
   const previous = archive.liveDays?.[date];
-  const selected = captureLiveDay(previous, period, options);
+  const currentGeneration = Math.max(
+    Math.floor(num(archive.liveDayRebases?.[date])),
+    Math.floor(num(previous?.rebaseGeneration))
+  );
+  const selected = captureLiveDay(previous, period, { ...options, rebaseGeneration: currentGeneration });
   if (selected && selected !== previous) {
     archive.liveDays = { ...(archive.liveDays || {}), [date]: selected };
+    const selectedGeneration = Math.floor(num(selected.rebaseGeneration));
+    if (selectedGeneration > currentGeneration) {
+      archive.liveDayRebases = { ...(archive.liveDayRebases || {}), [date]: selectedGeneration };
+    }
+  } else if (!selected && previous) {
+    const nextLiveDays = { ...(archive.liveDays || {}) };
+    delete nextLiveDays[date];
+    if (Object.keys(nextLiveDays).length > 0) archive.liveDays = nextLiveDays;
+    else delete archive.liveDays;
+    archive.liveDayRebases = { ...(archive.liveDayRebases || {}), [date]: currentGeneration + 1 };
   }
   return archive;
 }
@@ -965,6 +1021,12 @@ function mergeLiveDaysIntoArchive(existingArchive, liveDays) {
   const incoming = normalizeDailyHistoryArchive({ liveDays }).liveDays || {};
   for (const [date, liveDay] of Object.entries(incoming)) {
     const previous = archive.liveDays?.[date];
+    const archiveGeneration = Math.max(
+      Math.floor(num(archive.liveDayRebases?.[date])),
+      Math.floor(num(previous?.rebaseGeneration))
+    );
+    const incomingGeneration = Math.floor(num(liveDay?.rebaseGeneration));
+    if (incomingGeneration < archiveGeneration) continue;
     if (!previous || liveDayIsGreater(liveDay, previous)) {
       archive.liveDays = { ...(archive.liveDays || {}), [date]: liveDay };
     }
@@ -1021,15 +1083,35 @@ function retainLiveDailyHistory(period, options = {}) {
       : { liveDays };
   }
   const previous = readDailyHistoryArchive(options);
-  const capture = (archive) => captureLiveDailyHistory(
+  const date = String(options.todayKey || '').slice(0, 10);
+  const scopeFor = (archive) => {
+    if (!options.timeZone) return archive;
+    if (archive?.calendars?.[options.timeZone]) return archive.calendars[options.timeZone];
+    if (Object.keys(archive?.calendars || {}).length === 0) return archive;
+    return null;
+  };
+  const liveSnapshot = (archive) => {
+    const scope = scopeFor(archive);
+    return {
+      day: scope?.liveDays?.[date],
+      rebaseGeneration: Math.floor(num(scope?.liveDayRebases?.[date]))
+    };
+  };
+  const baseline = options.baselineArchive ? normalizeDailyHistoryArchive(options.baselineArchive) : null;
+  const baselineSnapshot = liveSnapshot(baseline || previous);
+  const capture = (archive, allowRebase) => captureLiveDailyHistory(
     options.timeZone ? archive : mergeLiveDaysIntoArchive(archive, options.liveDays),
     period,
-    options
+    allowRebase ? options : { ...options, fullScanRebase: false }
   );
-  let next = capture(previous);
+  // Fence downward rebasing against concurrent writes made during the scan or
+  // onUpdate (when baselineArchive is provided) as well as between archive reads.
+  const initialUnchanged = !baseline || isDeepStrictEqual(baselineSnapshot, liveSnapshot(previous));
+  let next = capture(previous, initialUnchanged);
   if (archiveWriteEnabled(options) && !isDeepStrictEqual(previous, next)) {
     const latest = readDailyHistoryArchive(options);
-    next = capture(latest);
+    const liveDayUnchanged = isDeepStrictEqual(baselineSnapshot, liveSnapshot(latest));
+    next = capture(latest, liveDayUnchanged);
     if (archiveWriteEnabled(options) && !isDeepStrictEqual(latest, next)) {
       writeDailyHistoryArchive(next, options);
     }
