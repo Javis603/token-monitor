@@ -12397,7 +12397,7 @@ fn drop_unidentified_database_copies(
             exports
                 .iter()
                 .zip(matched)
-                .filter(|(_, matched)| *matched)
+                .filter(|(_, partner)| partner.is_some())
                 .map(|((position, _), _)| *position),
         );
     }
@@ -12411,9 +12411,14 @@ fn drop_unidentified_database_copies(
 }
 
 /// Pair as many left items as possible with a right item of their own, and
-/// return which ones got one. An earlier left item never loses its place to a
+/// return the partner of each. An earlier left item never loses its place to a
 /// later one, but may move to another right item to make room.
-fn match_in_order(left: usize, right: usize, agree: impl Fn(usize, usize) -> bool) -> Vec<bool> {
+#[doc(hidden)]
+pub fn match_in_order(
+    left: usize,
+    right: usize,
+    agree: impl Fn(usize, usize) -> bool,
+) -> Vec<Option<usize>> {
     let mut partner_of_left: Vec<Option<usize>> = vec![None; left];
     let mut partner_of_right: Vec<Option<usize>> = vec![None; right];
     for start in 0..left {
@@ -12442,7 +12447,7 @@ fn match_in_order(left: usize, right: usize, agree: impl Fn(usize, usize) -> boo
             free = partner_of_left[item].replace(candidate);
         }
     }
-    partner_of_left.iter().map(Option::is_some).collect()
+    partner_of_left
 }
 
 /// The export keeps a placeholder for a generation without a model ID, while

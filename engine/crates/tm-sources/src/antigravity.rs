@@ -463,12 +463,12 @@ pub struct ManifestSessionEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SourceStamp {
+    /// The file this describes, with symlinks resolved. Another copy, or another
+    /// file a link can lead to, may have the same size and time.
+    #[serde(default)]
+    path: String,
     modified: SystemTime,
     len: u64,
-    /// Where a symlink leads, since another file can have the same size and
-    /// times.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    target: Option<String>,
     #[serde(
         rename = "changeCounter",
         default,
@@ -499,7 +499,8 @@ struct ServersAsked {
 #[derive(Debug, Default)]
 struct RpcProgress {
     covered: Vec<SourceStamp>,
-    asked: BTreeSet<String>,
+    /// `None` unless some servers answered and left a file uncovered.
+    asked: Option<BTreeSet<String>>,
 }
 
 /// What the local files say about getting one conversation's usage.
@@ -916,6 +917,15 @@ fn conversations_dir(path: &Path) -> PathBuf {
     }
 }
 
+/// No app opens the backup, so whoever knows a conversation in there is the best
+/// source there is. That server can still lack some of its history.
+fn is_backup(conversations_dir: &Path) -> bool {
+    conversations_dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "antigravity-backup")
+}
+
 impl AntigravityConnection {
     fn conversations_dir(&self) -> Option<PathBuf> {
         Some(canonical(&self.data_dir.as_ref()?.join("conversations")))
@@ -940,13 +950,7 @@ impl EncodedConversation {
     /// keeps its own copy, and copies of one conversation can differ.
     fn is_served_by(&self, path: &Path, server: &AntigravityConnection) -> bool {
         let directory = conversations_dir(path);
-        // No app opens the backup, so whoever knows the conversation is the best
-        // source there is.
-        let backup = directory
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == "antigravity-backup");
-        backup
+        is_backup(&directory)
             || server
                 .conversations_dir()
                 .map_or(self.sole_copy, |served| served == directory)
@@ -1017,8 +1021,12 @@ impl RpcProgress {
         conversation
             .source
             .as_ref()
-            .is_none_or(|source| source.iter().any(|stamp| !self.covered.contains(stamp)))
+            .is_none_or(|source| !all_covered(source, &self.covered))
     }
+}
+
+fn all_covered(source: &[SourceStamp], covered: &[SourceStamp]) -> bool {
+    source.iter().all(|stamp| covered.contains(stamp))
 }
 
 fn rpc_progress(
@@ -1030,7 +1038,6 @@ fn rpc_progress(
     let Some(source) = &conversation.source else {
         return RpcProgress::default();
     };
-    // A copy made with its size and time intact is still the same history.
     let mut covered: Vec<SourceStamp> = manifest
         .rpc_sources
         .get(session_id)
@@ -1043,8 +1050,7 @@ fn rpc_progress(
         .servers_asked
         .get(session_id)
         .filter(|asked| asked.source == *source)
-        .map(|asked| asked.servers.clone())
-        .unwrap_or_default();
+        .map(|asked| asked.servers.clone());
     // The earlier marker does not say which copy the export came from.
     if conversation.sole_copy
         && previous.is_some_and(|entry| {
@@ -1055,7 +1061,7 @@ fn rpc_progress(
     {
         covered.clone_from(source);
     }
-    if covered.is_empty() && asked.is_empty() {
+    if covered.is_empty() && asked.is_none() {
         return RpcProgress::default();
     }
     // Without its export, what those answers held has to be requested again.
@@ -1092,7 +1098,12 @@ fn servers_to_ask<'a>(
     };
     let (mut servers, others): (Vec<_>, Vec<_>) = connections
         .iter()
-        .filter(|server| !progress.asked.contains(&server.fingerprint))
+        .filter(|server| {
+            !progress
+                .asked
+                .as_ref()
+                .is_some_and(|asked| asked.contains(&server.fingerprint))
+        })
         .partition(|server| covers_a_file(server));
     servers.extend(
         others
@@ -1300,14 +1311,22 @@ fn sync_antigravity_cache_impl_with_deadline(
             };
             let mut answers =
                 fetch_session_answers(&summary, servers, conversation, &mut enrichment, &mut rpc);
-            if answers
+            let expired = answers
                 .error
                 .as_ref()
-                .is_some_and(&is_explicit_budget_expiry)
-            {
+                .is_some_and(&is_explicit_budget_expiry);
+            if expired {
                 outcome.budget_exhausted = true;
-                carry_forward_deferred(&export_candidates[idx..], &mut next_manifest, &mut outcome);
-                break;
+                // What some servers answered in time is kept, and the next round
+                // of this loop defers the other conversations.
+                if answers.asked.is_empty() && answers.artifacts.is_empty() {
+                    carry_forward_deferred(
+                        &export_candidates[idx..],
+                        &mut next_manifest,
+                        &mut outcome,
+                    );
+                    break;
+                }
             }
             visited_session_ids.insert(id.clone());
 
@@ -1327,10 +1346,11 @@ fn sync_antigravity_cache_impl_with_deadline(
                 // Otherwise the export can hold a history that none of these
                 // servers has.
                 replaces_export = answers.error.is_none()
-                    && progress.asked.is_empty()
-                    && conversation.files().all(|path| {
+                    && progress.asked.is_none()
+                    && conversation.paths.iter().all(|path| {
                         let mut servers = answers.artifacts.iter().map(|(server, _)| server);
-                        servers.any(|server| conversation.is_served_by(path, server))
+                        !is_backup(&conversations_dir(path))
+                            && servers.any(|server| conversation.is_served_by(path, server))
                     });
                 let covered: Vec<SourceStamp> = source
                     .into_iter()
@@ -1339,8 +1359,8 @@ fn sync_antigravity_cache_impl_with_deadline(
                     .filter(|(stamp, answered)| **answered || progress.covered.contains(stamp))
                     .map(|(stamp, _)| stamp.clone())
                     .collect();
-                complete = covered.len() == conversation.paths.len();
-                let mut asked = progress.asked.clone();
+                complete = source.is_some_and(|source| all_covered(source, &covered));
+                let mut asked = progress.asked.clone().unwrap_or_default();
                 asked.append(&mut answers.asked);
                 match source {
                     Some(source) if !complete && !asked.is_empty() => {
@@ -1373,10 +1393,12 @@ fn sync_antigravity_cache_impl_with_deadline(
                 || next_manifest.servers_asked.contains_key(id);
             if artifact.is_some() || !recorded {
                 next_manifest.answers_without_usage.remove(id);
-            } else if progress.covered.is_empty() && progress.asked.is_empty() {
+            } else if progress.covered.is_empty() && progress.asked.is_none() {
                 next_manifest.answers_without_usage.insert(id.clone());
             }
-            if let Some(err) = error.filter(|_| !complete) {
+            if expired && !complete {
+                outcome.deferred_sessions += 1;
+            } else if let Some(err) = error.filter(|_| !complete) {
                 outcome.failed_sessions += 1;
                 if outcome.partial_error.is_none() {
                     outcome.partial_error = Some(err);
@@ -1430,6 +1452,15 @@ fn sync_antigravity_cache_impl_with_deadline(
         next_manifest
             .last_attempted_ms
             .retain(|session_id, _| live_candidate_ids.contains(session_id.as_str()));
+    }
+    // A server that is gone never returns under the same fingerprint. The entry
+    // stays, as it also says that the export may hold more than one history.
+    for asked in next_manifest.servers_asked.values_mut() {
+        asked.servers.retain(|fingerprint| {
+            connections
+                .iter()
+                .any(|server| server.fingerprint == *fingerprint)
+        });
     }
     save_antigravity_manifest(&next_manifest)?;
     if !outcome.budget_exhausted {
@@ -2035,14 +2066,10 @@ fn source_stamps(paths: &[PathBuf]) -> Option<Vec<SourceStamp>> {
 /// Identify a source's current content, following a symlink to it.
 fn source_stamp(path: &Path) -> Option<SourceStamp> {
     let metadata = fs::metadata(path).ok()?;
-    let target = if fs::symlink_metadata(path).ok()?.is_symlink() {
-        // A path that is not valid Unicode could not be written to the manifest.
-        Some(fs::canonicalize(path).ok()?.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    // A path that is not valid Unicode could not be written to the manifest.
+    let resolved = fs::canonicalize(path).ok()?.to_string_lossy().into_owned();
     if metadata.is_dir() {
-        return directory_stamp(path, &metadata, target);
+        return directory_stamp(path, &metadata, resolved);
     }
     let mut change_counter = None;
     let mut sidecars = Vec::new();
@@ -2062,9 +2089,9 @@ fn source_stamp(path: &Path) -> Option<SourceStamp> {
         }
     }
     Some(SourceStamp {
+        path: resolved,
         modified: metadata.modified().ok()?,
         len: metadata.len(),
-        target,
         change_counter,
         sidecars,
     })
@@ -2073,11 +2100,7 @@ fn source_stamp(path: &Path) -> Option<SourceStamp> {
 /// The latest change anywhere inside a `brain` directory and the size of its
 /// files. Transcripts sit a few levels down, where writing to one leaves the
 /// directories above it unchanged. Symlinks inside are not followed.
-fn directory_stamp(
-    root: &Path,
-    metadata: &fs::Metadata,
-    target: Option<String>,
-) -> Option<SourceStamp> {
+fn directory_stamp(root: &Path, metadata: &fs::Metadata, resolved: String) -> Option<SourceStamp> {
     /// Far beyond what one conversation holds.
     const MAX_ENTRIES: usize = 10_000;
 
@@ -2115,9 +2138,9 @@ fn directory_stamp(
         }
     }
     Some(SourceStamp {
+        path: resolved,
         modified,
         len,
-        target,
         change_counter: None,
         sidecars: Vec::new(),
     })
@@ -2790,15 +2813,13 @@ fn process_candidate(
 }
 
 fn server_data_dir(command: &str) -> Option<PathBuf> {
-    let flag = |name| {
-        extract_flag_value(command, name).map(|value| value.trim_matches(['"', '\'']).to_string())
-    };
-    let gemini_dir = match flag("--gemini_dir") {
+    let gemini_dir = match extract_flag_value(command, "--gemini_dir") {
         Some(directory) => PathBuf::from(directory),
         None => home_dir().ok()?.join(".gemini"),
     };
-    // A process list does not quote a path with spaces, so check what was read.
-    Some(gemini_dir.join(flag("--app_data_dir")?)).filter(|directory| directory.is_dir())
+    // `ps` does not quote a path with spaces, so check what was read.
+    Some(gemini_dir.join(extract_flag_value(command, "--app_data_dir")?))
+        .filter(|directory| directory.is_dir())
 }
 
 fn valid_csrf_token(token: &str) -> bool {
@@ -2844,21 +2865,31 @@ fn extract_declared_port(command: &str) -> Option<u16> {
         .ok()
 }
 
+/// The value of `--flag value` or `--flag=value`. Windows quotes an argument with
+/// spaces, which can be the value or all of `--flag=value`.
 fn extract_flag_value(command: &str, flag: &str) -> Option<String> {
-    let compact = format!("{}=", flag);
-    if let Some(idx) = command.find(&compact) {
-        let rest = &command[idx + compact.len()..];
-        return rest
-            .split_whitespace()
-            .next()
-            .map(|value| value.to_string());
-    }
-
-    let idx = command.find(flag)?;
-    let rest = &command[idx + flag.len()..];
-    rest.split_whitespace()
-        .find(|value| !value.is_empty())
-        .map(|value| value.trim().to_string())
+    const QUOTES: [char; 2] = ['"', '\''];
+    command.match_indices(flag).find_map(|(start, _)| {
+        let before = command[..start].chars().next_back();
+        if before.is_some_and(|ch| !ch.is_whitespace() && !QUOTES.contains(&ch)) {
+            return None;
+        }
+        let rest = &command[start + flag.len()..];
+        let (value, attached) = match rest.strip_prefix('=') {
+            Some(value) => (value, true),
+            None if rest.starts_with(char::is_whitespace) => (rest.trim_start(), false),
+            None => return None,
+        };
+        let quoted =
+            |quote: char, value: &str| value.split_once(quote).map(|(value, _)| value.to_string());
+        if let Some(quote) = value.chars().next().filter(|ch| QUOTES.contains(ch)) {
+            return quoted(quote, &value[1..]);
+        }
+        if let Some(quote) = before.filter(|ch| attached && QUOTES.contains(ch)) {
+            return quoted(quote, value);
+        }
+        value.split_whitespace().next().map(str::to_string)
+    })
 }
 
 fn find_listening_ports(
@@ -4820,7 +4851,14 @@ impl<'a> SessionAnswers<'a> {
             .map(|(_, artifact)| artifact)
             .filter(|artifact| !artifact.contents.is_empty())
             .collect();
-        artifacts.sort_by_key(|artifact| !artifact.can_reuse_rpc);
+        // The rest makes the result independent of who was asked first.
+        artifacts.sort_by(|left, right| {
+            let key =
+                |artifact: &SessionArtifact| (artifact.can_reuse_rpc, artifact.contents.len());
+            key(right)
+                .cmp(&key(left))
+                .then_with(|| left.contents.cmp(&right.contents))
+        });
         artifacts
     }
 }
@@ -4879,92 +4917,247 @@ fn fetch_session_answers<'a>(
     answers
 }
 
-/// The stored export, unless it is damaged.
-fn reusable_export(session_id: &str, previous: Option<&ManifestSessionEntry>) -> Option<String> {
+/// How far the clock that dates an attempt may be ahead of the one that dates
+/// files.
+const CLOCK_TOLERANCE_MS: i64 = 60 * 60 * 1000;
+
+/// One `usage` row of an export, with what it takes from the lines around it.
+struct HistoryRow {
+    meta: Option<String>,
+    usage: serde_json::Map<String, Value>,
+}
+
+impl HistoryRow {
+    /// Read an export. Rows without a time count as used at `fallback_ms`, which
+    /// each of them has to carry once the export is combined with another.
+    fn read_all(contents: &str, fallback_ms: i64) -> Vec<Self> {
+        let mut rows = Vec::new();
+        let mut meta: Option<(String, Value)> = None;
+        for line in contents.lines() {
+            let Ok(row) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if row.get("type").and_then(Value::as_str) != Some("usage") {
+                meta = Some((line.to_string(), row));
+                continue;
+            }
+            let Value::Object(mut usage) = row else {
+                continue;
+            };
+            let of_meta = |field: &str| meta.as_ref().and_then(|(_, meta)| meta.get(field));
+            if time_of(&usage, "timestamp").is_none() {
+                if let Some(time) = of_meta("timestamp").and_then(parse_timestamp_value) {
+                    usage.insert("timestamp".into(), time.into());
+                } else if time_of(&usage, "fallbackTimestamp").is_none() {
+                    usage.insert("fallbackTimestamp".into(), fallback_ms.into());
+                }
+            }
+            if usage.get("modelId").is_none_or(Value::is_null) {
+                if let Some(model) = of_meta("modelId") {
+                    usage.insert("modelId".into(), model.clone());
+                }
+            }
+            rows.push(Self {
+                meta: meta.as_ref().map(|(line, _)| line.clone()),
+                usage,
+            });
+        }
+        rows
+    }
+
+    fn id(&self, field: &str) -> Option<&str> {
+        let id = self.usage.get(field)?.as_str()?;
+        (!id.trim().is_empty()).then_some(id)
+    }
+
+    /// The model and tokens, which two copies of an attempt have in common.
+    fn attempt(&self) -> String {
+        [
+            "modelId",
+            "input",
+            "output",
+            "cacheRead",
+            "cacheWrite",
+            "reasoning",
+        ]
+        .map(|field| {
+            self.usage
+                .get(field)
+                .map(Value::to_string)
+                .unwrap_or_default()
+        })
+        .join("\n")
+    }
+
+    /// Whether two rows with the same model and tokens can be one attempt. An
+    /// export may lack an ID or a time that another has.
+    fn can_be(&self, other: &Self) -> bool {
+        let agree = |left: Option<&str>, right: Option<&str>| {
+            left.is_none() || right.is_none() || left == right
+        };
+        let time = |row: &Self| time_of(&row.usage, "timestamp");
+        // A fallback is when the export last changed, so the attempt is not newer.
+        let not_after = |dated: i64, undated: &Self| {
+            time_of(&undated.usage, "fallbackTimestamp")
+                .is_none_or(|fallback| dated <= fallback.saturating_add(CLOCK_TOLERANCE_MS))
+        };
+        agree(self.id("responseId"), other.id("responseId"))
+            && agree(self.id("messageId"), other.id("messageId"))
+            && match (time(self), time(other)) {
+                (Some(left), Some(right)) => left == right,
+                (Some(dated), None) => not_after(dated, other),
+                (None, Some(dated)) => not_after(dated, self),
+                (None, None) => true,
+            }
+    }
+
+    /// Take over what the other copy of this attempt knows in addition.
+    fn complete_from(&mut self, other: Self) {
+        for field in ["responseId", "messageId"] {
+            if self.id(field).is_none() {
+                if let Some(id) = other.id(field) {
+                    self.usage.insert(field.into(), id.into());
+                }
+            }
+        }
+        if time_of(&self.usage, "timestamp").is_none() {
+            if let Some(time) = time_of(&other.usage, "timestamp") {
+                self.usage.insert("timestamp".into(), time.into());
+            }
+        }
+        let fallback = [&self.usage, &other.usage]
+            .into_iter()
+            .filter_map(|usage| time_of(usage, "fallbackTimestamp"))
+            .min();
+        match fallback.filter(|_| time_of(&self.usage, "timestamp").is_none()) {
+            Some(time) => self.usage.insert("fallbackTimestamp".into(), time.into()),
+            None => self.usage.remove("fallbackTimestamp"),
+        };
+    }
+}
+
+fn time_of(usage: &serde_json::Map<String, Value>, field: &str) -> Option<i64> {
+    usage.get(field).and_then(parse_timestamp_value)
+}
+
+/// The stored export and its modification time, unless it is damaged.
+fn reusable_export(
+    session_id: &str,
+    previous: Option<&ManifestSessionEntry>,
+) -> Option<(String, i64)> {
     if !previous.is_none_or(stored_artifact_matches_hash) {
         return None;
     }
-    std::io::read_to_string(open_cached_artifact(session_id)?).ok()
+    let file = open_cached_artifact(session_id)?;
+    let modified = file.get_ref().metadata().ok()?.modified().ok()?;
+    let modified_ms = chrono::DateTime::<chrono::Utc>::from(modified).timestamp_millis();
+    Some((std::io::read_to_string(file).ok()?, modified_ms))
 }
 
-/// Combine different histories of one conversation, counting the turns they
-/// share once. A history earlier in the list wins over a later one.
+/// Combine different histories of one conversation, counting the attempts they
+/// share once. Where both describe an attempt, the earlier one in the list wins.
 fn merge_histories(
     artifacts: Vec<SessionArtifact>,
-    export: Option<String>,
+    export: Option<(String, i64)>,
 ) -> Result<Option<SessionArtifact>> {
     let mut artifacts = artifacts.into_iter();
     let Some(mut merged) = artifacts.next() else {
         return Ok(None);
     };
-    let others: Vec<String> = artifacts
-        .map(|artifact| artifact.contents)
-        .chain(export)
-        .collect();
-    if others.is_empty() {
+    let others: Vec<SessionArtifact> = artifacts.collect();
+    if others.is_empty() && export.is_none() {
         return Ok(Some(merged));
     }
 
-    let mut identified: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut attempts: HashMap<String, usize> = HashMap::new();
-    let first = std::mem::take(&mut merged.contents);
-    for history in std::iter::once(first).chain(others) {
-        let mut identified_here = Vec::new();
-        let mut attempts_here: HashMap<String, usize> = HashMap::new();
-        let mut meta = None;
-        for line in history.lines() {
-            let Ok(row) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if row.get("type").and_then(Value::as_str) != Some("usage") {
-                meta = Some(line);
-                continue;
-            }
-            let ids: Vec<String> = [
-                usage_timestamp_key("response", row.get("responseId")),
-                usage_timestamp_key("message", row.get("messageId")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            // Without an ID, rows are matched by count. A later export can add a
-            // time or an ID to a row, so neither is part of this key.
-            let attempt = [
-                "modelId",
-                "input",
-                "output",
-                "cacheRead",
-                "cacheWrite",
-                "reasoning",
-            ]
-            .map(|field| row.get(field).map(Value::to_string).unwrap_or_default())
-            .join("\n");
-            let known_attempts = attempts.get(&attempt).copied().unwrap_or_default();
-            let count = attempts_here.entry(attempt).or_default();
-            *count += 1;
-            let known = if ids.is_empty() {
-                *count <= known_attempts
-            } else {
-                ids.iter().any(|id| identified.contains(id))
-            };
-            identified_here.extend(ids);
-            if known {
-                continue;
-            }
-            for line in meta.take().into_iter().chain([line]) {
-                merged.contents.push_str(line);
-                merged.contents.push('\n');
-            }
-            merged.uses_file_mtime |= row.get("timestamp").is_none_or(Value::is_null);
-        }
-        identified.extend(identified_here);
-        for (attempt, count) in attempts_here {
-            let known = attempts.entry(attempt).or_default();
-            *known = count.max(*known);
-        }
+    let fallback_ms = |artifact: &SessionArtifact| {
+        artifact
+            .last_modified_ms
+            .filter(|time| *time > 0)
+            .or(export.as_ref().map(|(_, modified_ms)| *modified_ms))
+            .unwrap_or_else(|| unix_now_ms() as i64)
+    };
+    let mut rows = HistoryRow::read_all(&merged.contents, fallback_ms(&merged));
+    for other in &others {
+        let other = HistoryRow::read_all(&other.contents, fallback_ms(other));
+        rows = combine_rows(rows, other);
     }
+    if let Some((contents, modified_ms)) = &export {
+        rows = combine_rows(rows, HistoryRow::read_all(contents, *modified_ms));
+    }
+
+    merged.contents.clear();
+    let mut last_meta = None;
+    for row in rows {
+        if let Some(meta) = row.meta.filter(|meta| last_meta.as_ref() != Some(meta)) {
+            merged.contents.push_str(&meta);
+            merged.contents.push('\n');
+            last_meta = Some(meta);
+        }
+        merged
+            .contents
+            .push_str(&serde_json::to_string(&row.usage)?);
+        merged.contents.push('\n');
+    }
+    merged.uses_file_mtime = false;
     merged.artifact_hash = Some(artifact_hash(&merged.contents));
     Ok(Some(merged))
+}
+
+fn combine_rows(mut rows: Vec<HistoryRow>, others: Vec<HistoryRow>) -> Vec<HistoryRow> {
+    let mut by_id: HashMap<(&str, String), usize> = HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        for field in ["responseId", "messageId"] {
+            if let Some(id) = row.id(field) {
+                by_id.entry((field, id.to_string())).or_insert(index);
+            }
+        }
+    }
+    let mut paired = vec![false; rows.len()];
+    let mut unpaired: Vec<Option<HistoryRow>> = Vec::new();
+    // An ID settles which attempt a row is.
+    for other in others {
+        let known = ["responseId", "messageId"]
+            .into_iter()
+            .find_map(|field| by_id.get(&(field, other.id(field)?.to_string())).copied());
+        match known {
+            Some(index) => {
+                paired[index] = true;
+                rows[index].complete_from(other);
+            }
+            None => unpaired.push(Some(other)),
+        }
+    }
+
+    // Any other row matches one with the same tokens that it does not contradict.
+    let mut buckets: HashMap<String, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (index, row) in rows.iter().enumerate().filter(|(index, _)| !paired[*index]) {
+        buckets.entry(row.attempt()).or_default().0.push(index);
+    }
+    for (index, other) in unpaired.iter().enumerate() {
+        if let Some(other) = other {
+            if let Some(bucket) = buckets.get_mut(&other.attempt()) {
+                bucket.1.push(index);
+            }
+        }
+    }
+    let undated = |row: &HistoryRow| time_of(&row.usage, "timestamp").is_none();
+    for (mut left, mut right) in buckets.into_values() {
+        // Rows with a time go first, so that equal times find each other.
+        left.sort_by_key(|index| undated(&rows[*index]));
+        right.sort_by_key(|index| unpaired[*index].as_ref().is_none_or(undated));
+        let partners = tm_core::match_in_order(left.len(), right.len(), |row, other| {
+            unpaired[right[other]]
+                .as_ref()
+                .is_some_and(|other| rows[left[row]].can_be(other))
+        });
+        for (row, partner) in left.into_iter().zip(partners) {
+            if let Some(other) = partner.and_then(|partner| unpaired[right[partner]].take()) {
+                rows[row].complete_from(other);
+            }
+        }
+    }
+    rows.extend(unpaired.into_iter().flatten());
+    rows
 }
 
 fn artifact_hash(contents: &str) -> String {
@@ -6075,6 +6268,31 @@ mod tests {
             ),
             Some("4321".to_string())
         );
+    }
+
+    #[test]
+    fn extract_flag_value_reads_quoted_values() {
+        let expected = Some(r"C:\Users\Jane Doe\.gemini".to_string());
+        for argument in [
+            r#"--gemini_dir "C:\Users\Jane Doe\.gemini""#,
+            r#"--gemini_dir="C:\Users\Jane Doe\.gemini""#,
+            r#""--gemini_dir=C:\Users\Jane Doe\.gemini""#,
+            r"--gemini_dir 'C:\Users\Jane Doe\.gemini'",
+            r"--gemini_dir='C:\Users\Jane Doe\.gemini'",
+        ] {
+            let command = format!(r#""C:\Program Files\ls.exe" {argument} --app_data_dir "a b""#);
+            assert_eq!(extract_flag_value(&command, "--gemini_dir"), expected);
+            let app = extract_flag_value(&command, "--app_data_dir");
+            assert_eq!(app.as_deref(), Some("a b"), "{argument}");
+        }
+        for command in [
+            "ls --gemini_dir",
+            "ls --gemini_dir \"cut off",
+            "ls --gemini_dir_uri=x",
+            "ls --no--gemini_dir x",
+        ] {
+            assert_eq!(extract_flag_value(command, "--gemini_dir"), None);
+        }
     }
 
     #[test]
@@ -8658,6 +8876,60 @@ mod tests {
 
     #[test]
     #[serial]
+    fn an_answer_given_before_the_budget_ran_out_is_kept() {
+        static CLOCK_START: OnceLock<Instant> = OnceLock::new();
+        static ELAPSED_MS: AtomicUsize = AtomicUsize::new(0);
+        fn clock() -> Instant {
+            *CLOCK_START.get_or_init(Instant::now)
+                + Duration::from_millis(ELAPSED_MS.load(Ordering::SeqCst) as u64)
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        for surface in ["antigravity", "antigravity-ide"] {
+            let conversations = temp.path().join(format!(".gemini/{surface}/conversations"));
+            fs::create_dir_all(&conversations).unwrap();
+            fs::write(conversations.join("shared.pb"), surface).unwrap();
+            fs::write(conversations.join("waiting.pb"), surface).unwrap();
+            let file = fs::File::options()
+                .write(true)
+                .open(conversations.join("waiting.pb"))
+                .unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
+                .unwrap();
+        }
+        // The first answer uses up the time of the one after it.
+        let (port, seen) = serve_rpc_requests(|method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                ELAPSED_MS.store(200, Ordering::SeqCst);
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let desktop = app_server(port, "antigravity");
+        let (ide, _, ide_seen) = serve_history("antigravity-ide", &[("ide", 3)], 0);
+
+        let outcome = sync_antigravity_cache_impl_with_deadline(
+            &[desktop.clone(), ide.clone()],
+            true,
+            Some(SyncDeadline::with_clock(Duration::from_millis(100), clock)),
+        )
+        .unwrap();
+        assert!(outcome.budget_exhausted && outcome.partial_error.is_none());
+        assert_eq!((outcome.synced_sessions, outcome.deferred_sessions), (1, 2));
+        assert_eq!(exported_responses(), responses(&["response-1"]));
+        let manifest = load_antigravity_manifest().unwrap();
+        assert_eq!(manifest.rpc_sources["shared"].len(), 1);
+        assert_eq!(metadata_requests(&ide_seen), 0);
+
+        assert_eq!(sync_from(&[&desktop, &ide]), 1);
+        assert_eq!(exported_responses(), responses(&["response-1", "ide"]));
+        assert_eq!(metadata_requests(&seen), 2, "one for each conversation");
+        assert_eq!(sync_from(&[]), 0);
+    }
+
+    #[test]
+    #[serial]
     fn a_damaged_export_of_several_copies_is_requested_in_full() {
         let temp = tempfile::tempdir().unwrap();
         let _env = TestEnvGuard::redirect_to(temp.path());
@@ -8714,39 +8986,266 @@ mod tests {
         assert_eq!(sync_from(&[]), 0);
     }
 
-    #[test]
-    fn combined_histories_count_rows_without_an_id_once() {
-        let artifact = |contents: String| SessionArtifact {
-            contents,
+    /// Input tokens, time, fallback time and response ID.
+    type CombinedRow = (u64, Option<i64>, Option<i64>, Option<String>);
+
+    /// Combine histories of (input, timestamp, response ID) rows, the first as a
+    /// server's answer and the second as the stored export.
+    fn combine(
+        answer: &[(u64, Option<i64>, Option<&str>)],
+        export: &[(u64, Option<i64>, Option<&str>)],
+    ) -> Vec<CombinedRow> {
+        let contents = |rows: &[(u64, Option<i64>, Option<&str>)]| -> String {
+            rows.iter()
+                .map(|(input, timestamp, id)| {
+                    let row = serde_json::json!({
+                        "type": "usage", "input": input, "timestamp": timestamp, "responseId": id,
+                    });
+                    format!("{{\"type\":\"session_meta\"}}\n{row}\n")
+                })
+                .collect()
+        };
+        let artifact = SessionArtifact {
+            contents: contents(answer),
             uses_file_mtime: false,
             can_reuse_rpc: true,
-            last_modified_ms: None,
+            last_modified_ms: Some(ANSWERED),
             step_count: None,
             artifact_hash: None,
         };
-        let row = |input: u64, timestamp: Option<u64>, id: Option<&str>| {
-            let row = serde_json::json!({
-                "type": "usage", "input": input, "timestamp": timestamp, "responseId": id,
-            });
-            format!("{{\"type\":\"session_meta\"}}\n{row}\n")
-        };
-        // The same two attempts, of which the export lacks the time or ID.
-        let first = row(1, Some(5), None) + &row(1, Some(6), None) + &row(2, Some(7), Some("a"));
-        let export = row(1, None, None) + &row(1, None, None) + &row(2, None, None);
-        let merged = merge_histories(vec![artifact(first.clone())], Some(export.clone()))
+        let merged = merge_histories(vec![artifact], Some((contents(export), EXPORTED)))
             .unwrap()
             .unwrap();
-        assert_eq!(merged.contents, first);
         assert!(!merged.uses_file_mtime);
-
-        // A third equal attempt and another one are new.
-        let extra = row(1, None, None) + &row(3, None, None);
-        let merged = merge_histories(vec![artifact(first.clone())], Some(export + &extra))
-            .unwrap()
-            .unwrap();
-        assert_eq!(merged.contents, first + &extra);
-        assert!(merged.uses_file_mtime);
         assert_eq!(merged.artifact_hash, Some(artifact_hash(&merged.contents)));
+        let mut rows: Vec<_> = cached_artifact_usage_lines(merged.contents.as_bytes())
+            .map(|row| {
+                (
+                    row["input"].as_u64().unwrap(),
+                    row["timestamp"].as_i64(),
+                    row["fallbackTimestamp"].as_i64(),
+                    row["responseId"].as_str().map(str::to_string),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    const EXPORTED: i64 = 1_700_000_000_000;
+    const ANSWERED: i64 = EXPORTED + 3 * DAY;
+
+    #[test]
+    fn combined_histories_keep_equal_attempts_from_different_days() {
+        let monday = [(30, Some(EXPORTED - DAY), None)];
+        let thursday = [(30, Some(EXPORTED + 2 * DAY), None)];
+        for (answer, export) in [(&monday, &thursday), (&thursday, &monday)] {
+            assert_eq!(
+                combine(answer, export),
+                [
+                    (30, Some(EXPORTED - DAY), None, None),
+                    (30, Some(EXPORTED + 2 * DAY), None, None)
+                ]
+            );
+        }
+        // Without a time, the age of the export still rules out the later one.
+        assert_eq!(
+            combine(&thursday, &[(30, None, None)]),
+            [
+                (30, None, Some(EXPORTED), None),
+                (30, Some(EXPORTED + 2 * DAY), None, None)
+            ]
+        );
+        let repeated = [monday[0], monday[0]];
+        assert_eq!(combine(&repeated, &monday).len(), 2);
+        assert_eq!(combine(&monday, &repeated).len(), 2);
+    }
+
+    #[test]
+    fn an_attempt_counts_once_when_one_history_lacks_its_id_or_time() {
+        let time = Some(EXPORTED - DAY);
+        let full = (30, time, Some("a"));
+        for partial in [(30, time, None), (30, None, Some("a")), (30, None, None)] {
+            for (answer, export) in [(full, partial), (partial, full)] {
+                assert_eq!(
+                    combine(&[answer], &[export]),
+                    [(30, time, None, Some("a".to_string()))],
+                    "{answer:?} {export:?}"
+                );
+            }
+        }
+        // Each row pairs with the one it can be, whichever comes first.
+        let named = [(30, time, Some("a")), (30, time, Some("b"))];
+        let mixed = [(30, time, None), (30, time, Some("b"))];
+        let reversed = [mixed[1], mixed[0]];
+        for other in [mixed, reversed] {
+            assert_eq!(combine(&named, &other).len(), 2);
+            assert_eq!(combine(&other, &named).len(), 2);
+        }
+        let other_id = [(30, time, Some("c"))];
+        assert_eq!(combine(&named, &other_id).len(), 3);
+        assert_eq!(combine(&other_id, &named).len(), 3);
+    }
+
+    #[test]
+    fn answers_of_several_servers_combine_in_any_order() {
+        let artifact = |input: u64| SessionArtifact {
+            contents: format!("{{\"type\":\"usage\",\"input\":{input},\"responseId\":\"a\"}}\n"),
+            uses_file_mtime: true,
+            can_reuse_rpc: true,
+            last_modified_ms: Some(ANSWERED),
+            step_count: None,
+            artifact_hash: None,
+        };
+        let server = enrichment_test_connection(1);
+        let combined = [[1, 2], [2, 1]].map(|inputs| {
+            let answers = SessionAnswers {
+                artifacts: inputs
+                    .into_iter()
+                    .map(|input| (&server, artifact(input)))
+                    .collect(),
+                asked: BTreeSet::new(),
+                error: None,
+            };
+            let merged = merge_histories(answers.into_artifacts(), None).unwrap();
+            merged.unwrap().contents
+        });
+        assert_eq!(combined[0], combined[1]);
+        assert_eq!(combined[0].lines().count(), 1);
+    }
+
+    #[test]
+    #[serial]
+    fn undated_usage_keeps_its_day_when_another_history_is_added() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let export = |surface: &str| {
+            temp.path()
+                .join(format!(".gemini/{surface}/conversations/shared.pb"))
+        };
+        for surface in ["antigravity", "antigravity-ide"] {
+            fs::create_dir_all(export(surface).parent().unwrap()).unwrap();
+            fs::write(export(surface), surface).unwrap();
+        }
+        let (port, _) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((
+                200,
+                serde_json::json!({"cascadeTrajectories": [
+                    {"cascadeId": "shared", "lastModifiedTime": EXPORTED}
+                ]})
+                .to_string(),
+            )),
+            "GetCascadeTrajectoryGeneratorMetadata" => Some((
+                200,
+                serde_json::json!({"generatorMetadata": [{"chatModel": {
+                    "responseModel": "gemini-3.7-flash",
+                    "retryInfos": [{"usage": {"inputTokens": 30}}]
+                }}]})
+                .to_string(),
+            )),
+            "GetCascadeTrajectory" => Some((200, r#"{"trajectory":{"steps":[]}}"#.into())),
+            _ => None,
+        });
+        let ide = app_server(port, "antigravity-ide");
+        let (desktop, history, _) =
+            serve_history("antigravity", &[("desktop", 2)], ANSWERED as u64);
+        let undated = || {
+            let path = get_antigravity_sessions_dir()
+                .unwrap()
+                .join(format!("{}.jsonl", session_artifact_file_stem("shared")));
+            // The day is only a fallback, so the row still counts as undated.
+            let (dated, undated) =
+                tm_core::sessions::antigravity::parse_antigravity_file_partitioned(&path);
+            let found: Vec<(i64, i64)> = undated
+                .iter()
+                .map(|row| (row.tokens.input, row.timestamp))
+                .collect();
+            (dated.len(), found)
+        };
+
+        sync_from(&[&ide]);
+        assert_eq!(undated(), (0, vec![(30, EXPORTED)]));
+        sync_from(&[&desktop]);
+        assert_eq!(undated(), (1, vec![(30, EXPORTED)]));
+        history.lock().unwrap().push(("later", 3));
+        fs::write(export("antigravity"), "another turn").unwrap();
+        sync_from(&[&desktop]);
+        assert_eq!(undated(), (2, vec![(30, EXPORTED)]));
+    }
+
+    #[test]
+    #[serial]
+    fn copies_with_the_same_size_and_time_are_covered_separately() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for surface in ["antigravity", "antigravity-ide"] {
+            let conversations = temp.path().join(format!(".gemini/{surface}/conversations"));
+            fs::create_dir_all(&conversations).unwrap();
+            let export = conversations.join("shared.pb");
+            fs::write(&export, b"same size").unwrap();
+            let file = fs::File::options().write(true).open(&export).unwrap();
+            file.set_modified(time).unwrap();
+        }
+        let (desktop, _, _) = serve_history("antigravity", &[("desktop", 2)], 2_000);
+        let (ide, _, _) = serve_history("antigravity-ide", &[("ide", 3)], 1_000);
+
+        assert_eq!(sync_from(&[&desktop]), 1);
+        assert_eq!(sync_from(&[&desktop]), 1, "the IDE has not answered");
+        assert_eq!(sync_from(&[&desktop, &ide]), 1);
+        assert_eq!(exported_responses(), responses(&["desktop", "ide"]));
+        assert_eq!(sync_from(&[]), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn servers_that_are_gone_are_forgotten() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let conversations = temp.path().join(".gemini/antigravity-ide/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::write(conversations.join("shared.pb"), b"ide").unwrap();
+        let (running, _, seen) = serve_history("antigravity", &[("desktop", 2)], 2_000);
+        let restarted = |pid: u32| AntigravityConnection {
+            pid,
+            fingerprint: format!("pid:{pid}"),
+            ..running.clone()
+        };
+        for pid in 10..13 {
+            sync_from(&[&running, &restarted(pid)]);
+            let asked = &load_antigravity_manifest().unwrap().servers_asked["shared"];
+            let expected = [running.fingerprint.clone(), format!("pid:{pid}")];
+            assert_eq!(asked.servers, BTreeSet::from(expected));
+        }
+        let requests = metadata_requests(&seen);
+        sync_from(&[&running, &restarted(12)]);
+        assert_eq!(metadata_requests(&seen), requests, "both were asked");
+        sync_from(&[&running]);
+        assert_eq!(metadata_requests(&seen), requests);
+    }
+
+    #[test]
+    #[serial]
+    fn the_history_of_a_backup_is_added_to_and_never_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let backup = temp
+            .path()
+            .join(".gemini/antigravity-backup/conversations/shared.pb");
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        fs::write(&backup, b"first").unwrap();
+        let (ide, _, _) = serve_history("antigravity-ide", &[("common", 1), ("ide", 3)], 1_000);
+        let (desktop, _, _) = serve_history("antigravity", &[("common", 1), ("desktop", 2)], 2_000);
+        sync_from(&[&ide]);
+        assert_eq!(exported_responses(), responses(&["common", "ide"]));
+        fs::write(&backup, b"restored").unwrap();
+        sync_from(&[&desktop]);
+        assert_eq!(
+            exported_responses(),
+            responses(&["common", "desktop", "ide"])
+        );
+        assert_eq!(sync_from(&[]), 0);
     }
 
     #[test]
@@ -8755,7 +9254,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let _env = TestEnvGuard::redirect_to(temp.path());
         let gemini = temp.path().join(".gemini");
-        let elsewhere = temp.path().join("elsewhere");
+        let elsewhere = temp.path().join("Jane Doe").join(".gemini");
         for directory in [&gemini, &elsewhere] {
             fs::create_dir_all(directory.join("antigravity-ide")).unwrap();
         }
@@ -8768,7 +9267,7 @@ mod tests {
             assert_eq!(server_data_dir(command), expected, "{command}");
         }
         let command = format!(
-            "language_server --gemini_dir {} --app_data_dir antigravity-ide",
+            r#"language_server --gemini_dir "{}" --app_data_dir antigravity-ide"#,
             elsewhere.display()
         );
         assert_eq!(
@@ -8876,14 +9375,14 @@ mod tests {
             let before = source_stamp(&link.0).unwrap();
             point_to(&targets[1], link);
             let after = source_stamp(&link.0).unwrap();
-            assert_ne!(before.target, after.target);
+            assert_ne!(before.path, after.path);
             assert_eq!(
                 SourceStamp {
-                    target: None,
+                    path: String::new(),
                     ..before
                 },
                 SourceStamp {
-                    target: None,
+                    path: String::new(),
                     ..after
                 },
                 "only the target tells the two apart"
