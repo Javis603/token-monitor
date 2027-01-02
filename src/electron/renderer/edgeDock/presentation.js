@@ -775,10 +775,7 @@
   }
 
   function statCell(stats, metric, options = {}) {
-    if (metric.startsWith('sys')) return {
-      id: 'stat:' + metric, kind: 'stat', metric, available: true,
-      ...(metric === 'sysFleet' ? { fleetLayout: dockItems.normalizeFleetLayout(options.fleetLayout) } : {})
-    };
+    if (metric.startsWith('sys')) return {id:'stat:' + metric, kind:'stat', metric, available:true};
     if (metric === 'liveRate') {
       const sample = options.liveRate || null;
       return {

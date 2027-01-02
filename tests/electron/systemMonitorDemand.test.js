@@ -322,8 +322,8 @@ test('Fleet bubble layouts share device identity and counts while showing differ
       return { generation: 1, localDeviceId: 'local', local, history: [], remote, activeSessionsByDevice: { local: 0, peer: 2 } };
     }
   });
-  const bubble = monitor.meter('bubble', 'sysFleet');
-  const compact = monitor.meter('bubble', 'sysFleet', undefined, 'compact');
+  const bubble = monitor.meter('bubble', 'sysFleet', undefined, 'detailed');
+  const compact = monitor.meter('bubble', 'sysFleet');
   bubble.connectedCallback();
   compact.connectedCallback();
   monitor.visibility(false);

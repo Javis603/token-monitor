@@ -92,8 +92,7 @@ system-meter .sm-stats,system-meter .sm-value small,system-meter .sm-task { font
 system-meter .sm-stats { padding-top:9px; }
 system-meter .sm-detail .sm-plot svg { height:74px; }
 system-meter .sm-task { display:grid; align-items:center; gap:6px; grid-template-columns:minmax(0,1fr) 20% 60px; }
-system-meter[mode=bubble][data-key=sysFleet] { display:flex; flex-direction:column; gap:10px; min-height:0; }
-system-meter[mode=bubble][data-key=sysFleet] > .sm-title { flex:none; }
+system-meter[mode=bubble][data-key=sysFleet] { display:flex; flex-direction:column; min-height:0; }
 system-meter .sm-fleet {
   flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none;
 }

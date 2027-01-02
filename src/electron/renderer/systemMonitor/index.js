@@ -853,10 +853,11 @@
       return;
     }
     if (mode==='bubble') {
-      if (key==='sysFleet' && snapshot) {
+      if (key==='sysFleet') {
+        if (!snapshot) return node.replaceChildren(el('span','sm-dim',t('unavailable')));
         const scroll = node.querySelector('.sm-fleet')?.scrollTop ?? 0;
         const list = fleet(node.dataset.fleetLayout==='compact' ? 'compact' : 'detailed');
-        node.replaceChildren(title(key),list);
+        node.replaceChildren(list);
         list.scrollTop = scroll;
       }
       else if (key==='sysStorage') {
@@ -1132,7 +1133,7 @@
     /** @param {boolean} hidden */
     visibility(hidden) { surfaceHidden=hidden; syncVisibility(); },
     /** @param {string} mode @param {string} [key] @param {(percent:number, color:string, mark:HTMLElement) => Node} [ringNode] @param {'detailed'|'compact'} [fleetLayout] */
-    meter(mode,key='sysCpu',ringNode,fleetLayout='detailed') {
+    meter(mode,key='sysCpu',ringNode,fleetLayout='compact') {
       const node = document.createElement('system-meter');
       node.setAttribute('mode',mode);
       node.dataset.domIsland = mode+'-'+key;

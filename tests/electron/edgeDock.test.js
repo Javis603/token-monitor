@@ -2394,17 +2394,19 @@ test('period cells keep rows beyond the six-row card viewport', () => {
   ]);
 });
 
-test('period cards expose an accessible tools and models switch', () => {
+test('period and Fleet cards use the shared accessible view switch', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const switcher = dock.slice(dock.indexOf('function cardViewSwitcher('), dock.indexOf('function statCard('));
   const card = dock.slice(dock.indexOf('function statCard('), dock.indexOf('function sessionsCard('));
-  assert.match(card, /for \(const mode of \['tools', 'models'\]\)/);
-  assert.match(card, /button\.setAttribute\('aria-pressed', String\(breakdownMode === mode\)\)/);
+  assert.match(card, /cardViewSwitcher\('breakdownMode',[^\n]+\n\s+\['tools',[^\n]+\n\s+\['models',/);
+  assert.match(card, /cardViewSwitcher\('fleetLayout',[^\n]+\n\s+\['compact',[^\n]+\n\s+\['detailed',/);
+  assert.match(switcher, /option\.setAttribute\('aria-pressed', String\(active\)\)/);
   // The card is rebuilt on every repaint, so a click-only listener loses the
   // activation when a rebuild lands between press and release. The switch goes
   // through the shared press-activation helper instead.
-  assert.match(card, /activateOnPress\(button, \(\) => \{/);
-  assert.doesNotMatch(card, /button\.addEventListener\('click'/);
-  assert.match(card, /state\.breakdownMode = mode;\s+renderBubble\(state\.payload\);/);
+  assert.match(switcher, /activateOnPress\(option, \(\) => \{/);
+  assert.doesNotMatch(switcher, /option\.addEventListener\('click'/);
+  assert.match(switcher, /state\[stateKey\] = value;\s+renderBubble\(state\.payload\);/);
   assert.match(card, /modelVendorFor\(model\.model\) \|\| 'token-monitor'/);
   assert.match(card, /t\('dashboard\.tooltip\.unclassified'\)/);
   assert.doesNotMatch(card, /edgeDock\.more(?:Models|Clients)/);

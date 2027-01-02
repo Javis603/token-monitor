@@ -419,32 +419,25 @@ test('the add menu groups unpinned system monitors separately from usage', () =>
   } finally { global.document = previous; }
 });
 
-test('the All devices item saves its card layout and projects it to the Dock', () => {
+test('the All devices item keeps its pin when a legacy card layout is present', () => {
   const previous = global.document;
   global.document = { createElement: tag => new Element(tag), activeElement: null };
   try {
     const root = new Element('div');
-    const settings = { systemMonitorEnabled: true, edgeDockItems: [{ type: 'stat', metric: 'sysFleet' }, { type: 'stat', metric: 'sysCpu' }] };
+    const settings = { systemMonitorEnabled: true, edgeDockItems: [{ type: 'stat', metric: 'sysFleet', fleetLayout: 'detailed' }] };
     const all = node => [node, ...node.children.flatMap(all)];
     const composer = createEdgeDockComposer({
       root, itemsApi, presentationApi, t: key => key,
       getSettings: () => settings, getStats: () => ({}),
-      save(patch) { settings.edgeDockItems = itemsApi.normalizeEdgeDockItems(patch.edgeDockItems); },
       createRowDrag: () => ({ deferRender: () => false })
     });
-    const radio = value => all(root).find(node => node.type === 'radio' && node.value === value);
-    const fleetCell = () => presentationApi.buildEdgeDockCells({}, { items: settings.edgeDockItems, systemMonitorEnabled: true })[0];
     composer.render();
     all(root).find(node => node.dataset.itemId === 'stat:sysFleet').listeners.click();
-    assert.equal(radio('detailed').checked, true);
-    assert.equal(fleetCell().fleetLayout, 'detailed');
-    radio('compact').checked = true;
-    radio('compact').listeners.change();
-    composer.render();
-    assert.equal(radio('compact').checked, true);
-    assert.equal(fleetCell().fleetLayout, 'compact');
-    assert.deepEqual(settings.edgeDockItems[1], { type: 'stat', metric: 'sysCpu' });
-    assert.equal(itemsApi.normalizeEdgeDockItems([{ type: 'stat', metric: 'sysFleet', fleetLayout: 'unknown' }])[0].fleetLayout, 'detailed');
+    assert.equal(all(root).some(node => node.type === 'radio'), false);
+    assert.deepEqual(itemsApi.normalizeEdgeDockItems(settings.edgeDockItems), [{ type: 'stat', metric: 'sysFleet' }]);
+    assert.deepEqual(presentationApi.buildEdgeDockCells({}, { items: settings.edgeDockItems, systemMonitorEnabled: true }), [
+      { id: 'stat:sysFleet', kind: 'stat', metric: 'sysFleet', available: true }
+    ]);
   } finally {
     global.document = previous;
   }

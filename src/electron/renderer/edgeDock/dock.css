@@ -543,6 +543,7 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   align-items: center;
   justify-content: space-between;
 }
+.edge-dock-card-head .sm-title { font-size: 12px; }
 .edge-dock-breakdown-switch {
   display: inline-flex;
   flex: 0 0 auto;

@@ -74,7 +74,8 @@ const state = {
   payload: null,
   locale: 'en',
   appearanceKey: '',
-  breakdownMode: 'tools'
+  breakdownMode: 'tools',
+  fleetLayout: 'compact'
 };
 const maskSupport = new Map();
 
@@ -2174,10 +2175,43 @@ function appendLiveRate(card, cell) {
   });
 }
 
+function cardViewSwitcher(stateKey, label, choices) {
+  const switcher = el('div', 'edge-dock-breakdown-switch');
+  switcher.setAttribute('role', 'group');
+  switcher.setAttribute('aria-label', label);
+  for (const [value, text] of choices) {
+    const active = state[stateKey] === value;
+    const option = el('button', 'edge-dock-breakdown-option', text);
+    option.type = 'button';
+    option.classList.toggle('is-active', active);
+    option.setAttribute('aria-pressed', String(active));
+    // A repaint between press and release could replace the button.
+    activateOnPress(option, () => {
+      if (state[stateKey] === value) return;
+      state[stateKey] = value;
+      renderBubble(state.payload);
+    });
+    switcher.append(option);
+  }
+  return switcher;
+}
+
 function statCard(cell) {
   const card = el('section', 'edge-dock-card');
   if (cell.metric.startsWith('sys')) {
-    card.append(window.SystemMonitor.meter('bubble',cell.metric,undefined,cell.fleetLayout));
+    if (cell.metric === 'sysFleet') {
+      card.dataset.viewMode = state.fleetLayout;
+      const head = el('header', 'edge-dock-card-head is-breakdown');
+      const title = el('span', 'sm-title');
+      title.append(window.SystemMonitor.icon('sysFleet'), el('span', '', t('system.fleet')));
+      head.append(title, cardViewSwitcher('fleetLayout', t('edgeDock.fleetLayout'), [
+        ['compact', t('edgeDock.fleetLayout.compact')],
+        ['detailed', t('edgeDock.fleetLayout.detailed')]
+      ]));
+      card.append(head, window.SystemMonitor.meter('bubble', 'sysFleet', undefined, state.fleetLayout));
+      return card;
+    }
+    card.append(window.SystemMonitor.meter('bubble', cell.metric));
     return card;
   }
   if (cell.metric === 'liveRate') {
@@ -2260,26 +2294,12 @@ function statCard(cell) {
     return card;
   }
   const breakdownMode = state.breakdownMode === 'models' ? 'models' : 'tools';
-  card.dataset.breakdownMode = breakdownMode;
+  card.dataset.viewMode = breakdownMode;
   head.classList.add('is-breakdown');
-  const switcher = el('div', 'edge-dock-breakdown-switch');
-  switcher.setAttribute('role', 'group');
-  switcher.setAttribute('aria-label', `${t('home.tools')} / ${t('home.models')}`);
-  for (const mode of ['tools', 'models']) {
-    const button = el('button', 'edge-dock-breakdown-option', t(`home.${mode}`));
-    button.type = 'button';
-    button.classList.toggle('is-active', breakdownMode === mode);
-    button.setAttribute('aria-pressed', String(breakdownMode === mode));
-    // Press-activated for the same reason as the live-rate figure: a repaint
-    // between press and release replaces the button and would swallow the click.
-    activateOnPress(button, () => {
-      if (state.breakdownMode === mode) return;
-      state.breakdownMode = mode;
-      renderBubble(state.payload);
-    });
-    switcher.append(button);
-  }
-  head.append(switcher);
+  head.append(cardViewSwitcher('breakdownMode', `${t('home.tools')} / ${t('home.models')}`, [
+    ['tools', t('home.tools')],
+    ['models', t('home.models')]
+  ]));
 
   // Both breakdowns keep the widget's list rhythm: mark, name, tokens and share,
   // followed by the same meter. The model view borrows the main renderer's vendor
@@ -2423,7 +2443,7 @@ const pendingResetSnapshots = new WeakMap();
 function commitCard(card, cellId) {
   const previous = contentLayer.querySelector('.edge-dock-card');
   const sameCard = previous?.dataset.cellId === cellId
-    && previous?.dataset.breakdownMode === card.dataset.breakdownMode;
+    && previous?.dataset.viewMode === card.dataset.viewMode;
   // The native window stays visible at zero opacity between hovers, so page
   // visibility cannot distinguish a new opening from a continuous switch.
   const opening = previous?.dataset.reveal !== card.dataset.reveal;
@@ -2611,7 +2631,7 @@ function renderBubble(payload) {
   }
   const resetSnapshot = cardResetAnimator.capture(previous || contentLayer);
   const sameCard = previous?.dataset.cellId === card.dataset.cellId
-    && previous?.dataset.breakdownMode === card.dataset.breakdownMode
+    && previous?.dataset.viewMode === card.dataset.viewMode
     && previous?.dataset.reveal === card.dataset.reveal;
   if (dockHistory && !sameCard) clearHistoryMotions();
   // A section leaving its row (collapsed, or another account selected) folds

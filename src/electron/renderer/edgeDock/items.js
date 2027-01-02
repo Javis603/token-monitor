@@ -11,7 +11,7 @@
 //     windowKey: '' | limitWindowKey(window) | antigravityGroupKey(window) }
 //   { type: 'stat', metric }   metric: a usage period, 'liveRate', 'sessions',
 //                              'cacheHit', or a system metric
-//                              (sessions and sysFleet carry display options)
+//                              (sessions carries display options)
 //   { type: 'plugin', ref }    a plugin view (`<pluginId>/<viewId>`); kept when
 //                              the plugin is missing so reinstalling restores it
 (function exposeEdgeDockItems(root, factory) {
@@ -104,10 +104,6 @@
 // other reading, exactly as each limit item carries its own account mode.
 const SESSION_CELL_DETAILS = Object.freeze(['clients', 'rate']);
 
-  function normalizeFleetLayout(value) {
-    return value === 'compact' ? 'compact' : 'detailed';
-  }
-
   function normalizeItem(raw) {
     if (!raw || typeof raw !== 'object') return null;
     if (raw.type === 'plugin') {
@@ -154,7 +150,6 @@ const SESSION_CELL_DETAILS = Object.freeze(['clients', 'rate']);
           cellDetail: raw.cellDetail === 'rate' ? 'rate' : 'clients'
         };
       }
-      if (metric === 'sysFleet') return { type: 'stat', metric, fleetLayout: normalizeFleetLayout(raw.fleetLayout) };
       return { type: 'stat', metric };
     }
     return null;
@@ -224,7 +219,6 @@ const SESSION_CELL_DETAILS = Object.freeze(['clients', 'rate']);
     selectableLimitWindows,
     selectedLimitWindow,
     normalizeEdgeDockItems,
-    normalizeFleetLayout,
     reorderEdgeDockItems
   };
 });
