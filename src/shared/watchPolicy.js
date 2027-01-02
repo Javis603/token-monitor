@@ -80,8 +80,8 @@ function clientWatchCandidates(clientsCsv, options = {}) {
 const SELF_SYNCED_CLIENTS = new Set(SELF_SYNC_KINDS);
 
 // Native activity sources that request a self-sync, keyed by client. Cursor's
-// desktop database is a signal to fetch cloud usage, while Antigravity's native
-// sessions are inputs to its sync. Both caches written by us stay unwatched;
+// desktop database is a signal to fetch cloud usage, while Antigravity's encoded
+// conversations are inputs to its sync. Both caches written by us stay unwatched;
 // only external source changes earn the short source-event floor.
 //
 // The parse-local antigravity-cli dir is deliberately not in here even though it
@@ -374,12 +374,12 @@ const GROK_UNIFIED_LOG_FILE = 'unified.jsonl';
 // chokidar allocates watches for them.
 const CODEBUDDY_EXTENSION_SOURCE_DIRS = new Set(['CodeBuddyIDE', 'VSCode']);
 // Which parts of an Antigravity IDE home are worth an event. Not "what tokscale
-// parses" — tokscale gets the token data over RPC from the running language
-// server or from `conversations/*.db`, and falls back to the transcript under
-// `brain/<id>/` only for a conversation neither of those covers.
+// parses": tokscale reads `conversations/*.db`, asks the running language
+// server about a conversation it cannot read there, and falls back to the
+// transcript under `brain/<id>/` only for one neither of those covers.
 // These are the paths the IDE touches while a turn is in progress, so they are
-// what tells us the synced cache went stale. Everything else — runtime dirs and
-// summary mirrors like `agyhub_summaries_proto.pb` — stays pruned; session
+// what tells us a scan is due. Everything else (runtime dirs and
+// summary mirrors like `agyhub_summaries_proto.pb`) stays pruned; session
 // metadata watches `conversation_summaries.db(-wal)` without RPC self-sync.
 const ANTIGRAVITY_SOURCE_DIRS = new Set(['annotations', 'brain', 'conversations']);
 // `brain/` is watched one level deep only. Its children are per-session working

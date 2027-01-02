@@ -459,7 +459,7 @@ fn antigravity_db_cache_wal_appearing_during_parse_prevents_publication() {
     conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
         .unwrap();
-    assert!(antigravity_db_cache_eligible(&path));
+    assert!(sqlite_sidecars::main_file_is_current(&path));
     let (messages, entry) = load_or_parse_antigravity_db_source(
         &path,
         ClientId::AntigravityExtension,
@@ -472,7 +472,7 @@ fn antigravity_db_cache_wal_appearing_during_parse_prevents_publication() {
     );
     assert_eq!(messages[0].tokens.input, 100);
     assert!(entry.is_none());
-    assert!(!antigravity_db_cache_eligible(&path));
+    assert!(!sqlite_sidecars::main_file_is_current(&path));
     assert_eq!(
         scan(home.path(), &["antigravity-extension"])[0]
             .tokens
@@ -494,7 +494,7 @@ fn antigravity_db_cache_absent_and_empty_wals_allow_warm_hits() {
             fs::write(path.with_extension("db-wal"), []).unwrap();
         }
         let expected = scan(home.path(), &["antigravity-extension"]);
-        assert!(antigravity_db_cache_eligible(&path));
+        assert!(sqlite_sidecars::main_file_is_current(&path));
         let (warm, entry) = load_or_parse_antigravity_db_source(
             &path,
             ClientId::AntigravityExtension,
@@ -506,77 +506,116 @@ fn antigravity_db_cache_absent_and_empty_wals_allow_warm_hits() {
     }
 }
 
+/// Links `surface`'s conversation directory to an archived database, and
+/// returns the link, the archived file and a connection that keeps its WAL.
+#[cfg(unix)]
+fn linked_database(home: &Path, archive: &Path, surface: &str) -> (PathBuf, PathBuf, Connection) {
+    let (target, conn) = database(archive, surface, "linked");
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    let link = home
+        .join(".gemini")
+        .join(surface)
+        .join("conversations/linked.db");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    (link, target, conn)
+}
+
 #[cfg(unix)]
 #[test]
 #[serial_test::serial]
-fn antigravity_db_cache_symlink_wal_updates_bypass_old_entries() {
+fn antigravity_db_cache_serves_symlinks_until_either_sidecar_changes() {
     for (surface, client) in [
         ("antigravity-cli", ClientId::AntigravityCli),
         ("antigravity", ClientId::AntigravityExtension),
     ] {
         let home = tempfile::TempDir::new().unwrap();
         let _env = cache_env(home.path());
-        let target_home = tempfile::TempDir::new().unwrap();
-        let (target, conn) = database(target_home.path(), surface, "linked");
-        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-        conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-            .unwrap();
-        let path = home
-            .path()
-            .join(".gemini")
-            .join(surface)
-            .join("conversations/linked.db");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-        let identity = CacheIdentity::for_client(client);
-        let initial = scan(home.path(), &[client.as_str()]);
-        assert_eq!(initial[0].tokens.input, 100);
-        let cold_published = SourceMessageCache::load().get(identity, &path).is_some();
-        // Seed an entry created before the symlink guard. SQLite follows the
-        // target's WAL, while fingerprinting the alias misses that WAL.
-        let fingerprint = message_cache::SourceFingerprint::from_sqlite_path(&path).unwrap();
-        let mut cache = SourceMessageCache::load();
-        cache.insert(message_cache::CachedSourceEntry::new(
-            identity,
-            &path,
-            fingerprint.clone(),
-            initial,
-            Vec::new(),
-            None,
-        ));
-        cache.save_if_dirty();
+        let archive = tempfile::TempDir::new().unwrap();
+        let (link, target, conn) = linked_database(home.path(), archive.path(), surface);
+        let clients = [client.as_str()];
+        let input = || scan(home.path(), &clients)[0].tokens.input;
+        let is_warm = || {
+            let reparsed = std::cell::Cell::new(false);
+            load_or_parse_antigravity_db_source(
+                &link,
+                client,
+                &SourceMessageCache::load(),
+                |path, client| {
+                    reparsed.set(true);
+                    sessions::antigravity_cli::scan_antigravity_db_file(path, client)
+                },
+            );
+            !reparsed.get()
+        };
+
+        assert_eq!(input(), 100);
+        assert!(is_warm(), "an idle symlinked database must be cached");
+
+        // macOS and Linux write the WAL beside the target. Neither the link's
+        // directory nor the main file shows that anything changed.
         let main_before = fs::read(&target).unwrap();
-        let modified_before = fs::metadata(&target).unwrap().modified().unwrap();
         insert(&conn, 0, "shared-response", 900);
         assert_eq!(fs::read(&target).unwrap(), main_before);
-        assert_eq!(
-            fs::metadata(&target).unwrap().modified().unwrap(),
-            modified_before
-        );
-        assert!(!path.with_extension("db-wal").exists());
-        assert!(fs::metadata(target.with_extension("db-wal")).unwrap().len() > 0);
-        assert_eq!(
-            message_cache::SourceFingerprint::from_sqlite_path(&path).unwrap(),
-            fingerprint
-        );
-        let fresh = sessions::antigravity_cli::scan_antigravity_db_file(&path, client.as_str());
-        assert!(fresh.complete);
-        assert_eq!(fresh.messages[0].tokens.input, 900);
-        assert_eq!(scan(home.path(), &[client.as_str()])[0].tokens.input, 900);
-        assert!(
-            !cold_published,
-            "symlink scans must not publish a cache entry"
-        );
-        let (messages, entry) = load_or_parse_antigravity_db_source(
-            &path,
-            client,
-            &SourceMessageCache::load(),
-            sessions::antigravity_cli::scan_antigravity_db_file,
-        );
-        assert_eq!(messages[0].tokens.input, 900);
-        assert!(entry.is_none());
-        assert!(!antigravity_db_cache_eligible(&path));
+        assert!(!sqlite_sidecars::sidecar(&link, "-wal").exists());
+        assert!(!is_warm());
+        assert_eq!(input(), 900);
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        assert_eq!(input(), 900);
+        assert!(is_warm(), "a checkpointed database must be cached again");
+
+        // Windows writes the sidecars beside the link.
+        for suffix in ["-wal", "-journal"] {
+            let sidecar = sqlite_sidecars::sidecar(&link, suffix);
+            fs::write(&sidecar, b"pending").unwrap();
+            assert!(!is_warm(), "link-adjacent {suffix}");
+            fs::remove_file(sidecar).unwrap();
+        }
+        assert!(is_warm());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn antigravity_db_cache_follows_a_repointed_or_broken_symlink() {
+    let home = tempfile::TempDir::new().unwrap();
+    let _env = cache_env(home.path());
+    let archive = tempfile::TempDir::new().unwrap();
+    let (link, target, conn) = linked_database(home.path(), archive.path(), "antigravity");
+    let clients = ["antigravity-extension"];
+    drop(conn);
+    assert_eq!(scan(home.path(), &clients)[0].tokens.input, 100);
+
+    // Same size and modification time, so only the content and the target's
+    // own path can tell the two apart.
+    let replacement = archive.path().join("replacement.db");
+    fs::copy(&target, &replacement).unwrap();
+    let conn = Connection::open(&replacement).unwrap();
+    insert(&conn, 0, "shared-response", 101);
+    drop(conn);
+    fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(fs::metadata(&target).unwrap().modified().unwrap())
+        .unwrap();
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&replacement, &link).unwrap();
+    assert_eq!(scan(home.path(), &clients)[0].tokens.input, 101);
+
+    for broken in [true, false] {
+        fs::remove_file(&link).unwrap();
+        let missing = archive.path().join("missing.db");
+        let destination = if broken { &missing } else { archive.path() };
+        std::os::unix::fs::symlink(destination, &link).unwrap();
+        assert!(!sqlite_sidecars::main_file_is_current(&link));
+        assert!(message_cache::SourceFingerprint::check_sqlite_path(&link, None).is_none());
+        assert!(scan(home.path(), &clients).is_empty());
     }
 }
 
@@ -602,7 +641,7 @@ fn antigravity_db_cache_symlink_appearing_during_parse_prevents_publication() {
         },
     );
     assert_eq!(messages[0].tokens.input, 100);
-    assert_eq!(
+    assert_ne!(
         message_cache::SourceFingerprint::from_sqlite_path(&path).unwrap(),
         before
     );
@@ -637,7 +676,7 @@ fn antigravity_db_cache_complete_unstable_reads_return_fresh_messages() {
         let cached = SourceMessageCache::load().get(identity, &path).unwrap();
         insert(&conn, 0, "shared-response", 400);
         checkpoint();
-        assert!(antigravity_db_cache_eligible(&path));
+        assert!(sqlite_sidecars::main_file_is_current(&path));
         let before = message_cache::SourceFingerprint::from_sqlite_path(&path).unwrap();
         let (messages, entry) = load_or_parse_antigravity_db_source(
             &path,
@@ -652,7 +691,7 @@ fn antigravity_db_cache_complete_unstable_reads_return_fresh_messages() {
                 snapshot
             },
         );
-        assert!(antigravity_db_cache_eligible(&path));
+        assert!(sqlite_sidecars::main_file_is_current(&path));
         assert_ne!(
             message_cache::SourceFingerprint::from_sqlite_path(&path).unwrap(),
             before
@@ -685,13 +724,13 @@ fn antigravity_db_cache_metadata_failures_and_nonfiles_fail_closed() {
         ErrorKind::Interrupted,
         ErrorKind::Other,
     ] {
-        assert!(!antigravity_wal_allows_cache(Err(Error::from(kind))));
+        assert!(!sqlite_sidecars::holds_nothing(Err(Error::from(kind))));
     }
-    assert!(antigravity_wal_allows_cache(Err(Error::from(
+    assert!(sqlite_sidecars::holds_nothing(Err(Error::from(
         ErrorKind::NotFound
     ))));
     let directory = tempfile::TempDir::new().unwrap();
-    assert!(!antigravity_wal_allows_cache(fs::metadata(
+    assert!(!sqlite_sidecars::holds_nothing(fs::metadata(
         directory.path()
     )));
 }
@@ -850,4 +889,191 @@ fn antigravity_local_graph_reuses_source_cache() {
     let verified = run(GraphPricingRequirement::LenientSourceOnly);
     assert_eq!(verified.summary.total_tokens, 120);
     assert!(verified.source_reads["antigravity-extension"].complete());
+}
+
+fn export_directory(home: &Path) -> PathBuf {
+    let directory = PathBuf::from(
+        ClientId::Antigravity
+            .data()
+            .resolve_path_with_env_strategy(home.to_str().unwrap(), false),
+    );
+    fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+/// One attempt as both sources describe it: the RPC export's JSON row and the
+/// `ModelUsageStats` protobuf.
+struct Attempt {
+    response: Option<&'static str>,
+    input: u64,
+    reasoning: u64,
+    output: u64,
+}
+
+impl Attempt {
+    fn proto(&self) -> Vec<u8> {
+        [
+            number(2, self.input),
+            number(3, self.reasoning + self.output),
+            number(9, self.reasoning),
+            number(10, self.output),
+            self.response
+                .map(|id| blob(11, id.as_bytes()))
+                .unwrap_or_default(),
+        ]
+        .concat()
+    }
+
+    fn exported(&self, session: &str) -> String {
+        serde_json::json!({
+            "type": "usage", "sessionId": session, "modelId": "gemini-3-flash-a",
+            "timestamp": 1_781_502_653_000_i64, "input": self.input, "output": self.output,
+            "cacheRead": 0, "cacheWrite": 0, "reasoning": self.reasoning,
+            "responseId": self.response, "v": 2,
+        })
+        .to_string()
+    }
+}
+
+/// A generation as Antigravity stores it: `#4` sums the attempts under the last
+/// response ID and `#17` lists them.
+fn retried_generation(attempts: &[Attempt]) -> Vec<u8> {
+    let sum = |bucket: fn(&Attempt) -> u64| attempts.iter().map(bucket).sum();
+    let total = Attempt {
+        response: attempts.last().unwrap().response,
+        input: sum(|attempt| attempt.input),
+        reasoning: sum(|attempt| attempt.reasoning),
+        output: sum(|attempt| attempt.output),
+    };
+    let failed_without_usage = blob(17, &blob(3, b"unavailable"));
+    let listed: Vec<u8> = attempts
+        .iter()
+        .flat_map(|attempt| blob(17, &blob(2, &attempt.proto())))
+        .collect();
+    let chat = [
+        blob(4, &total.proto()),
+        blob(19, b"gemini-3-flash-a"),
+        blob(9, &blob(4, &number(1, 1_781_502_653))),
+        blob(11, &number(1, 1)),
+        blob(12, &number(1, 2)),
+        failed_without_usage,
+        listed,
+    ]
+    .concat();
+    blob(1, &chat)
+}
+
+#[test]
+#[serial_test::serial]
+fn antigravity_retries_match_the_rpc_export_and_count_once_beside_it() {
+    let home = tempfile::TempDir::new().unwrap();
+    let _env = cache_env(home.path());
+    let attempt = |response, input| Attempt {
+        response,
+        input,
+        reasoning: 7,
+        output: 5,
+    };
+    // The last generation failed twice without getting a response ID.
+    let generations = [
+        vec![attempt(Some("first"), 40), attempt(Some("second"), 60)],
+        vec![
+            attempt(None, 30),
+            attempt(None, 30),
+            attempt(Some("third"), 50),
+        ],
+    ];
+    let (path, conn) = database(home.path(), "antigravity", "retried");
+    for (idx, attempts) in generations.iter().enumerate() {
+        conn.execute(
+            "INSERT OR REPLACE INTO gen_metadata VALUES (?1, ?2)",
+            params![idx as i64, retried_generation(attempts)],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let clients = ["antigravity", "antigravity-extension"];
+    let rows = |messages: &[UnifiedMessage]| {
+        let mut rows: Vec<_> = messages
+            .iter()
+            .map(|row| {
+                (
+                    row.dedup_key.clone(),
+                    row.timestamp,
+                    row.model_id.clone(),
+                    [row.tokens.input, row.tokens.output, row.tokens.reasoning],
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    let from_database = scan(home.path(), &clients);
+    assert_eq!(from_database.len(), 5);
+    // One latency per generation, on the attempt that answered.
+    let timed: Vec<_> = from_database
+        .iter()
+        .filter(|row| row.duration_ms.is_some())
+        .map(|row| row.dedup_key.as_deref())
+        .collect();
+    assert_eq!(timed, [Some("second"), Some("third")]);
+
+    let export = generations
+        .iter()
+        .flatten()
+        .map(|attempt| attempt.exported("retried"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sessions = export_directory(home.path());
+    fs::write(sessions.join("retried.jsonl"), &export).unwrap();
+
+    let merged = scan(home.path(), &clients);
+    assert_eq!(rows(&merged), rows(&from_database));
+    assert!(merged
+        .iter()
+        .all(|row| row.client == "antigravity-extension"));
+
+    // The export keeps counting, with the same rows, once the database is gone.
+    fs::remove_file(path).unwrap();
+    let exported = scan(home.path(), &clients);
+    assert_eq!(rows(&exported), rows(&from_database));
+    assert!(exported.iter().all(|row| row.client == "antigravity"));
+}
+
+#[test]
+#[serial_test::serial]
+fn antigravity_database_outranks_a_stale_export() {
+    let home = tempfile::TempDir::new().unwrap();
+    let _env = cache_env(home.path());
+    let (_, conn) = database(home.path(), "antigravity", "stale");
+    drop(conn);
+    let stale = Attempt {
+        response: Some("shared-response"),
+        input: 1,
+        reasoning: 0,
+        output: 0,
+    };
+    let only_exported = Attempt {
+        response: Some("pruned-from-database"),
+        input: 9,
+        reasoning: 0,
+        output: 0,
+    };
+    let sessions = export_directory(home.path());
+    fs::write(
+        sessions.join("stale.jsonl"),
+        format!(
+            "{}\n{}\n",
+            stale.exported("stale"),
+            only_exported.exported("stale")
+        ),
+    )
+    .unwrap();
+    let mut inputs: Vec<_> = scan(home.path(), &["antigravity", "antigravity-extension"])
+        .iter()
+        .map(|row| row.tokens.input)
+        .collect();
+    inputs.sort();
+    assert_eq!(inputs, [9, 100]);
 }

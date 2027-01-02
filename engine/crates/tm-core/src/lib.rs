@@ -23,6 +23,7 @@ pub mod recovery;
 pub mod scanner;
 pub mod sessionize;
 pub mod sessions;
+pub mod sqlite_sidecars;
 pub mod token_monitor;
 
 pub use aggregator::*;
@@ -321,7 +322,7 @@ impl std::str::FromStr for GroupBy {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TokenBreakdown {
     pub input: i64,
     pub output: i64,
@@ -11837,11 +11838,10 @@ type AntigravitySourceParserWithV1 = fn(&Path) -> (Vec<UnifiedMessage>, Vec<Unif
 #[cfg(test)]
 mod antigravity_cache_tests;
 
-/// Read Antigravity surfaces in legacy-first order, but place cache entries that
-/// relied on fallback timestamps (e.g. file modification time when the usage record
-/// lacked a timestamp) after database sources (antigravity-cli and antigravity-extension).
-/// This ensures authoritative database timestamps win deduplication over cache mtime
-/// fallbacks, while preserving cache rows when no database record exists.
+/// Read Antigravity databases ahead of the RPC sync cache. Sync stops exporting
+/// a conversation once its database is readable, so a cached row may be out of
+/// date and only counts where no database still has it. Cached rows dated by
+/// file modification time come last, after the transcript fallback.
 fn parse_antigravity_family_messages(
     scan_result: &scanner::ScanResult,
     pricing: Option<&pricing::PricingService>,
@@ -11929,6 +11929,10 @@ fn parse_antigravity_family_messages(
         db_messages.extend(source_messages);
     }
 
+    drop_unidentified_database_copies(
+        &db_messages,
+        [&mut antigravity_authoritative, &mut antigravity_fallback],
+    );
     let covered_session_ids: HashSet<SharedStr> = antigravity_authoritative
         .iter()
         .chain(db_messages.iter())
@@ -11943,8 +11947,8 @@ fn parse_antigravity_family_messages(
     );
 
     let mut messages = Vec::new();
-    messages.extend(antigravity_authoritative);
     messages.extend(db_messages);
+    messages.extend(antigravity_authoritative);
     messages.extend(transcript_fallback.messages);
     messages.extend(antigravity_fallback);
 
@@ -12136,6 +12140,10 @@ fn parse_antigravity_family_messages_with_recount_proofs(
         db_v1_messages.extend(source_v1_messages);
     }
 
+    drop_unidentified_database_copies(
+        &db_messages,
+        [&mut antigravity_authoritative, &mut antigravity_fallback],
+    );
     let covered_session_ids: HashSet<SharedStr> = antigravity_authoritative
         .iter()
         .chain(db_messages.iter())
@@ -12175,14 +12183,14 @@ fn parse_antigravity_family_messages_with_recount_proofs(
         }
     }
     let mut messages = Vec::new();
-    messages.extend(antigravity_authoritative);
     messages.extend(db_messages);
+    messages.extend(antigravity_authoritative);
     messages.extend(transcript_fallback.messages);
     messages.extend(antigravity_fallback);
 
     let mut v1_messages = Vec::new();
-    v1_messages.extend(antigravity_v1);
     v1_messages.extend(db_v1_messages);
+    v1_messages.extend(antigravity_v1);
 
     let messages = dedupe_antigravity_family_messages(messages);
     let v1_messages = dedupe_antigravity_family_messages(v1_messages);
@@ -12241,7 +12249,7 @@ fn load_or_parse_antigravity_db_source(
     use message_cache::{CachedSourceEntry, FingerprintStatus, SourceFingerprint};
     let identity = message_cache::CacheIdentity::for_client(client);
     let cached = source_cache.take(identity, path);
-    let cache_eligible_before = antigravity_db_cache_eligible(path);
+    let cache_eligible_before = sqlite_sidecars::main_file_is_current(path);
     let before =
         SourceFingerprint::check_sqlite_path(path, cached.as_ref().map(|entry| &entry.fingerprint));
     if cache_eligible_before
@@ -12266,7 +12274,7 @@ fn load_or_parse_antigravity_db_source(
             Some(FingerprintStatus::Unchanged)
         )
     });
-    let cache_eligible_after = antigravity_db_cache_eligible(path);
+    let cache_eligible_after = sqlite_sidecars::main_file_is_current(path);
     if scan.complete
         && (scan.timestamp_pending || !cache_eligible_before || !cache_eligible_after || !stable)
     {
@@ -12293,24 +12301,6 @@ fn load_or_parse_antigravity_db_source(
     }
 }
 
-fn antigravity_db_cache_eligible(path: &Path) -> bool {
-    // SQLite can resolve a database symlink before locating its WAL. The
-    // alias's sibling WAL then says nothing about the snapshot SQLite reads.
-    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-        return false;
-    }
-    let mut wal = path.as_os_str().to_os_string();
-    wal.push("-wal");
-    antigravity_wal_allows_cache(std::fs::metadata(Path::new(&wal)))
-}
-
-fn antigravity_wal_allows_cache(metadata: std::io::Result<std::fs::Metadata>) -> bool {
-    match metadata {
-        Ok(metadata) => metadata.is_file() && metadata.len() == 0,
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
 fn refresh_antigravity_cached_messages(
     entry: message_cache::CachedSourceEntry,
 ) -> Vec<UnifiedMessage> {
@@ -12321,10 +12311,49 @@ fn refresh_antigravity_cached_messages(
     messages
 }
 
+/// A failed attempt can report usage without a response ID, which leaves the
+/// family dedup nothing to match. The sync cache exports the same attempts from
+/// the same conversation, so drop one cached row per equal database row there.
+fn drop_unidentified_database_copies(
+    database: &[UnifiedMessage],
+    cached: [&mut Vec<UnifiedMessage>; 2],
+) {
+    let mut copies: HashMap<(SharedStr, TokenBreakdown), usize> = HashMap::new();
+    for message in database {
+        // Replica rows were given a key in place of the missing response ID.
+        if message
+            .dedup_key
+            .as_deref()
+            .is_none_or(|key| key.starts_with("orca:"))
+        {
+            *copies
+                .entry((message.session_id.clone(), message.tokens.clone()))
+                .or_default() += 1;
+        }
+    }
+    if copies.is_empty() {
+        return;
+    }
+    for messages in cached {
+        messages.retain(|message| {
+            if message.dedup_key.is_some() {
+                return true;
+            }
+            match copies.get_mut(&(message.session_id.clone(), message.tokens.clone())) {
+                Some(remaining) if *remaining > 0 => {
+                    *remaining -= 1;
+                    false
+                }
+                _ => true,
+            }
+        });
+    }
+}
+
 /// Use response IDs across the family and exact generation identities
 /// within Orca replicas. Equal counts and timestamps alone are insufficient.
-/// Native databases can supply timing missing from the earlier sync-cache
-/// copy, but only when the model and every token bucket agree.
+/// A later copy can supply timing missing from the one that was kept, but only
+/// when the model and every token bucket agree.
 fn dedupe_antigravity_family_messages(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
     let mut seen_response_ids: HashMap<String, usize> = HashMap::new();
     let mut unique: Vec<UnifiedMessage> = Vec::new();
@@ -13376,13 +13405,13 @@ mod tests {
 
         assert_eq!(messages.len(), 3);
 
-        // 1. Authoritative cache row wins over DB row:
+        // 1. DB row wins even over a cache row with its own timestamp:
         let msg_auth = messages
             .iter()
             .find(|m| m.dedup_key.as_deref() == Some("resp-auth"))
             .unwrap();
-        assert_eq!(msg_auth.client, "antigravity");
-        assert_eq!(msg_auth.timestamp, 1_711_200_000_000);
+        assert_eq!(msg_auth.client, "antigravity-extension");
+        assert_eq!(msg_auth.timestamp, 1_711_050_000_000);
 
         // 2. DB row wins over fallback cache row:
         let msg_fallback = messages

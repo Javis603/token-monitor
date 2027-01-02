@@ -751,13 +751,12 @@ test('Antigravity source events target its umbrella client without watching sync
     assert.equal(ignored(path.join(tmp, sourceRoot, 'builtin', 'keep.txt')), true);
     assert.ok(watchHandler, 'watcher handler captured');
 
-    // The floor is shorter than the idle cadence, not absent: `antigravity sync`
-    // re-fetches over RPC and rewrites every known session artifact on every run,
-    // and the per-turn source file is a SQLite WAL that churns for the whole
-    // turn, so an unrationed sync would spawn one of those per quiet gap.
+    // The floor is shorter than the idle cadence, not absent: a changed encoded
+    // conversation is fetched over RPC after process discovery, and it can change
+    // throughout a turn, so an unrationed sync would spawn one per quiet gap.
     assert.ok(SYNC_SOURCE_EVENT_MIN_INTERVAL_MS < 60 * 1000);
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS - 300;
-    watchHandler('change', path.join(tmp, sourceRoot, 'annotations', 'session-a.pbtxt'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     await waitForCondition(() => updates.length === 2);
     assert.equal(syncCalls, 1, 'a source event inside the floor reuses the fresh cache');
     const targeted = calls[calls.length - 1];
@@ -873,7 +872,7 @@ test('a catch-up that comes due mid-tick keeps its targeted scan scope', async (
     // as the deadline the hold below has to outlive.
     const catchUpDelayMs = 400;
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS - catchUpDelayMs;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     const armedAt = performance.now();
     await waitForCondition(() => updates.length === 2);
     assert.equal(syncCalls, 1);
@@ -978,7 +977,7 @@ test('a manual refresh satisfies a deferred source sync instead of adding one', 
     assert.equal(syncCalls, 1);
 
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS - 300;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     await waitForCondition(() => updates.length === 2);
     assert.equal(syncCalls, 1, 'the source event is deferred, not run');
 
@@ -1074,7 +1073,7 @@ test('a failed forced sync hands the source event back instead of eating it', as
 
     // A source event still inside the floor, so its sync is deferred.
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS - 300;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     await waitForCondition(() => updates.length === 2);
     assert.equal(syncCalls, 1);
 
@@ -1185,7 +1184,7 @@ test('a source event that keeps failing backs off to the idle cadence', async (t
     // the assertion would then pass because nothing could fire, proving nothing.
     t.mock.timers.enable({ apis: ['setTimeout'] });
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS + 1000;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     t.mock.timers.tick(50);
     await waitForCondition(() => syncCalls === 2, 4000);
 
@@ -1282,7 +1281,7 @@ test('an unrelated client event does not bypass a source-sync backoff', async ()
     assert.equal(syncCalls, 1, 'the startup sync succeeded');
 
     clockOffsetMs = SYNC_SOURCE_EVENT_MIN_INTERVAL_MS + 1000;
-    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.db-wal'));
+    watchHandler('change', path.join(tmp, sourceRoot, 'conversations', 'session-a.pb'));
     await waitForCondition(() => syncCalls === 2, 4000);
 
     // Far past the source floor, so only the backoff can hold it back now.

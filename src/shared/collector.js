@@ -74,7 +74,9 @@ const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
-const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
+const {
+  antigravityDataPresent, createAntigravitySelfSync, isAntigravityEncodedConversation
+} = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
 const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDirs } = require('./providers/antigravity/acpPaths');
 const { createCursorSelfSync } = require('./providers/cursor/selfSync');
@@ -3465,8 +3467,7 @@ function startCollector(options) {
         })
       )) return;
       for (const client of clientsForWatchPath(filePath, sourceSyncRootsByClient, attributionIgnores)) {
-        // Catalog and context changes only refresh session metadata.
-        if (client === 'antigravity' && antigravityMetadataFiles.has(path.resolve(filePath))) continue;
+        if (client === 'antigravity' && !isAntigravityEncodedConversation(filePath)) continue;
         // Another client's scan root may overlap the desktop store. Its unrelated
         // files can request a local scan, but only database/WAL writes earn a
         // Cursor cloud sync.
