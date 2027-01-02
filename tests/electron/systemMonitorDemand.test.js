@@ -830,7 +830,9 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
   await settle();
   const drillHeading = pane.querySelector('.sm-heading');
   assert.equal(drillHeading.querySelector('svg'), null);
-  assert.match(drillHeading.querySelector('.sm-option').textContent, /system\.fleet/);
+  const back = drillHeading.querySelector('.sm-option');
+  assert.equal(back.textContent, 'system.fleet');
+  assert.equal(back.querySelector('.back-home-icon').getAttribute('aria-hidden'), 'true');
   assert.equal(drillHeading.querySelector('.device-kind-icon').className, 'device-kind-icon device-kind-server');
   assert.equal(drillHeading.querySelector('b').textContent, 't3os');
   assert.doesNotMatch(drillHeading.textContent, /settings\.age\.justNow|system\.updatedAgo/);

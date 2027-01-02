@@ -611,11 +611,19 @@
     const row = remote ? history(id).at(-1) : current;
     const machine=machines.find(m=>m.deviceId===id) || (id===localId ? machines.find(m=>m.isLocal) : undefined);
     if (all && selected) {
+      name.classList.add('sm-device-heading');
+      const back=button('sm-option sm-back','',()=>{
+        selected=''; panel.reset(); paint(); refresh();
+      },'fleet');
+      const arrow=el('span','back-home-icon');
+      arrow.setAttribute('aria-hidden','true');
+      back.append(arrow,el('span','',t('fleet')));
+
+      const identity=el('span','sm-device-identity');
       const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
       mark.setAttribute('aria-hidden','true');
-      name.append(button('sm-option','‹ '+t('fleet'),()=>{
-        selected=''; panel.reset(); paint(); refresh();
-      },'fleet'),mark,el('b','',deviceName(id)));
+      identity.append(mark,el('b','',deviceName(id)));
+      name.append(back,identity);
     } else if (!id) {
       const count=fleetIds(devices().map(m=>m.deviceId),true).size;
       name.append(el('small','sm-dim',translate('dashboard.fleet.machineCount',{count})));

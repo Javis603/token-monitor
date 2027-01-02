@@ -197,6 +197,9 @@ system-meter .sm-fleet {
 }
 #systemPane .sm-session-trigger:is(:hover,:has(+ :popover-open)) { background:var(--sm-fill); }
 .sm-session-trigger:has(+ :popover-open) .dash-device-trigger-chevron { transform:rotate(180deg); }
+.sm-device-heading :is(.sm-back,.sm-device-identity) { display:inline-flex; align-items:center; gap:6px; }
+.sm-device-heading .sm-back { flex:none; }
+.sm-device-identity { min-width:0; }
 .sm-session-list {
   --session-list-width:min(320px,calc(100vw - 16px));
   top:calc(anchor(--system-sessions bottom) + 6px);
