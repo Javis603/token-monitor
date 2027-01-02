@@ -2501,8 +2501,27 @@ fn emit_codex_scan_warnings(
     diagnostics::update_codex_scan_warnings(warnings);
 }
 
-/// Parse exactly one observed suffix. Writes beyond this end will resume
-/// from the new checkpoint, even if the writer never becomes idle.
+/// A small append to a long rollout can rewrite hundreds of KiB of cached
+/// messages. Keep publishing every scan, but replay a short suffix from the
+/// last verified checkpoint instead of replacing its entire shard each tick.
+/// Both bounds are relative to that same checkpoint, so continuous appends
+/// cannot keep moving the deadline. A future timestamp forces a save.
+fn defer_codex_checkpoint(
+    cached: &message_cache::CachedSourceEntry,
+    verified: &message_cache::SourceFingerprint,
+) -> bool {
+    const MIN_MESSAGES: usize = 256;
+    const MAX_REPLAY_BYTES: u64 = 32 * 1024;
+    const MAX_AGE_MS: i64 = 30_000;
+
+    let age_ms = chrono::Utc::now().timestamp_millis() - cached.fingerprint.modified_ms();
+    cached.messages.len() >= MIN_MESSAGES
+        && verified.size - cached.fingerprint.size < MAX_REPLAY_BYTES
+        && (0..MAX_AGE_MS).contains(&age_ms)
+}
+
+/// Parse exactly one observed suffix. Writes beyond this end belong to the
+/// next scan, even if the writer never becomes idle.
 fn parse_codex_append(
     path: &Path,
     cached: &message_cache::CachedSourceEntry,
@@ -4151,6 +4170,8 @@ fn parse_all_messages_streaming<S: MessageSink>(
                             parsed.state.has_own_synthetic_activity,
                         );
                         let turn_coverage = parsed.state.turn_coverage.clone();
+                        let save_checkpoint =
+                            parsed.parse_succeeded && !defer_codex_checkpoint(&cached, &verified);
                         let mut raw_messages = cached.messages;
                         let mut fallback_timestamp_indices = cached.fallback_timestamp_indices;
                         let existing_len = raw_messages.len();
@@ -4164,7 +4185,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                         let modified_ms = verified.modified_ms();
                         // An in-flight final record must not evict the last
                         // complete checkpoint or force a full replay.
-                        let cache_entry = if parsed.parse_succeeded {
+                        let cache_entry = if save_checkpoint {
                             build_codex_cache_entry(
                                 path,
                                 raw_messages.clone(),
@@ -27770,6 +27791,87 @@ mod tests {
         let restored = report(None);
         assert_eq!(restored.summary.models, rebuilt.summary.models);
         assert_eq!(restored.contributions.len(), rebuilt.contributions.len());
+    }
+
+    #[test]
+    #[serial]
+    fn codex_small_appends_publish_usage_before_advancing_a_large_checkpoint() {
+        use std::io::Write;
+
+        let home = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let mut env = redirect_cache_home(cache.path());
+        let root = client_scan_root(home.path(), ClientId::Codex);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("rollout.jsonl");
+        let append = || {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+        };
+        let mut file = std::fs::File::create(&path).unwrap();
+        let scan = || {
+            parse_all_messages_with_pricing(home.path().to_str().unwrap(), &["codex".into()], None)
+        };
+        let checkpoint = || {
+            message_cache::SourceMessageCache::load()
+                .get(
+                    message_cache::CacheIdentity::for_client(ClientId::Codex),
+                    &path,
+                )
+                .unwrap()
+                .codex_incremental
+                .unwrap()
+                .consumed_offset
+        };
+        let usage = |n: u32| {
+            serde_json::json!({
+                "timestamp": format!("2026-10-01T10:{:02}:{:02}Z", n / 60, n % 60),
+                "type": "event_msg", "payload": {"type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": 10 * n, "output_tokens": 2 * n},
+                    "last_token_usage": {"input_tokens": 10, "output_tokens": 2}
+                }}
+            })
+        };
+        file.write_all(b"{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.4\"}}\n")
+            .unwrap();
+        for n in 1..=256 {
+            writeln!(file, "{}", usage(n)).unwrap();
+        }
+        drop(file);
+        assert_eq!(scan().len(), 256);
+        let initial = checkpoint();
+        for n in 257..=259 {
+            writeln!(append(), "{}", usage(n)).unwrap();
+            assert_eq!(scan().len(), n as usize);
+            assert_eq!(checkpoint(), initial);
+        }
+        // Replace an uncheckpointed tail, then retry it without another append.
+        let edit = || std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        edit().set_len(initial).unwrap();
+        writeln!(append(), "{}", usage(257)).unwrap();
+        let replayed = scan();
+        assert_eq!(replayed.len(), 257);
+        assert_eq!(scan(), replayed);
+        assert_eq!(checkpoint(), initial);
+
+        // A long tail forces a checkpoint. Backdate that checkpoint so even
+        // a single small append afterwards must be saved on its first scan.
+        writeln!(append(), "{}", " ".repeat(32 * 1024)).unwrap();
+        edit()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(scan(), replayed);
+        assert_eq!(checkpoint(), path.metadata().unwrap().len());
+        writeln!(append(), "{}", usage(258)).unwrap();
+        let warm = scan();
+        assert_eq!(warm.len(), 258);
+        assert_eq!(checkpoint(), path.metadata().unwrap().len());
+
+        let fresh = tempfile::tempdir().unwrap();
+        point_cache_home(&mut env, fresh.path());
+        assert_eq!(scan(), warm);
     }
 
     #[test]
