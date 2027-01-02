@@ -159,6 +159,9 @@ fn connect(
         verify_peer: true,
         csrf_token: hub.csrf_token,
         fingerprint: format!("pid:{pid}:port:{port}"),
+        data_dir: home_dir()
+            .ok()
+            .map(|home| home.join(".gemini").join(DATA_DIR)),
     };
     (heartbeat(&connection) && probe_endpoint_identity(|method| identity(&connection, method)))
         .then_some(connection)
@@ -397,6 +400,7 @@ mod tests {
                 verify_peer: true,
                 csrf_token: "fixture-token".into(),
                 fingerprint: "fixture".into(),
+                data_dir: None,
             };
             let response = identity_probe(&connection, "GetAllCascadeTrajectories", None);
             let request = server.join().unwrap();
