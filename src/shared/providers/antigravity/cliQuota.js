@@ -9,7 +9,7 @@ const { abortError } = require('../../probeDeadline');
 const { _quotaSummaryWindows } = require('./probe');
 
 /** @typedef {{version?: Promise<string>, help?: Promise<string>, signal?: AbortSignal}} CliCapabilities */
-/** @typedef {{ capabilities?: CliCapabilities, env?: NodeJS.ProcessEnv, signal?: AbortSignal, now?: () => number, providerRuntimeState?: Map<string, unknown>, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
+/** @typedef {{ capabilities?: CliCapabilities, env?: NodeJS.ProcessEnv, signal?: AbortSignal, now?: () => number, providerRuntimeState?: Map<string, unknown>, liveLoginKey?: string, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
 
 function parseCliUsage(/** @type {string} */ stdout) {
   const report = JSON.parse(stdout);
@@ -146,6 +146,7 @@ const LIVE_BACKOFF_MS = 10 * 60_000;
  * @returns {ReturnType<typeof readAntigravityCliQuota>}
  */
 async function readLiveCliQuota(deps = {}) {
+  if (deps.signal?.aborted) throw abortError(deps.signal);
   const state = deps.providerRuntimeState;
   if (!(state instanceof Map)) return readAntigravityCliQuota(deps);
   // Looking for the executable launches nothing. Notice a new install at once.
@@ -154,7 +155,11 @@ async function readLiveCliQuota(deps = {}) {
     return null;
   }
   const now = deps.now || Date.now;
-  const backoff = /** @type {{failures: number, retryAt: number, error: unknown} | undefined} */ (state.get(LIVE_BACKOFF_STATE_KEY));
+  const loginKey = typeof deps.liveLoginKey === 'string' && deps.liveLoginKey ? deps.liveLoginKey : '';
+  const stored = /** @type {{failures: number, retryAt: number, error: unknown, loginKey?: string} | undefined} */ (state.get(LIVE_BACKOFF_STATE_KEY));
+  const changed = Boolean(stored && loginKey && (stored.loginKey || '') !== loginKey);
+  const backoff = changed ? undefined : stored;
+  if (changed) state.delete(LIVE_BACKOFF_STATE_KEY);
   if (backoff && now() < backoff.retryAt) {
     if (backoff.error) throw backoff.error;
     return null;
@@ -173,7 +178,7 @@ async function readLiveCliQuota(deps = {}) {
   }
   const failures = (backoff?.failures ?? 0) + 1;
   state.set(LIVE_BACKOFF_STATE_KEY, {
-    failures, error, retryAt: failures >= LIVE_BACKOFF_FAILURES ? now() + LIVE_BACKOFF_MS : 0
+    failures, error, loginKey: loginKey || backoff?.loginKey || '', retryAt: failures >= LIVE_BACKOFF_FAILURES ? now() + LIVE_BACKOFF_MS : 0
   });
   if (error) throw error;
   return null;

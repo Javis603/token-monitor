@@ -2,8 +2,9 @@
 'use strict';
 
 const path = require('node:path');
+const { hashKey } = require('../../../shared/hashKey');
 const { accountId, isolatedEnvironment } = require('./cliHomes');
-const { findAgy, inheritedCliEnv, readAntigravityCliQuota, readLiveCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
+const { endLiveCliBackoff, findAgy, inheritedCliEnv, readAntigravityCliQuota, readLiveCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
 const { accountKey } = require('../../../shared/providers/antigravity/oauth');
 const { credentialError, createCliCredentialStore, parseCliCredential } = require('./cliCredentials');
 
@@ -23,6 +24,13 @@ function failure(error, fallback) {
 
 /** @param {string} email */
 const unavailable = email => ({ accountEmail: email, windows: [] });
+
+/** @param {Awaited<ReturnType<CliCredentialStore['read']>> | null} live @param {CliCredential | null} credential */
+function liveBackoffKey(live, credential) {
+  if (credential) return hashKey('antigravity', 'cli-live', credential.email, credential.refreshToken);
+  if (live && typeof live.contents === 'string') return hashKey('antigravity', 'cli-live-raw', live.contents);
+  return undefined;
+}
 
 /** @param {{homes: ReturnType<typeof import('./cliHomes').createCliHomes>, loginStore?: CliCredentialStore, login: (signal: AbortSignal, onUrl?: (url: string) => void) => Promise<CliCredential>, readEmail?: (signal: AbortSignal) => Promise<string | null>}} options */
 function createAntigravityCliAccountService({ homes, loginStore = createCliCredentialStore({ env: inheritedCliEnv(process.env) }), login, readEmail }) {
@@ -155,17 +163,30 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
     const baseEnv = deps.env || inheritedCliEnv(process.env);
     const env = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(baseEnv, deps.signal) : deps.env;
     const shared = { ...deps, env, resolveLimitsCliEnv: undefined, capabilities: { signal: deps.signal } };
-    const live = await loginStore.read().catch(() => null);
-    const pending = live?.contents === null ? null
-      : probe(deps.signal, signal => readLiveCliQuota({ ...shared, signal }));
-    pending?.catch(() => {});
-    let email = parseCliCredential(live?.contents)?.email;
-    if (pending && !email) {
+    const liveReady = /** @type {ReturnType<typeof Promise.withResolvers<{live: Awaited<ReturnType<CliCredentialStore['read']>> | null, parsed: CliCredential | null} | null>>} */ (Promise.withResolvers());
+    const pending = probe(deps.signal, async signal => {
+      const live = await loginStore.read().catch(() => null);
+      signal.throwIfAborted();
+      if (live?.contents === null && deps.providerRuntimeState instanceof Map) {
+        endLiveCliBackoff(deps.providerRuntimeState);
+      }
+      const parsed = parseCliCredential(live?.contents);
+      liveReady.resolve({ live, parsed });
+      if (live?.contents === null) return null;
+      const liveLoginKey = liveBackoffKey(live, parsed);
+      return readLiveCliQuota({ ...shared, signal, liveLoginKey });
+    });
+    pending.finally(() => liveReady.resolve(null)).catch(() => {});
+    const liveInfo = await liveReady.promise;
+    const live = liveInfo?.live ?? null;
+    const parsed = liveInfo?.parsed ?? null;
+    let email = parsed?.email;
+    if (live?.contents !== null && !email) {
       // Only agy can tell which account is live. Until it does, any saved
       // account might be, so do not run a second copy of that login.
       const reading = await pending;
       if (!reading) return null;
-      email = 'accountEmail' in reading ? reading.accountEmail : undefined;
+      email = 'accountEmail' in reading && typeof reading.accountEmail === 'string' ? reading.accountEmail : undefined;
       if (!email) return [reading, ...accounts.map(unavailable)];
     }
     const readings = [];
@@ -176,7 +197,7 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
           .catch(() => null).then(reading => reading ?? unavailable(account)))));
     }
     if (email) {
-      const reading = await pending?.catch(() => null);
+      const reading = await pending.catch(() => null);
       // A reading without an identity still belongs to this device.
       const matches = reading && (!('accountEmail' in reading) || reading.accountEmail === email);
       readings.unshift(matches ? reading : unavailable(email));
@@ -203,7 +224,18 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
       // Without the saved list the live CLI can still be read.
       if (includeSaved) try { accounts = enabledEmails(); } catch { /* live only */ }
       if (accounts.length) return readProfiles(deps, accounts);
-      return probe(deps.signal, signal => readLiveCliQuota({ ...deps, signal }));
+      const hasSaved = (() => { try { return homes.list().length > 0; } catch { return false; } })();
+      if (!hasSaved) return probe(deps.signal, signal => readLiveCliQuota({ ...deps, signal }));
+      return probe(deps.signal, async signal => {
+        const live = await loginStore.read().catch(() => null);
+        signal.throwIfAborted();
+        if (live?.contents === null) {
+          if (deps.providerRuntimeState instanceof Map) endLiveCliBackoff(deps.providerRuntimeState);
+          return null;
+        }
+        const parsed = parseCliCredential(live?.contents);
+        return readLiveCliQuota({ ...deps, signal, liveLoginKey: liveBackoffKey(live, parsed) });
+      });
     },
     async state(savedOnly = false) {
       try {

@@ -1121,3 +1121,468 @@ test('a live check stopped by an account change does not count toward the cooldo
   assert.equal(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).id_token_email, 'b@example.test');
   assert.equal((await service.readQuota(deps)).accountEmail, 'b@example.test');
 });
+
+test('external live login switch clears the CLI cooldown without exposing raw credentials', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  const providerRuntimeState = new Map();
+  const deps = { ...fixtureDeps, providerRuntimeState };
+  await add('a@example.test');
+  await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  let liveUsageCalls = 0;
+  deps.execFile = (command, args, options, callback) => {
+    const email = JSON.parse(fs.readFileSync(path.join(options.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8')).id_token_email;
+    if (args.includes('usage') && options.env.HOME === deps.env.HOME) liveUsageCalls++;
+    if (args.includes('usage') && email === 'a@example.test') {
+      queueMicrotask(() => callback(new Error('auth failed for A')));
+      return { kill() {} };
+    }
+    return fixtureDeps.execFile(command, args, options, callback);
+  };
+  for (let i = 0; i < 2; i++) {
+    const [live, saved] = await service.readQuota(deps, true);
+    assert.deepEqual(live, { accountEmail: 'a@example.test', windows: [] });
+    assert.equal(saved.accountEmail, 'b@example.test');
+    assert.equal(saved.windows[0].remainingFraction, 0.8);
+  }
+  assert.equal(liveUsageCalls, 2);
+  const serializedState = JSON.stringify([...providerRuntimeState.entries()]);
+  assert.match(serializedState, /sha256:/);
+  assert.doesNotMatch(serializedState, /a@example\.test|fixture-access|fixture-refresh/);
+
+  t.mock.timers.tick(60_000);
+  writePrivateJsonAtomic(tokenFile, login('b@example.test'));
+  const [liveAfter, savedAfter] = await service.readQuota(deps, true);
+  assert.equal(liveUsageCalls, 3);
+  assert.equal(liveAfter.accountEmail, 'b@example.test');
+  assert.equal(liveAfter.windows[0].remainingFraction, 0.8);
+  assert.deepEqual(savedAfter, { accountEmail: 'a@example.test', windows: [] });
+});
+
+test('external re-login with a new refresh token clears the CLI cooldown while access-token rotation keeps it', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test', 'access-1'));
+  let liveUsageCalls = 0;
+  let failing = true;
+  deps.execFile = (command, args, options, callback) => {
+    if (options.env.HOME === deps.env.HOME && args.includes('usage')) {
+      liveUsageCalls++;
+      if (failing) {
+        queueMicrotask(() => callback(new Error('grant revoked')));
+        return { kill() {} };
+      }
+    }
+    return fixtureDeps.execFile(command, args, options, callback);
+  };
+  for (let i = 0; i < 2; i++) {
+    const [live] = await service.readQuota(deps, true);
+    assert.deepEqual(live, { accountEmail: 'a@example.test', windows: [] });
+  }
+  assert.equal(liveUsageCalls, 2);
+
+  t.mock.timers.tick(60_000);
+  writePrivateJsonAtomic(tokenFile, login('a@example.test', 'access-2'));
+  const [stillCooling] = await service.readQuota(deps, true);
+  assert.deepEqual(stillCooling, { accountEmail: 'a@example.test', windows: [] });
+  assert.equal(liveUsageCalls, 2);
+
+  failing = false;
+  const relogin = login('a@example.test', 'access-3');
+  relogin.token.refresh_token = 'fixture-refresh-new-grant';
+  writePrivateJsonAtomic(tokenFile, relogin);
+  const [recovered] = await service.readQuota(deps, true);
+  assert.equal(recovered.accountEmail, 'a@example.test');
+  assert.equal(recovered.windows[0].remainingFraction, 0.3);
+  assert.equal(liveUsageCalls, 3);
+});
+
+test('confirmed logout clears the CLI cooldown before a later external sign-in', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  await add('b@example.test');
+  const credential = login('a@example.test');
+  writePrivateJsonAtomic(tokenFile, credential);
+  let liveUsageCalls = 0;
+  let failing = true;
+  deps.execFile = (command, args, options, callback) => {
+    if (options.env.HOME === deps.env.HOME && args.includes('usage')) {
+      liveUsageCalls++;
+      if (failing) {
+        queueMicrotask(() => callback(new Error('grant revoked')));
+        return { kill() {} };
+      }
+    }
+    return fixtureDeps.execFile(command, args, options, callback);
+  };
+  for (let i = 0; i < 2; i++) {
+    const [live] = await service.readQuota(deps, true);
+    assert.deepEqual(live, { accountEmail: 'a@example.test', windows: [] });
+  }
+  assert.equal(liveUsageCalls, 2);
+  assert.equal(deps.providerRuntimeState.has('antigravity.cli-live-backoff'), true);
+
+  fs.unlinkSync(tokenFile);
+  const [onlySaved] = await service.readQuota(deps, true);
+  assert.equal(onlySaved.accountEmail, 'b@example.test');
+  assert.equal(onlySaved.windows[0].remainingFraction, 0.8);
+  assert.equal(deps.providerRuntimeState.has('antigravity.cli-live-backoff'), false);
+
+  t.mock.timers.tick(60_000);
+  failing = false;
+  writePrivateJsonAtomic(tokenFile, credential);
+  const rows = await service.readQuota(deps, true);
+  assert.equal(liveUsageCalls, 3);
+  assert.deepEqual(rows.map(row => [row.accountEmail, row.windows[0]?.remainingFraction]),
+    [['a@example.test', 0.3], ['b@example.test', 0.8]]);
+});
+
+test('intermittent credential store read failures preserve the identified login cooldown', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  let liveUsageCalls = 0;
+  let failing = true;
+  deps.execFile = (command, args, options, callback) => {
+    if (options.env.HOME === deps.env.HOME && args.includes('usage')) {
+      liveUsageCalls++;
+      if (failing) {
+        queueMicrotask(() => callback(new Error('grant revoked')));
+        return { kill() {} };
+      }
+    }
+    return fixtureDeps.execFile(command, args, options, callback);
+  };
+  for (let i = 0; i < 2; i++) {
+    const [live] = await service.readQuota(deps, true);
+    assert.deepEqual(live, { accountEmail: 'a@example.test', windows: [] });
+  }
+  assert.equal(liveUsageCalls, 2);
+
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(60_000);
+    fs.unlinkSync(tokenFile);
+    fs.mkdirSync(tokenFile, { recursive: true });
+    await assert.rejects(service.readQuota(deps, true), /grant revoked/);
+    assert.equal(liveUsageCalls, 2);
+
+    fs.rmdirSync(tokenFile);
+    writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+    const [restored] = await service.readQuota(deps, true);
+    assert.deepEqual(restored, { accountEmail: 'a@example.test', windows: [] });
+    assert.equal(liveUsageCalls, 2);
+  }
+
+  failing = false;
+  writePrivateJsonAtomic(tokenFile, login('b@example.test'));
+  const rows = await service.readQuota(deps, true);
+  assert.equal(liveUsageCalls, 3);
+  assert.equal(rows[0].accountEmail, 'b@example.test');
+  assert.equal(rows[0].windows[0].remainingFraction, 0.8);
+});
+
+test('initial credential store failure cools down and clears immediately once readable', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  await add('b@example.test');
+  let liveUsageCalls = 0;
+  deps.execFile = (command, args, options, callback) => {
+    if (options.env.HOME === deps.env.HOME && args.includes('usage')) liveUsageCalls++;
+    return fixtureDeps.execFile(command, args, options, callback);
+  };
+  fs.unlinkSync(tokenFile);
+  fs.mkdirSync(tokenFile, { recursive: true });
+  for (let i = 0; i < 2; i++) await assert.rejects(service.readQuota(deps, true), /live store unavailable/);
+  assert.equal(liveUsageCalls, 2);
+
+  t.mock.timers.tick(60_000);
+  await assert.rejects(service.readQuota(deps, true), /live store unavailable/);
+  assert.equal(liveUsageCalls, 2);
+
+  fs.rmdirSync(tokenFile);
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  const rows = await service.readQuota(deps, true);
+  assert.equal(liveUsageCalls, 3);
+  assert.deepEqual(rows.map(row => [row.accountEmail, row.windows[0]?.remainingFraction]),
+    [['a@example.test', 0.3], ['b@example.test', 0.8]]);
+});
+
+test('readQuota reads the switched login with the new login key after a queued switch', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { deps: fixtureDeps, tokenFile, homes, add } = quotaFixture(t);
+  const home = path.resolve(tokenFile, '../../..');
+  const baseStore = createCliCredentialStore({ home, env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' } });
+  const replaceEntered = Promise.withResolvers();
+  const replaceGate = Promise.withResolvers();
+  let gateReplace = false;
+  const service = createAntigravityCliAccountService({
+    homes,
+    loginStore: {
+      read: () => baseStore.read(),
+      async replace(expected, contents) {
+        if (gateReplace) {
+          gateReplace = false;
+          replaceEntered.resolve();
+          await replaceGate.promise;
+        }
+        return baseStore.replace(expected, contents);
+      }
+    },
+    login: async () => {
+      const credential = parseCliCredential((await baseStore.read()).contents);
+      if (!credential) throw credentialError('cliNoLogin');
+      return credential;
+    }
+  });
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  await add('a@example.test');
+  const bId = await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  let liveUsageCalls = 0;
+  deps.execFile = (command, args, options, callback) => {
+    if (options.env.HOME === deps.env.HOME && args.includes('usage')) {
+      liveUsageCalls++;
+      const current = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
+      if (current.id_token_email === 'a@example.test') {
+        queueMicrotask(() => callback(new Error('auth failed for A')));
+        return { kill() {} };
+      }
+    }
+    return fixtureDeps.execFile(command, args, options, callback);
+  };
+  for (let i = 0; i < 2; i++) {
+    const [live] = await service.readQuota(deps, true);
+    assert.deepEqual(live, { accountEmail: 'a@example.test', windows: [] });
+  }
+  assert.equal(liveUsageCalls, 2);
+
+  const envGate = Promise.withResolvers();
+  const envEntered = Promise.withResolvers();
+  const readPromise = service.readQuota({
+    ...deps,
+    resolveLimitsCliEnv: async env => {
+      envEntered.resolve();
+      await envGate.promise;
+      return env;
+    }
+  }, true);
+  await envEntered.promise;
+  gateReplace = true;
+  const switchPromise = service.switchTo(bId);
+  await replaceEntered.promise;
+  envGate.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  replaceGate.resolve();
+  const [switched, rows] = await Promise.all([switchPromise, readPromise]);
+  assert.equal(switched.ok, true);
+  assert.equal(liveUsageCalls, 3);
+  assert.equal(rows[0].accountEmail, 'b@example.test');
+  assert.equal(rows[0].windows[0].remainingFraction, 0.8);
+  assert.equal(rows[1].accountEmail, 'a@example.test');
+});
+
+test('aborted probe during credential store read throws AbortError without clearing cooldown', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { readLiveCliQuota } = require('../../src/shared/providers/antigravity/cliQuota');
+  const { deps: fixtureDeps, tokenFile, homes, add } = quotaFixture(t);
+  const home = path.resolve(tokenFile, '../../..');
+  const baseStore = createCliCredentialStore({ home, env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' } });
+  let readEntered = null;
+  let readGate = null;
+  const service = createAntigravityCliAccountService({
+    homes,
+    loginStore: {
+      async read() {
+        if (readGate) {
+          const gate = readGate;
+          const entered = readEntered;
+          readGate = null;
+          readEntered = null;
+          entered.resolve();
+          return gate.promise;
+        }
+        return baseStore.read();
+      },
+      replace: (expected, contents) => baseStore.replace(expected, contents)
+    },
+    login: async () => {
+      const credential = parseCliCredential((await baseStore.read()).contents);
+      if (!credential) throw credentialError('cliNoLogin');
+      return credential;
+    }
+  });
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  await add('a@example.test');
+  const bId = await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  deps.execFile = (command, args, options, callback) => {
+    if (options.env.HOME === deps.env.HOME && args.includes('usage')) {
+      queueMicrotask(() => callback(new Error('auth failed for A')));
+      return { kill() {} };
+    }
+    return fixtureDeps.execFile(command, args, options, callback);
+  };
+  for (let i = 0; i < 2; i++) {
+    const [live] = await service.readQuota(deps, true);
+    assert.deepEqual(live, { accountEmail: 'a@example.test', windows: [] });
+  }
+  assert.equal(deps.providerRuntimeState.has('antigravity.cli-live-backoff'), true);
+
+  // stopProbes() during readProfiles()'s loginStore.read().
+  readEntered = Promise.withResolvers();
+  readGate = Promise.withResolvers();
+  const profileGate = readGate;
+  const profileRead = assert.rejects(service.readQuota(deps, true), { name: 'AbortError' });
+  await readEntered.promise;
+  const pausePromise = service.setEnabled(bId, false);
+  profileGate.resolve({ contents: null });
+  await Promise.all([profileRead, pausePromise]);
+  assert.equal(deps.providerRuntimeState.has('antigravity.cli-live-backoff'), true);
+
+  // Caller abort during readQuota(deps, false)'s loginStore.read().
+  readEntered = Promise.withResolvers();
+  readGate = Promise.withResolvers();
+  const liveGate = readGate;
+  const controller = new AbortController();
+  const liveRead = assert.rejects(service.readQuota({ ...deps, signal: controller.signal }, false), { name: 'AbortError' });
+  await readEntered.promise;
+  controller.abort();
+  liveGate.resolve({ contents: null });
+  await liveRead;
+  assert.equal(deps.providerRuntimeState.has('antigravity.cli-live-backoff'), true);
+
+  // Direct readLiveCliQuota call with an already-aborted signal preserves cooldown.
+  const aborted = new AbortController();
+  aborted.abort();
+  await assert.rejects(readLiveCliQuota({ ...deps, signal: aborted.signal, liveLoginKey: 'different' }), { name: 'AbortError' });
+  assert.equal(deps.providerRuntimeState.has('antigravity.cli-live-backoff'), true);
+});
+
+test('readQuota skips credential reads with no saved accounts and clears cooldown when includeSaved is false', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  const deps = { ...fixtureDeps, providerRuntimeState: new Map() };
+  let liveReads = 0;
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  const noSaved = createAntigravityCliAccountService({
+    homes: { list: () => [], homeFor: () => '', read: async () => null, save: async () => {} },
+    loginStore: {
+      read: async () => { liveReads++; return { contents: JSON.stringify(login('a@example.test')) }; },
+      replace: async () => {}
+    },
+    login: async () => login('a@example.test')
+  });
+  await noSaved.readQuota(deps, false);
+  assert.equal(liveReads, 0);
+
+  const bId = await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  let liveUsageCalls = 0;
+  deps.execFile = (command, args, options, callback) => {
+    if (options.env.HOME === deps.env.HOME && args.includes('usage')) {
+      liveUsageCalls++;
+      const current = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
+      if (current.id_token_email === 'a@example.test') {
+        queueMicrotask(() => callback(new Error('auth failed for A')));
+        return { kill() {} };
+      }
+    }
+    return fixtureDeps.execFile(command, args, options, callback);
+  };
+  for (let i = 0; i < 2; i++) await assert.rejects(service.readQuota(deps, false), /auth failed for A/);
+  assert.equal(liveUsageCalls, 2);
+
+  t.mock.timers.tick(60_000);
+  writePrivateJsonAtomic(tokenFile, login('b@example.test'));
+  const live = await service.readQuota(deps, false);
+  assert.equal(liveUsageCalls, 3);
+  assert.equal(live.accountEmail, 'b@example.test');
+  assert.equal(live.windows[0].remainingFraction, 0.8);
+
+  // All saved accounts paused (includeSaved=true, enabledEmails()=[]).
+  assert.equal((await service.setEnabled(bId, false)).ok, true);
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  for (let i = 0; i < 2; i++) await assert.rejects(service.readQuota(deps, true), /auth failed for A/);
+  assert.equal(liveUsageCalls, 5);
+  assert.equal(deps.providerRuntimeState.has('antigravity.cli-live-backoff'), true);
+
+  fs.unlinkSync(tokenFile);
+  assert.equal(await service.readQuota(deps, true), null);
+  assert.equal(liveUsageCalls, 5);
+  assert.equal(deps.providerRuntimeState.has('antigravity.cli-live-backoff'), false);
+});
+
+test('LimitsRuntime recovers a healthy account immediately after an external switch during CLI backoff', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { service, deps: fixtureDeps, tokenFile, add } = quotaFixture(t);
+  await add('a@example.test');
+  await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  let now = Date.parse('2027-01-02T10:00:00Z');
+  let liveUsageCalls = 0;
+  let bFraction = 0.8;
+  const deps = {
+    ...fixtureDeps,
+    now: () => now,
+    random: () => 0.5,
+    autoStart: false,
+    autoRetry: false,
+    execFile(command, args, options, callback) {
+      const email = JSON.parse(fs.readFileSync(path.join(options.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8')).id_token_email;
+      if (args.includes('usage') && options.env.HOME === fixtureDeps.env.HOME) liveUsageCalls++;
+      if (args.includes('usage') && email === 'a@example.test') {
+        queueMicrotask(() => callback(new Error('auth failed for A')));
+        return { kill() {} };
+      }
+      if (args.includes('usage') && email === 'b@example.test') {
+        queueMicrotask(() => callback(null, JSON.stringify({
+          status: 'SUCCESS', num_turns: 0, command: { data: { groups: [{
+            name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: bFraction }]
+          }] } }
+        })));
+        return { kill() {} };
+      }
+      return fixtureDeps.execFile(command, args, options, callback);
+    }
+  };
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+    ...deps,
+    antigravityCliQuota: (d, inc) => service.readQuota(d, inc)
+  });
+  t.after(() => runtime.stop());
+  const rows = () => runtime.getSnapshot().providers
+    .map(row => [row.accountEmail, row.status, row.windows[0]?.remainingPercent])
+    .sort();
+  const advancePastRetry = (fallbackMs) => {
+    const retryAt = Date.parse(runtime.getDiagnostics().providers[0]?.retryAt || '');
+    now = Number.isFinite(retryAt) ? Math.max(now + fallbackMs, retryAt + 1) : now + fallbackMs;
+  };
+  const r1 = await runtime.refresh({ provider: 'antigravity' }, 'interval');
+  assert.equal(Boolean(r1.deferred), false);
+  assert.equal(liveUsageCalls, 1);
+  advancePastRetry(30_000);
+  const r2 = await runtime.refresh({ provider: 'antigravity' }, 'interval');
+  assert.equal(Boolean(r2.deferred), false);
+  assert.equal(liveUsageCalls, 2);
+  assert.deepEqual(rows(), [['a@example.test', 'unavailable', undefined], ['b@example.test', 'ok', 80]]);
+
+  advancePastRetry(60_000);
+  const r3 = await runtime.refresh({ provider: 'antigravity' }, 'interval');
+  assert.equal(Boolean(r3.deferred), false);
+  assert.equal(liveUsageCalls, 2);
+
+  bFraction = 0.55;
+  writePrivateJsonAtomic(tokenFile, login('b@example.test'));
+  advancePastRetry(120_000);
+  const r4 = await runtime.refresh({ provider: 'antigravity' }, 'interval');
+  assert.equal(Boolean(r4.deferred), false);
+  assert.equal(liveUsageCalls, 3);
+  assert.deepEqual(rows(), [['a@example.test', 'unavailable', undefined], ['b@example.test', 'ok', 55]]);
+});
