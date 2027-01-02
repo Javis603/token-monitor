@@ -363,7 +363,7 @@ function normalizeInitialViewValue(value, allowed, fallback) {
   return allowed.has(raw) || (allowed === viewBreakdownValues && pluginPlacementsApi.isHomeToken(raw)) ? raw : fallback;
 }
 
-const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionEditor: null, subscriptionSaved: false, subscriptionFormBase: null, subscriptionEditorTransitionId: 0, subscriptionsHeroScope: 'month', serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, tokscaleStatus: null, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
+const state = { period: normalizeInitialViewValue(initialViewState.period, viewPeriodValues, 'today'), appUpdate: null, breakdown: normalizeInitialViewValue(initialViewState.breakdown, viewBreakdownValues, 'home'), viewSwitcherOpen: false, viewSwitcherHasOpened: false, limitDetailTooltipHasOpened: false, settings: null, windowVisible: new URLSearchParams(window.location.search).get('windowHidden') !== '1', stats: null, homeHistory: null, homeHistoryBusy: false, homeHistoryRequested: false, homeHistorySignature: '', homeHistoryRetries: 0, homeHistoryRetryTimer: null, homeActivityScrollLeft: null, homeActivityFollowEnd: true, serviceStatus: null, serviceStatusBusy: false, trendsActivating: false, mainSettingsView: 'home', homeLimitProvidersOpen: false, homeLimitSettingsExpanded: false, limitProviderSettingsExpanded: '', clientHealthExpanded: '', clientSources: clientSourceCacheApi.createClientSourceCache(), clientSourcesKey: '', clientSourcesRequest: 0, subscriptionEditingId: '', subscriptionEditor: null, subscriptionSaved: false, subscriptionFormBase: null, subscriptionEditorTransitionId: 0, subscriptionsHeroScope: 'month', serviceStatusTicker: null, refreshTimer: null, refreshBusy: false, refreshFeedbackTimer: null, currentTotal: 0, rowSignature: '', streamConnected: false, streamFailure: null, mode: 'idle', appInfo: null, systemDarkUi: false, hubInfo: null, hubBuildStatus: null, cursorAccount: { status: null, error: '' }, cursorAccountExpanded: false, codexAccountExpanded: false, codexAccountError: '', codexSignInBusy: false, codexSignInFlowId: '', codexLoginUrl: '', codexLoginStatus: '', codexLoginOutput: '', codexWorkspaceChoices: [], codexWorkspaceId: '', codexActiveAccount: null, codexPendingActiveAccount: null, codexPendingActiveAccountUntil: 0, codexPendingActiveAccountTimer: null, customPricingExpanded: false, claudeAccountExpanded: false, claudePendingCheckSince: 0, opencodeProfileCount: 0, opencodeCookieExpanded: false, thirdPartyProfileCount: 0, thirdPartyAccountExpanded: false, deepseekAccountExpanded: false, deepseekPendingCheckSince: 0, minimaxAccountExpanded: false, factoryAccountExpanded: false, factoryPendingCheckSince: 0, clineAccountExpanded: false, clinePendingCheckSince: 0, zaiAccountExpanded: false, zaiPendingCheckSince: 0, zaiteamAccountExpanded: false, zaiteamPendingCheckSince: 0, volcengineAccountExpanded: false, volcenginePendingCheckSince: 0, qoderAccountExpanded: false, qoderPendingCheckSince: 0, kimiAccountExpanded: false, kimiPendingCheckSince: 0, ollamaAccountExpanded: false, ollamaPendingCheckSince: 0, mimoAccountExpanded: false, mimoAccountError: '', antigravityAccountExpanded: false, antigravityAccountError: '', antigravitySignInBusy: false, antigravityQuotaSourcePending: '', workbuddyAccountExpanded: false, workbuddyAccountError: '', workbuddySignInBusy: false, workbuddyCancelBusy: false, workbuddyMutationBusy: false, workbuddyLoginAttempt: 0, workbuddyLoginStatusKey: '', workbuddyAccountsRevision: 0, floatingBubble: initialFloatingBubble, suppressInitialNumberAnimation: window.__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__ === true, openSession: null, detailSort: 'time', recordingWindowShortcut: false, windowShortcutInvalid: false, toolSearchQuery: '', limitProviderSearchQuery: '', accountPanelMessages: {} };
 state.devinAccountExpanded = false;
 state.devinPendingCheckSince = 0;
 state.icloudStatus = null;
@@ -731,11 +731,6 @@ function bindSettingsElements() {
     advancedSettingsGroup: document.getElementById('advancedSettingsGroup'),
     advancedSettingsToggle: document.getElementById('advancedSettingsToggle'),
     advancedSettingsDetails: document.getElementById('advancedSettingsDetails'),
-    tokscaleGroup: document.getElementById('tokscaleGroup'),
-    tokscaleInstalled: document.getElementById('tokscaleInstalled'),
-    tokscaleBundledBuild: document.getElementById('tokscaleBundledBuild'),
-    tokscaleBundledBuildRow: document.getElementById('tokscaleBundledBuildRow'),
-    openTokscaleLinkButton: document.getElementById('openTokscaleLinkButton'),
     aboutVersion: document.getElementById('aboutVersion'),
     aboutStarCount: document.getElementById('aboutStarCount'),
     aboutStarCountValue: document.getElementById('aboutStarCountValue'),
@@ -1806,9 +1801,6 @@ function formatActiveDuration(ms) {
   if (minutes > 0) return `${minutes}m`;
   return '0m';
 }
-function versionText(value) {
-  return value ? `v${value}` : 'unknown';
-}
 // The release-note card under the footer update button. It opens on hover the
 // way a tooltip does, because the button's own press is the update action.
 const APP_UPDATE_CARD_OPEN_DELAY_MS = 250;
@@ -2382,32 +2374,6 @@ function colorWithAlpha(hex, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function renderTokscaleStatus() {
-  if (!els.tokscaleGroup) return;
-  const status = state.tokscaleStatus;
-  if (status?.supported === false) {
-    els.tokscaleGroup.classList.add('hidden');
-    return;
-  }
-  els.tokscaleGroup.classList.remove('hidden');
-  const current = status?.current;
-  els.tokscaleInstalled.textContent = current?.version
-    ? versionText(current.version)
-    : t(status ? 'settings.tokscale.versionUnknown' : 'settings.common.checking');
-  const build = status?.bundledBuild;
-  els.tokscaleBundledBuildRow.classList.toggle('hidden', !build);
-  els.tokscaleBundledBuild.textContent = build ? `tm-engine ${build.engineHash.slice(0, 8)}` : '';
-}
-
-async function refreshTokscaleStatus() {
-  if (!window.tokenMonitor.getTokscaleStatus) return;
-  try {
-    state.tokscaleStatus = await window.tokenMonitor.getTokscaleStatus();
-  } catch (_) {
-    state.tokscaleStatus = {};
-  }
-  renderTokscaleStatus();
-}
 function easeOutQuart(t) { return 1 - Math.pow(1 - t, 4); }
 
 // A single in-flight tween on the headline number. Without cancelling it, an
@@ -11969,7 +11935,6 @@ function syncSettingsForm() {
   renderMinimaxApiKeys();
   renderThirdPartyProfiles();
   buildAppearanceColorControls();
-  renderTokscaleStatus();
   renderSettingsAppUpdateRow();
   renderCodexAccounts();
   renderCustomPricing();
@@ -16226,7 +16191,6 @@ async function init() {
   publishViewState();
   await refreshHubInfo();
   void refreshHubBuildStatus();
-  await refreshTokscaleStatus();
   restartTimer();
   try {
     const status = await window.tokenMonitor.getStreamStatus?.();
@@ -17474,7 +17438,6 @@ function bindDockSettings() {
     await saveSettings({ zoomFactor: defaultAppearance.zoomFactor });
   });
   els.openConfigButton.addEventListener('click', () => window.tokenMonitor.openUserData());
-  els.openTokscaleLinkButton?.addEventListener('click', () => window.tokenMonitor.openExternal?.('https://github.com/junhoyeo/tokscale'));
   els.openRepositoryButton?.addEventListener('click', () => {
     celebrateAboutStar();
     window.tokenMonitor.openExternal?.(TOKEN_MONITOR_REPOSITORY_URL);

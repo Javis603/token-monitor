@@ -83,48 +83,20 @@ test('General settings keeps Tokscale inside a collapsed Advanced disclosure', (
   assert.match(advanced, /<button id="advancedSettingsToggle"[\s\S]*aria-expanded="false" aria-controls="advancedSettingsDetails">[\s\S]*settings\.advanced\.title/);
   assert.match(advanced, /<div id="advancedSettingsDetails" class="advanced-settings-details hidden" inert>/);
   assert.match(advanced, /id="advancedSettingsSummary"[\s\S]*settings\.advanced\.summary/);
-  assert.ok(advanced.indexOf('id="networkProxyGroup"') < advanced.indexOf('id="tokscaleGroup"'));
-  assert.ok(advanced.indexOf('id="tokscaleGroup"') < advanced.indexOf('id="openConfigButton"'));
+  assert.ok(advanced.indexOf('id="networkProxyGroup"') < advanced.indexOf('id="openConfigButton"'));
+  assert.ok(advanced.indexOf('id="openConfigButton"') < advanced.indexOf('id="replayOnboardingButton"'));
+  assert.equal((advanced.match(/class="[^"]*\badvanced-settings-block\b/g) || []).length, 3);
+  assert.doesNotMatch(advanced, /tokscale|tm-engine/i);
   assert.ok(general.indexOf('settings.appUpdate.title') < start);
   assert.ok(end > start);
 });
 
-test('General settings explains Discord presence and identifies Tokscale as a bundled CLI dependency', () => {
+test('General settings explains Discord presence', () => {
   const html = read('index.html');
   const i18n = read('i18n.js');
 
   assert.match(html, /id="discordRpcInput"[^>]*aria-describedby="discordRpcDescription"[\s\S]*id="discordRpcDescription" class="settings-item-desc"[^>]*settings\.integrations\.discordDescription/);
   assert.equal((i18n.match(/'settings\.integrations\.discordDescription':/g) || []).length, 6);
-  assert.match(i18n, /'settings\.tokscale\.source': '內建的 CLI 依賴'/);
-  assert.doesNotMatch(i18n, /'settings\.tokscale\.source': '[^']*(?:Data engine|資料引擎|数据引擎|데이터 엔진|データエンジン)/);
-});
-
-test('Tokscale separates installed version from declared bundled build', () => {
-  const source = read('app.js');
-  const body = source.slice(source.indexOf('function renderTokscaleStatus()'), source.indexOf('async function refreshTokscaleStatus('));
-  let buildHidden;
-  const els = {
-    tokscaleGroup: { classList: { add() {}, remove() {} } },
-    tokscaleInstalled: { textContent: '' },
-    tokscaleBundledBuild: { textContent: '' },
-    tokscaleBundledBuildRow: { classList: { toggle: (_, hidden) => { buildHidden = hidden; } } }
-  };
-  const state = { tokscaleStatus: { supported: true, current: { source: 'bundled', version: '4.17.0' }, bundledBuild: { engineHash: 'a'.repeat(64) } } };
-  const context = { els, state, t: (key) => key, versionText: (version) => `v${version}` };
-  vm.runInNewContext(`${body}\nrenderTokscaleStatus()`, context);
-  assert.equal(els.tokscaleInstalled.textContent, 'v4.17.0');
-  assert.equal(els.tokscaleBundledBuild.textContent, 'tm-engine aaaaaaaa');
-  assert.equal(buildHidden, false);
-  state.tokscaleStatus = { supported: true, current: { source: 'shim', version: null }, bundledBuild: null };
-  vm.runInNewContext(`${body}\nrenderTokscaleStatus()`, context);
-  assert.equal(els.tokscaleInstalled.textContent, 'settings.tokscale.versionUnknown');
-  assert.equal(buildHidden, true);
-  state.tokscaleStatus = {};
-  vm.runInNewContext(`${body}\nrenderTokscaleStatus()`, context);
-  assert.equal(els.tokscaleInstalled.textContent, 'settings.tokscale.versionUnknown');
-  assert.equal((read('i18n.js').match(/'settings\.tokscale\.bundledBuild':/g) || []).length, 6);
-  const pkg = JSON.parse(fs.readFileSync(path.join(rendererDir, '../../../package.json'), 'utf8'));
-  assert.ok(pkg.build.extraResources.some(entry => entry.to === 'engine'));
 });
 
 test('General settings places integrations after the complete App Updates group', () => {
@@ -145,18 +117,6 @@ test('Advanced disclosure uses the shared animated accordion with accessible sta
   assert.match(app, /'\.advanced-settings-details'/);
   assert.match(app, /function setSettingsAccordionExpanded\(group, toggle, details, expanded\)[\s\S]*details\.inert = !open/);
   assert.match(app, /setupSettingsAccordion\(els\.advancedSettingsGroup, els\.advancedSettingsToggle, els\.advancedSettingsDetails\)/);
-});
-
-test('maintenance versions stay as compact flat rows instead of nested cards', () => {
-  const css = read('styles.css');
-  const gridStart = css.indexOf('.maintenance-version-grid {');
-  const gridEnd = css.indexOf('}', gridStart);
-  const grid = css.slice(gridStart, gridEnd);
-
-  assert.match(grid, /display: grid/);
-  assert.match(grid, /gap: 6px/);
-  assert.doesNotMatch(grid, /background|border-radius|grid-template-columns/);
-  assert.match(css, /\.maintenance-version-item \{[\s\S]*display: flex;[\s\S]*justify-content: space-between/);
 });
 
 test('About uses runtime version and allowlisted Token Monitor links', () => {
