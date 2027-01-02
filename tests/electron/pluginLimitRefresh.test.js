@@ -1,0 +1,172 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+const {
+  limitRefreshOutcome,
+} = require("../../src/electron/deviceRuntimeCoordinator");
+
+const root = path.join(__dirname, "../..");
+const main = fs.readFileSync(path.join(root, "src/electron/main.js"), "utf8");
+const app = fs.readFileSync(
+  path.join(root, "src/electron/renderer/app.js"),
+  "utf8",
+);
+const dock = fs.readFileSync(
+  path.join(root, "src/electron/renderer/edgeDock/dock.js"),
+  "utf8",
+);
+const pluginId = "plugin:sample:quota";
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const isPluginLimitModuleId = (value) =>
+  /^plugin:[a-z0-9][a-z0-9-]{1,39}:[a-z][a-z0-9-]{0,31}$/.test(
+    String(value || ""),
+  );
+
+const providerSource = main.slice(
+  main.indexOf("async function refreshLimitProvider("),
+  main.indexOf("\n// The limits probes running right now"),
+);
+
+function providerContext({
+  pluginRuntime = null,
+  deviceRuntimeHandle = null,
+} = {}) {
+  const calls = { runtime: [] };
+  const ctx = {
+    pluginRuntime,
+    deviceRuntimeHandle,
+    isPluginLimitModuleId,
+    parseLimitProviders: (value) =>
+      String(value || "")
+        .split(",")
+        .filter(Boolean),
+    limitAccountRefreshScope: (provider) => ({ provider }),
+    limitRefreshOutcome,
+    runLimitInvalidation: async (runtime, scope) => {
+      calls.runtime.push(scope);
+      return { superseded: false };
+    },
+  };
+  vm.runInNewContext(
+    `${providerSource}\nthis.refresh = refreshLimitProvider;`,
+    ctx,
+  );
+  return { ctx, calls };
+}
+
+test("row refresh for a plugin module id runs the plugin runtime probe", async () => {
+  const calls = [];
+  const { ctx } = providerContext({
+    pluginRuntime: {
+      refreshLimits: async (provider) => {
+        calls.push(provider);
+        return { superseded: false };
+      },
+    },
+  });
+  assert.deepEqual(
+    plain(await ctx.refresh(pluginId, { accountKey: "account" })),
+    {
+      ok: true,
+    },
+  );
+  assert.deepEqual(calls, [pluginId]);
+});
+
+test("plugin row refresh reports unavailable, cooldown and failure outcomes", async () => {
+  let returnValue = { superseded: true, reason: "disabled" };
+  const { ctx } = providerContext({
+    pluginRuntime: { refreshLimits: async () => returnValue },
+  });
+  assert.deepEqual(plain(await ctx.refresh(pluginId)), {
+    ok: false,
+    reason: "unavailable",
+  });
+  returnValue = { deferred: true, retryAt: "2027-01-02T00:00:00.000Z" };
+  assert.deepEqual(plain(await ctx.refresh(pluginId)), {
+    ok: false,
+    reason: "cooldown",
+    retryAt: "2027-01-02T00:00:00.000Z",
+  });
+  returnValue = { error: new Error("probe failed") };
+  assert.deepEqual(plain(await ctx.refresh(pluginId)), {
+    ok: false,
+    reason: "failed",
+    error: "probe failed",
+  });
+  const missing = providerContext({ pluginRuntime: null });
+  assert.equal((await missing.ctx.refresh(pluginId)).reason, "unavailable");
+  const rejected = providerContext({
+    pluginRuntime: {
+      refreshLimits: async () => {
+        throw Error("boom");
+      },
+    },
+  });
+  assert.deepEqual(plain(await rejected.ctx.refresh(pluginId)), {
+    ok: false,
+    reason: "failed",
+    error: "boom",
+  });
+});
+
+test("built-in row refresh still runs through the limits runtime invalidation", async () => {
+  const { ctx, calls } = providerContext({ deviceRuntimeHandle: {} });
+  assert.deepEqual(plain(await ctx.refresh("codex", null)), { ok: true });
+  assert.deepEqual(plain(calls.runtime), [{ provider: "codex" }]);
+  const noRuntime = providerContext();
+  assert.equal((await noRuntime.ctx.refresh("codex")).reason, "unavailable");
+});
+
+function availabilitySource(source) {
+  const start = source.indexOf("accountRefresh: {");
+  const probes = source.indexOf("probes:", start);
+  assert.ok(start >= 0 && probes > start, "accountRefresh block exists");
+  return (
+    source
+      .slice(start, probes)
+      .replace(/,\s*$/, "")
+      .replace(/^accountRefresh:\s*\{/, "const accountRefresh = {") + "\n};"
+  );
+}
+
+test("main Limits row refresh is offered for plugin module rows", () => {
+  const ctx = vm.createContext({
+    LIMIT_PROVIDER_IDS: ["codex"],
+    window: {
+      TokenMonitorLimitProviders: { isPluginLimitModuleId },
+      tokenMonitor: { limits: { refresh() {} } },
+    },
+  });
+  vm.runInContext(
+    `${availabilitySource(app)}\nthis.available = accountRefresh.available;`,
+    ctx,
+  );
+  assert.equal(ctx.available({ provider: "codex" }), true);
+  assert.equal(ctx.available({ provider: pluginId }), true);
+  assert.equal(ctx.available({ provider: "unknown" }), false);
+  vm.runInContext("window.tokenMonitor = {};", ctx);
+  assert.equal(ctx.available({ provider: pluginId }), false);
+  assert.equal(ctx.available({ provider: "codex" }), false);
+});
+
+test("Edge Dock row refresh is offered for plugin module rows", () => {
+  const ctx = vm.createContext({
+    LIMIT_PROVIDER_IDS: ["codex"],
+    isPluginProvider: (value) => isPluginLimitModuleId(value),
+    bridge: { refreshLimitAccount() {} },
+  });
+  vm.runInContext(
+    `${availabilitySource(dock)}\nthis.available = accountRefresh.available;`,
+    ctx,
+  );
+  assert.equal(ctx.available({ provider: "codex" }), true);
+  assert.equal(ctx.available({ provider: pluginId }), true);
+  assert.equal(ctx.available({ provider: "unknown" }), false);
+  vm.runInContext("bridge = {};", ctx);
+  assert.equal(ctx.available({ provider: pluginId }), false);
+});

@@ -5017,7 +5017,8 @@ const limitWindowsView = window.TokenMonitorLimitWindowsView.createLimitWindowsV
   monthClientCosts: () => state.stats?.periods?.month?.clientCosts,
   resetForecast: () => ({ busy: state.codexResetForecastBusy, forecast: state.codexResetForecast }),
   accountRefresh: {
-    available: (provider) => LIMIT_PROVIDER_IDS.includes(provider?.provider)
+    available: (provider) => (LIMIT_PROVIDER_IDS.includes(provider?.provider)
+      || window.TokenMonitorLimitProviders.isPluginLimitModuleId?.(provider?.provider))
       && typeof window.tokenMonitor?.limits?.refresh === 'function',
     probes: () => limitProbes,
     refresh: refreshLimitAccount

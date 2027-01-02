@@ -906,7 +906,7 @@ function createPluginRuntime({
       return structuredClone(skin);
     },
     manager,
-    refreshLimits: () => limits.refresh(null, 'manual'),
+    refreshLimits: provider => limits.refresh(provider || null, 'manual'),
     limitsSnapshot: () => ({ modules: limits.catalog(), providers: limits.records() }),
     demandLimits: (active, owner) => limits.demand(active, owner),
     trayMenu: () => manager.trayMenu(),

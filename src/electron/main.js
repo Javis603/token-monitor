@@ -219,7 +219,7 @@ const { isProviderStale } = require('../shared/limits/core');
 const ACCOUNT_SLOT_PROVIDER_IDS = new Set(LIMIT_PROVIDER_REGISTRY.filter(entry => entry.accountSlots).map(entry => entry.id));
 const { normalizeAccountPresentation } = require('./limits/accountPresentation');
 const { applyAccountOrder } = require('./renderer/limits/accountSlotsPanel');
-const { supportsManualPlanLabel } = require('../shared/limits/providers');
+const { supportsManualPlanLabel, isPluginLimitModuleId } = require('../shared/limits/providers');
 let accountSlotService;
 const { createCredentialCommands } = require('./limits/credentialCommands');
 const { createCopilotAccounts } = require('./providers/copilot/accounts');
@@ -945,6 +945,14 @@ function electronLimitsDeps() {
 // whether one is coming (limitRefreshOutcome).
 async function refreshLimitProvider(providerId, account) {
   const provider = String(providerId || '').trim();
+  if (isPluginLimitModuleId(provider)) {
+    if (!pluginRuntime) return { ok: false, reason: 'unavailable', error: 'plugin runtime is not ready' };
+    try {
+      return limitRefreshOutcome(await pluginRuntime.refreshLimits(provider));
+    } catch (error) {
+      return { ok: false, reason: 'failed', error: error?.message || String(error) };
+    }
+  }
   const parsed = parseLimitProviders(provider);
   if (parsed.length !== 1 || parsed[0] !== provider) return { ok: false, reason: 'unavailable', error: 'unknown provider' };
   if (!deviceRuntimeHandle) return { ok: false, reason: 'unavailable', error: 'limits runtime is not ready' };
