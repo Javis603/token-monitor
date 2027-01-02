@@ -9,7 +9,7 @@ const { abortError } = require('../../probeDeadline');
 const { _quotaSummaryWindows } = require('./probe');
 
 /** @typedef {{version?: Promise<string>, help?: Promise<string>, signal?: AbortSignal}} CliCapabilities */
-/** @typedef {{ capabilities?: CliCapabilities, env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
+/** @typedef {{ capabilities?: CliCapabilities, env?: NodeJS.ProcessEnv, signal?: AbortSignal, now?: () => number, providerRuntimeState?: Map<string, unknown>, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
 
 function parseCliUsage(/** @type {string} */ stdout) {
   const report = JSON.parse(stdout);
@@ -112,6 +112,57 @@ async function readAntigravityCliQuota(deps = {}, expectedEmail) {
   return accountEmail ? { ...reading, accountEmail } : reading;
 }
 
+const LIVE_BACKOFF_STATE_KEY = 'antigravity.cli-live-backoff';
+const LIVE_BACKOFF_FAILURES = 2;
+const LIVE_BACKOFF_MS = 10 * 60_000;
+
+/**
+ * Reads the login `agy` is using. Every launch can start work of the CLI's own,
+ * such as plugin downloads, so a login that keeps failing is asked less often.
+ * While waiting, this repeats the last outcome, so callers see the same status.
+ * Saved profiles call readAntigravityCliQuota directly and never wait.
+ * @param {CliDeps} [deps]
+ * @returns {ReturnType<typeof readAntigravityCliQuota>}
+ */
+async function readLiveCliQuota(deps = {}) {
+  const state = deps.providerRuntimeState;
+  if (!(state instanceof Map)) return readAntigravityCliQuota(deps);
+  // Looking for the executable launches nothing. Notice a new install at once.
+  if (!findAgy(deps.env || process.env)) {
+    state.delete(LIVE_BACKOFF_STATE_KEY);
+    return null;
+  }
+  const now = deps.now || Date.now;
+  const backoff = /** @type {{failures: number, retryAt: number, error: unknown} | undefined} */ (state.get(LIVE_BACKOFF_STATE_KEY));
+  if (backoff && now() < backoff.retryAt) {
+    if (backoff.error) throw backoff.error;
+    return null;
+  }
+  let error = null;
+  try {
+    const reading = await readAntigravityCliQuota(deps);
+    if (reading) {
+      state.delete(LIVE_BACKOFF_STATE_KEY);
+      return reading;
+    }
+  } catch (cause) {
+    // A superseded refresh or an account change says nothing about the login.
+    if (deps.signal?.aborted) throw cause;
+    error = cause;
+  }
+  const failures = (backoff?.failures ?? 0) + 1;
+  state.set(LIVE_BACKOFF_STATE_KEY, {
+    failures, error, retryAt: failures >= LIVE_BACKOFF_FAILURES ? now() + LIVE_BACKOFF_MS : 0
+  });
+  if (error) throw error;
+  return null;
+}
+
+/** @param {Map<string, unknown>} providerRuntimeState @returns {boolean} Whether the live CLI was failing. */
+function endLiveCliBackoff(providerRuntimeState) {
+  return providerRuntimeState.delete(LIVE_BACKOFF_STATE_KEY);
+}
+
 /** @param {CliDeps} [deps] */
 async function readAntigravityCliEmail(deps = {}) {
   const env = deps.env || process.env;
@@ -132,4 +183,4 @@ async function readLoginEmail(command, cliDeps) {
   return match && match[1].length <= 254 ? match[1].toLowerCase() : null;
 }
 
-module.exports = { findAgy, readAntigravityCliQuota, readAntigravityCliEmail };
+module.exports = { endLiveCliBackoff, findAgy, readAntigravityCliQuota, readAntigravityCliEmail, readLiveCliQuota };
