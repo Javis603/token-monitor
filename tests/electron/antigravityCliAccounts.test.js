@@ -1121,3 +1121,87 @@ test('a live check stopped by an account change does not count toward the cooldo
   assert.equal(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).id_token_email, 'b@example.test');
   assert.equal((await service.readQuota(deps)).accountEmail, 'b@example.test');
 });
+
+test('Windows home cleanup removes junctions and read-only entries without following external links', { skip: process.platform !== 'win32' }, async t => {
+  const { homes, service, add } = quotaFixture(t);
+  await add('a@example.test');
+  const root = path.dirname(homes.homeFor('a@example.test'));
+  const externalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-ext-'));
+  t.after(() => fs.rmSync(externalDir, { recursive: true, force: true }));
+  const sentinel = path.join(externalDir, 'keep.txt');
+  fs.writeFileSync(sentinel, 'do-not-delete');
+
+  function populate(dir) {
+    const inet = path.join(dir, 'AppData', 'Local', 'Microsoft', 'Windows', 'INetCache');
+    const ie = path.join(inet, 'IE');
+    fs.mkdirSync(ie, { recursive: true });
+    fs.symlinkSync(ie, path.join(inet, 'Content.IE5'), 'junction');
+    fs.symlinkSync(externalDir, path.join(dir, 'external-link'), 'junction');
+    const gone = path.join(dir, 'gone-target');
+    fs.mkdirSync(gone, { recursive: true });
+    fs.symlinkSync(gone, path.join(dir, 'dangling-link'), 'junction');
+    fs.rmdirSync(gone);
+    const roDir = path.join(dir, 'readonly-dir');
+    fs.mkdirSync(roDir, { recursive: true });
+    fs.chmodSync(roDir, 0o444);
+    const ro = path.join(dir, 'readonly.txt');
+    fs.writeFileSync(ro, 'ro');
+    fs.chmodSync(ro, 0o444);
+  }
+
+  function hasJunctionOrReadOnly(dir) {
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!stat) return false;
+    if (stat.isSymbolicLink()) return true;
+    if ((stat.mode & 0o200) === 0) return true;
+    if (!stat.isDirectory()) return false;
+    return fs.readdirSync(dir, { withFileTypes: true }).some(entry => hasJunctionOrReadOnly(path.join(dir, entry.name)));
+  }
+
+  const { rmSync } = fs;
+  const mock = t.mock.method(fs, 'rmSync', (target, options) => {
+    if (hasJunctionOrReadOnly(String(target))) {
+      throw Object.assign(new Error(`EPERM, Permission denied: '${target}'`), { code: 'EPERM', syscall: 'rm' });
+    }
+    return rmSync(target, options);
+  });
+
+  try {
+    const pendingCleanup = homes.createPending();
+    populate(pendingCleanup.home);
+    pendingCleanup.cleanup(3);
+    assert.equal(fs.existsSync(pendingCleanup.home), false);
+
+    const abandoned = homes.createPending();
+    populate(abandoned.home);
+    homes.removeAbandoned();
+    assert.equal(fs.existsSync(abandoned.home), false);
+
+    const savedHome = homes.homeFor('a@example.test');
+    populate(savedHome);
+    const removed = await service.remove((await service.state()).accounts[0].id);
+    assert.equal(removed.ok, true);
+    assert.equal(fs.existsSync(savedHome), false);
+    assert.deepEqual(fs.readdirSync(root), []);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'do-not-delete');
+  } finally {
+    mock.mock.restore();
+  }
+});
+
+test('Windows home cleanup propagates unrelated EPERM without retrying', { skip: process.platform !== 'win32' }, async t => {
+  const { service, add } = quotaFixture(t);
+  await add('a@example.test');
+  const savedId = (await service.state()).accounts[0].id;
+  let calls = 0;
+  const mock = t.mock.method(fs, 'rmSync', () => {
+    calls++;
+    throw Object.assign(new Error('EPERM: locked'), { code: 'EPERM', syscall: 'rm' });
+  });
+  try {
+    assert.deepEqual(await service.remove(savedId), { ok: false, errorCode: 'credentialStorageUnavailable' });
+    assert.equal(calls, 1);
+  } finally {
+    mock.mock.restore();
+  }
+});
