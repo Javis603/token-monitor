@@ -529,6 +529,7 @@ mod tests {
             hermes_last_active_ms: None,
             claude_entry_uuid: Default::default(),
             codex_response_id: None,
+            codex_thread_confirmed: false,
             grok_snapshot_updated_at: None,
             gemini_stats_aggregate: false,
             cache_hit_rate_incomplete: false,

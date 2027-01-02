@@ -42,7 +42,9 @@ test('packaged update checks use electron-updater while source runs use the publ
   const check = sourceBetween('async function checkAppUpdateProvider', 'function deriveAppUpdateState');
   assert.match(check, /if \(!app\.isPackaged\)[\s\S]*?checkLatestRelease\(app\.getVersion\(\), \{[\s\S]*?mirrorUrl/);
   assert.match(check, /configureNativeAppUpdater\(\)/);
-  assert.match(check, /await autoUpdater\.checkForUpdates\(\)/);
+  assert.match(check, /await runNativeUpdateCheckWithMirrorFallback\(mirrorUrl\)/);
+  const helper = sourceBetween('async function runNativeUpdateCheckWithMirrorFallback', 'async function installDownloadedAppUpdate');
+  assert.match(helper, /await autoUpdater\.checkForUpdates\(\)/);
   assert.match(check, /providerUpdateCheckAvailability\(result, app\.getVersion\(\)\)/);
   assert.match(check, /newer: availability\.newer/);
   assert.match(check, /clearLatest: availability\.clearLatest/);

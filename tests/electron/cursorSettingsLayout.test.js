@@ -800,7 +800,7 @@ test('API key account entries share styling and Copilot uses the folded token en
   const app = readRendererFile('app.js');
   const css = readRendererFile('styles.css');
 
-  const animationBody = functionBodyBeforeMarker(app, 'initSettingsAnimationWrappers', '\ninitSettingsAnimationWrappers();');
+  const animationBody = functionBodyBeforeMarker(app, 'initSettingsAnimationWrappers', '\nfunction mountSettings()');
 
   // Membership, not a contiguous run. This used to assert a literal match on the
   // list's tail, so a panel inserted anywhere else passed it by construction — cline

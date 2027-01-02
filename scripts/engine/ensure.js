@@ -144,7 +144,7 @@ function inspect(selected, key) {
 /** @param {Options} [options] */
 function resolvePrepared(options = {}) {
   const selected = selection(options);
-  if (!installed && !options.stage && selected.hash && selected.target === selectTarget()) {
+  if (!installed && !options.stage && selected.hash && (options.target == null || selected.target === selectTarget())) {
     const local = preparedLocal(selected.target, selected.hash);
     if (local && (!fs.existsSync(selected.path) || edited())) return local;
   }
@@ -183,7 +183,7 @@ async function ensureEngine(options = {}) {
   const { path: file, hash, target } = selected;
   if (!hash || !target) return inspect(selected);
   if (stage && !desktopTargets.includes(target)) throw new Error('Unsupported desktop target: ' + target);
-  const canBuild = !installed && !stage && target === selectTarget();
+  const canBuild = !installed && !stage && (options.target == null || target === selectTarget());
   if (canBuild) {
     if (edited()) return buildLocal(target, hash);
     if (!fs.existsSync(file)) {

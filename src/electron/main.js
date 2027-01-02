@@ -21,7 +21,6 @@ app.commandLine.appendSwitch('process-per-site');
 
 const { createRetainedWindow, restoreRetainedWindowHost, captureRetainedWindowState, restoreRetainedWindowState } = require('./retainedWindow');
 const { createIdleHeapCollector } = require('./idleHeap');
-const { autoUpdater } = require('electron-updater');
 const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, readJson, sharedDataDir } = require('../shared/config');
 const { CredentialStore, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writeSettingsJsonAtomic } = require('../shared/credentialStore');
 const { installSafeStdout } = require('../shared/safeStdio');
@@ -2346,10 +2345,10 @@ function applyMacActivationPolicy(state = {}) {
     return;
   }
   app.dock.show();
-  // The 1024px app icon is only decoded when a Dock tile can show it. Doing
-  // this unconditionally at startup cost about 32 MB of CGImage in accessory
-  // mode, where the Dock is hidden and nothing reads the artwork.
-  if (!macDockIconApplied) {
+  // A packaged build already has this artwork as its bundle icon. Setting it
+  // again keeps a decoded 1024px copy (about 32 MB) for the life of the app, so
+  // only the development Electron shell needs it.
+  if (!app.isPackaged && !macDockIconApplied) {
     app.dock.setIcon(APP_ICON_PATH);
     macDockIconApplied = true;
   }
@@ -4854,7 +4853,9 @@ function syncSystemBinding() {
   if (systemMonitor) return systemMonitor.syncBinding();
   systemMonitor = require('./systemMonitor/register.mts').registerSystemMonitor({
     settings: () => settings, save: () => saveSettings(), hub: () => effectiveHubConfig(),
-    device: () => settings.deviceId || defaultDeviceId(), transport: fetchFromHub
+    device: () => settings.deviceId || defaultDeviceId(), transport: fetchFromHub,
+    fleetStats: () => edgeDockHasCurrentManualStats() || latestStatsMatchCurrentSource()
+      ? electronPresentationStats(edgeDockStats()) : null
   }, require('electron'));
 }
 
@@ -6577,9 +6578,10 @@ let appUpdateCheckPromise = null;
 let appUpdateLastError = null;
 let appUpdateLastAttemptAt = null;
 let appUpdateMirrorFallback = false;
-let appUpdateMirrorBypass = false;
+let activeUpdateMirrorOp = null;
 let appUpdateBackgroundTimer = null;
 let appUpdateNativeBusy = false;
+let autoUpdater = null;
 let appUpdateNativeConfigured = false;
 let appUpdateInstallerChecking = false;
 let verifyPendingWindowsInstaller = null;
@@ -6619,6 +6621,7 @@ function setNativeAppUpdateState(patch = {}) {
 
 function configureNativeAppUpdater() {
   if (appUpdateNativeConfigured) return;
+  ({ autoUpdater } = require('electron-updater'));
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
   if (process.platform === 'win32' && app.isPackaged) {
@@ -6635,8 +6638,11 @@ function configureNativeAppUpdater() {
   }
   appUpdateNativeConfigured = true;
   installUpdateMirrorExecutor(autoUpdater, {
-    getMirrorUrl: () => (appUpdateMirrorBypass ? '' : safeNormalizeUpdateMirrorUrl(settings?.updateMirrorUrl)),
-    onFallback: () => { appUpdateMirrorFallback = true; },
+    getMirrorUrl: () => (activeUpdateMirrorOp?.bypass ? '' : safeNormalizeUpdateMirrorUrl(settings?.updateMirrorUrl)),
+    onFallback: () => {
+      if (activeUpdateMirrorOp) activeUpdateMirrorOp.fallback = true;
+      else appUpdateMirrorFallback = true;
+    },
     logger: console.warn
   });
   // Notes for every release between this version and the latest, not only the
@@ -6715,30 +6721,12 @@ async function checkAppUpdateProvider() {
   configureNativeAppUpdater();
   let result;
   try {
-    result = await autoUpdater.checkForUpdates();
+    const check = await runNativeUpdateCheckWithMirrorFallback(mirrorUrl);
+    result = check.result;
+    if (check.mirrorFallback) appUpdateMirrorFallback = true;
   } catch (error) {
-    // If a configured mirror returned a 200 OK non-XML/non-JSON page or failed
-    // during parsing without an HTTP error, retry once directly against GitHub.
-    if (mirrorUrl && !appUpdateMirrorFallback) {
+    if (mirrorUrl) {
       appUpdateMirrorFallback = true;
-      console.warn(`[update-mirror] mirror check failed (${mirrorUrl}), retrying direct GitHub:`, error?.message || error);
-      appUpdateMirrorBypass = true;
-      try {
-        result = await autoUpdater.checkForUpdates();
-      } catch (directError) {
-        const classified = classifyAppUpdateError(directError);
-        return {
-          ok: false,
-          newer: false,
-          latest: null,
-          error: classified.message,
-          errorKind: 'mirrorUnavailable',
-          checkedAt
-        };
-      } finally {
-        appUpdateMirrorBypass = false;
-      }
-    } else if (mirrorUrl && appUpdateMirrorFallback) {
       const classified = classifyAppUpdateError(error);
       return {
         ok: false,
@@ -6748,9 +6736,8 @@ async function checkAppUpdateProvider() {
         errorKind: 'mirrorUnavailable',
         checkedAt
       };
-    } else {
-      throw error;
     }
+    throw error;
   }
   const availability = providerUpdateCheckAvailability(result, app.getVersion());
   if (!availability.valid) {
@@ -6999,12 +6986,15 @@ async function downloadAndPrepareAppUpdate() {
     downloadedVersion: appUpdateNativeState.version,
     latest
   })) return deriveAppUpdateState();
+  const mirrorUrl = safeNormalizeUpdateMirrorUrl(settings?.updateMirrorUrl);
   configureNativeAppUpdater();
   appUpdateMirrorFallback = false;
   appUpdateNativeBusy = true;
   setNativeAppUpdateState({ phase: 'checking', progress: null, error: null });
   try {
-    const result = await autoUpdater.checkForUpdates();
+    const check = await runNativeUpdateCheckWithMirrorFallback(mirrorUrl);
+    if (check.mirrorFallback) appUpdateMirrorFallback = true;
+    const result = check.result;
     const availability = providerUpdateCheckAvailability(result, app.getVersion());
     if (!availability.valid) throw new Error('Update metadata missing or invalid');
     const checkedAt = new Date().toISOString();
@@ -7027,6 +7017,36 @@ async function downloadAndPrepareAppUpdate() {
     setNativeAppUpdateState({ phase: 'error', progress: null, error: error?.message || String(error) });
   }
   return deriveAppUpdateState();
+}
+
+async function runNativeUpdateCheckWithMirrorFallback(mirrorUrl) {
+  // Serialize native metadata checks so overlapping check/download operations
+  // cannot clobber each other's mirror bypass or fallback state.
+  while (activeUpdateMirrorOp) await activeUpdateMirrorOp.done;
+  let release;
+  const done = new Promise(resolve => { release = resolve; });
+  const op = { mirrorUrl, fallback: false, bypass: false, directRetryAttempted: false, done };
+  activeUpdateMirrorOp = op;
+  try {
+    let result;
+    try {
+      result = await autoUpdater.checkForUpdates();
+    } catch (error) {
+      // Track a complete direct retry separately from `op.fallback` so a mixed
+      // mirror failure (e.g. Atom 502 fallback then 200 HTML metadata) still
+      // performs one full direct GitHub attempt.
+      if (!op.mirrorUrl || op.directRetryAttempted) throw error;
+      op.directRetryAttempted = true;
+      op.fallback = true;
+      op.bypass = true;
+      console.warn(`[update-mirror] mirror check failed (${op.mirrorUrl}), retrying direct GitHub:`, error?.message || error);
+      result = await autoUpdater.checkForUpdates();
+    }
+    return { result, mirrorFallback: op.fallback };
+  } finally {
+    if (activeUpdateMirrorOp === op) activeUpdateMirrorOp = null;
+    release();
+  }
 }
 
 async function installDownloadedAppUpdate() {

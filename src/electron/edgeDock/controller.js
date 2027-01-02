@@ -2779,13 +2779,14 @@ function createDisplayDock(deps, fixedDisplay) {
       // Store the clamped height: reopening this card restores it verbatim, so
       // keeping the raw value here would place a card taller than the work area.
       const switched = bubblePlaced?.cellId !== cellId;
-      // Grow from the original top when there is room below the quota card.
-      const wasExpanded = !switched && bubblePlaced.historyAnchor !== undefined;
+      // Grow from the original top when there is room below the card so
+      // in-card controls stay under the pointer during expansions and view switches.
+      const wasAnchored = !switched && bubblePlaced.historyAnchor !== undefined;
       const historyAnchor = !switched && payload.historyExpanded === true
         ? bubblePlaced.historyAnchor ?? bubblePlaced.height : undefined;
       bubblePlaced = { cellId, height: bubbleHeight, ...(historyAnchor === undefined ? {} : { historyAnchor }) };
-      const expanded = historyAnchor !== undefined;
-      placeBubble({ animate: switched || wasExpanded !== expanded || (expanded && payload.historyAnimating === true) });
+      const anchored = historyAnchor !== undefined;
+      placeBubble({ animate: switched || wasAnchored !== anchored || payload.historyAnimating === true });
       render('bubble');
     });
     ipc.on('edgeDock:showSpendTooltip', (event, payload) => {

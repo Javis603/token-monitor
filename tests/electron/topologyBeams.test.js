@@ -77,6 +77,7 @@ test('renderer sleeps between pulses instead of repainting an empty canvas', asy
   await new Promise((resolve) => setTimeout(resolve, 650));
   assert.equal(requested, 3);
   renderer.destroy();
+  assert.deepEqual([canvas.width, canvas.height], [0, 0], 'a hidden Live Flow holds no bitmap');
 });
 
 test('updating edges during an idle-gap sleep cancels the stale timer and wakes immediately', () => {

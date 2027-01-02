@@ -11,7 +11,7 @@ mod refresh;
 mod self_hosted;
 
 use custom::CustomPricing;
-use lookup::{compute_cost, LookupResult, PricingLookup, ResolutionEvidence, ResolutionKind};
+use lookup::{LookupResult, PricingLookup, ResolutionEvidence, ResolutionKind};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
@@ -784,15 +784,13 @@ impl PricingService {
         if !result.pricing.covers_usage(usage) {
             return None;
         }
-        Some(compute_cost(
-            &result.pricing,
-            usage.input,
-            usage.output,
-            usage.cache_read,
-            usage.cache_write,
-            usage.cache_write_1h,
-            usage.reasoning,
-        ))
+        // A row can opt in to request-wide 272K rates, so price it the same way
+        // as an estimate instead of reading its base rates directly.
+        Some(if context.multi_call_aggregate {
+            lookup::compute_cost_for_multi_call_aggregate(&result, context.upstream_hint, usage)
+        } else {
+            lookup::compute_cost_for_lookup(&result, context.upstream_hint, usage)
+        })
     }
 
     pub fn covers_usage_with_provider(
@@ -861,17 +859,7 @@ impl PricingService {
             };
         };
         let effective_multiplier = context.multiplier(&selected);
-        let base_cost = if selected.source == "Custom" {
-            compute_cost(
-                &selected.pricing,
-                usage.input,
-                usage.output,
-                usage.cache_read,
-                usage.cache_write,
-                usage.cache_write_1h,
-                usage.reasoning,
-            )
-        } else if context.multi_call_aggregate {
+        let base_cost = if context.multi_call_aggregate {
             lookup::compute_cost_for_multi_call_aggregate(&selected, context.upstream_hint, usage)
         } else {
             lookup::compute_cost_for_lookup(&selected, context.upstream_hint, usage)
@@ -887,10 +875,18 @@ impl PricingService {
     }
 
     pub fn estimate_message(&self, message: &crate::UnifiedMessage) -> PricingEstimate {
-        let mut estimate = self.estimate_context(&message.pricing_context(), &message.tokens);
+        let estimate = self.estimate_before_reconciliation(message);
         if !message.has_authoritative_cost() && message.tokens.total() > 0 && !estimate.coverage {
             warn_incomplete_pricing(&message.model_id);
         }
+        estimate
+    }
+
+    pub(crate) fn estimate_before_reconciliation(
+        &self,
+        message: &crate::UnifiedMessage,
+    ) -> PricingEstimate {
+        let mut estimate = self.estimate_context(&message.pricing_context(), &message.tokens);
         if !estimate
             .selected
             .as_ref()
@@ -937,6 +933,7 @@ impl PricingService {
                 .map(|row| row.uncovered_buckets(&message.tokens))
                 .unwrap_or_default()
         };
+        let pricing_policy = selected.and_then(|row| row.evidence.custom_pricing_policy);
         PricingExplanation {
             client: message.client.to_string(),
             model_id: message.model_id.to_string(),
@@ -966,7 +963,19 @@ impl PricingService {
             matched_provider_id: selected.and_then(|row| row.matched_provider_id.clone()),
             normalized: selected.is_some_and(|row| row.evidence.normalized),
             alias_applied: selected.is_some_and(|row| row.evidence.alias_applied),
-            rate_basis: if authoritative { "reported" } else { "base" },
+            pricing_policy,
+            rate_basis: if authoritative {
+                "reported"
+            } else if pricing_policy == Some(custom::CustomPricingPolicy::FullRequest272k)
+                && lookup::above_full_request_272k(
+                    &message.tokens,
+                    message.pricing_context().multi_call_aggregate,
+                )
+            {
+                "above_272k_tokens"
+            } else {
+                "base"
+            },
             effective_multiplier: if authoritative {
                 1.0
             } else {
@@ -1007,6 +1016,7 @@ impl PricingService {
             matched_provider_id: result.matched_provider_id.map(str::to_string),
             evidence: ResolutionEvidence {
                 kind: ResolutionKind::Custom,
+                custom_pricing_policy: result.pricing_policy,
                 candidate_count: 1,
                 price_consensus: true,
                 exact_model_identity: true,
@@ -3944,6 +3954,8 @@ pub struct PricingExplanation {
     pub matched_provider_id: Option<String>,
     pub normalized: bool,
     pub alias_applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing_policy: Option<custom::CustomPricingPolicy>,
     pub rate_basis: &'static str,
     pub effective_multiplier: f64,
     pub final_estimate: f64,

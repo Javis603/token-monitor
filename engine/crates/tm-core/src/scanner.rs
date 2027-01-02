@@ -976,7 +976,8 @@ fn scan_directory_entries(root: &str, pattern: &str) -> Vec<DiscoveredFile> {
                 // config directory (`~/.sable` or `$SABLE_HOME`). Requiring
                 // the direct parent keeps copies nested under session or
                 // backup directories out of the scan; the parser dedupes by
-                // event id across any copies that do get scanned.
+                // event id across any copies that do get scanned. Code AF's
+                // root already includes `v3`, so the same rule applies.
                 "usage.jsonl" => {
                     file_name == "usage.jsonl"
                         && (e.depth() == 0 || path.parent() == Some(Path::new(root)))

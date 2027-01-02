@@ -18,12 +18,13 @@ function configuredUpdater({ platform = 'win32', isPackaged = true, env = {}, ex
     app: { isPackaged },
     process: { platform, env, execPath },
     path: platform === 'win32' ? path.win32 : path.posix,
-    autoUpdater: updater,
+    autoUpdater: null,
     appUpdateInstallSupport,
     appUpdateNativeConfigured: false,
-    require: () => ({ autoUpdater: new EventEmitter() }),
+    require: (id) => ({ autoUpdater: id === 'electron-updater' ? updater : new EventEmitter() }),
     observeUpdateInstallHandoff: () => true,
-    console: { log() {} }
+    installUpdateMirrorExecutor() {},
+    console: { log() {}, warn() {} }
   });
   vm.runInContext(`${configure}\nconfigureNativeAppUpdater();`, context);
   return updater;

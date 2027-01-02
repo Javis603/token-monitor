@@ -1190,7 +1190,6 @@ test('dashboard motion is data-scoped and respects reduced-motion preferences', 
   assert.match(js, /function animateBarGeometry/);
   assert.match(js, /function animateCandles/);
   assert.match(js, /function animateHeatmapEntry/);
-  assert.match(js, /document\.hasFocus\(\)/);
   assert.match(js, /\.bar-stack\[data-motion-key\]/);
   assert.match(js, /is-motion-pending/);
   assert.doesNotMatch(js, /function animateValue/);
@@ -5580,6 +5579,43 @@ test('reduced motion reveals mounted heatmap cells and invalidates the pending f
   assert.deepEqual([...cellAttributes], ['data-d']);
   assert.equal(classes.has('is-motion-pending'), false);
   assert.equal(context.heatmapMotionGeneration, 2);
+});
+
+test('the heatmap entry waits for the Dashboard to be ready, then plays by week without keyboard focus', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const timers = [];
+  const delays = [];
+  const classes = new Set();
+  const columns = Array.from({ length: 3 }, () => ({
+    animate: (_frames, options) => {
+      delays.push(options.delay);
+      return { finished: new Promise(() => {}) };
+    }
+  }));
+  const context = {
+    state: { tab: 'activity', stageView: '2d', motion: 'entry' },
+    dashboardReady: false, refreshRunning: false, heatmapMotionGeneration: 0,
+    HEATMAP_MOTION_MS: 720, HEAT_CELL_MOTION_MS: 280,
+    document: { hidden: false, hasFocus: () => false },
+    window: { addEventListener() {} },
+    prefersReducedMotion: () => false,
+    requestAnimationFrame: callback => callback(),
+    setTimeout: callback => timers.push(callback),
+    els: { heatmap: {
+      classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name) },
+      querySelectorAll: selector => selector === '.heat-base-layer .heat-column' ? columns : []
+    } }
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function animateHeatmapEntry('), js.indexOf('function animateSectionReveal(')), context);
+
+  context.animateHeatmapEntry();
+  assert.deepEqual(delays, [], 'the document reports visible before the window is shown');
+  assert.equal(classes.has('is-motion-pending'), true);
+
+  context.dashboardReady = true;
+  timers.shift()();
+  assert.deepEqual(delays, [0, 220, 440], 'weeks fade in from oldest to newest');
+  assert.equal(classes.has('is-motion-pending'), false, 'a visible heatmap never stays transparent');
 });
 
 test('Dashboard date labels format UTC calendar keys independently of the desktop timezone', () => {

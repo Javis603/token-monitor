@@ -9,9 +9,10 @@ const legacyList = require('../../src/electron/renderer/limits/legacyAccountList
 const accountShellApi = require('../../src/electron/renderer/limits/accountShell');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
 const { createAccountControl } = require('../../src/electron/renderer/limits/accountControl');
+const { translate } = require('../../src/electron/renderer/i18n');
 const renderer = path.resolve(__dirname, '../../src/electron/renderer');
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function harness(provider, overrides = {}, context = {}, localReadings = [], statusReaders = {}) {
+function harness(provider, overrides = {}, context = {}, localReadings = [], hostOverrides = {}) {
   const document = createDocument();
   const source = fs.readFileSync(path.join(renderer, `limits/providerOwners/${provider}.js`), 'utf8');
   const nodes = {};
@@ -47,7 +48,7 @@ function harness(provider, overrides = {}, context = {}, localReadings = [], sta
     t: (key, params) => key === 'settings.slots.add' ? `＋ Add ${params.provider} account` : key === 'settings.slots.connectedCount' ? `${params.linked}/${params.total}` : key,
     window: { TokenMonitorLegacyAccountList: legacyList, tokenMonitor: { [provider]: api } },
     isSettingsSurfaceVisible: () => true, localProviderStatuses: () => localReadings,
-    strictLocalProviderStatuses: () => localReadings, ...statusReaders, limitProviderEnabled: () => true,
+    strictLocalProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
     accountShellApi, setCursorStatusText(element, text) { element.textContent = text; }, setCursorCheckboxesEnabled() {}, setSettingsSectionExpanded() {}, accountShellErrors: {},
     accountIdentityApi, getActiveAccount: () => activeAccount,
     accountControl: createAccountControl({
@@ -62,6 +63,7 @@ function harness(provider, overrides = {}, context = {}, localReadings = [], sta
     setAccountGroupExpanded() {}, setAccountPanelMessage() {}, encodeURIComponent,
     renderExternalProviderStatus() { owner.renderClaudeWebAccounts(); }, refreshStats: async () => {},
     limitProviderPresentationApi: { limitProviderSettingsRecord: () => null },
+    ...hostOverrides,
   };
   owner = require(path.join(renderer, `limits/providerOwners/${provider}`)).create(host);
   const render = { codex: 'renderCodexAccounts', claude: 'renderClaudeWebAccounts', cursor: 'renderCursorStatus', antigravity: 'renderAntigravityStatus',
@@ -434,7 +436,7 @@ test('a pending third-party save preserves changes in the relocated editor', asy
 test('Cursor discovery response cannot replace a newer successful manual login', async () => {
   let finish;
   const h = harness('cursor', { status: () => new Promise(resolve => { finish = resolve; }), loginManual: async () => ({ ok: true, status: { accounts: [{ id: 'fresh', accountKey: 'fresh' }] } }) });
-  h.owner.setup();
+  h.owner.start(); h.owner.setup();
   h.nodes.cursorManualInput.value = 'new-login';
   await h.nodes.cursorManualSubmit.click();
   finish({ accounts: [{ id: 'stale', accountKey: 'stale' }] }); await flush();
@@ -502,6 +504,7 @@ test('Antigravity uses the shared Add button for isolated CLI login and keeps li
         accountEmail: 'bob@example.test', enabled: true }], activeId: null };
     }
   });
+  h.owner.start();
   h.owner.setup();
   await flush();
   for (const mode of [undefined, 'cli', 'auto', 'oauth']) {
@@ -547,6 +550,7 @@ test('Antigravity offers the CLI sign-in address only while that sign-in runs', 
   const copied = [];
   h.bridge.openExternal = async url => { opened.push(url); return { ok: false }; };
   h.host.copyToClipboard = url => copied.push(url);
+  h.owner.start();
   h.owner.setup();
   await flush();
   const actions = h.nodes.antigravityLoginUrlActions;
@@ -579,6 +583,7 @@ test('Antigravity ignores a browser failure from an earlier CLI sign-in', async 
     addCliAccount: () => new Promise(resolve => { finish = resolve; })
   });
   h.bridge.openExternal = () => new Promise(resolve => { failOpen = () => resolve({ ok: false }); });
+  h.owner.start();
   h.owner.setup();
   await flush();
   const first = h.add().click();
@@ -650,6 +655,7 @@ test('Antigravity follows a CLI switch made from the tray, Edge Dock or Notch', 
     cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice' }),
     onCliAccounts(handler) { notify = handler; }
   });
+  h.owner.start();
   h.owner.setup();
   h.owner.setAntigravityAccountExpanded(true);
   await flush();
@@ -806,7 +812,7 @@ test('Codex cancelled add result clears progress before a delayed cancel reply',
 
 test('Cursor initial discovery failure keeps the shared manual-login footer reachable', async () => {
   const h = harness('cursor', { status: async () => { throw new Error('discovery unavailable'); } });
-  h.owner.setup(); await flush();
+  h.owner.start(); h.owner.setup(); await flush();
   assert.ok(h.add());
   assert.equal(h.add().disabled, false);
   await h.add().click();
@@ -931,7 +937,7 @@ test('Codex settings switch the chosen workspace and preserve the active account
 test('Cursor shows the encrypted-storage hint instead of the desktop fallback only while storage is encrypted', async () => {
   let discoveryNotice = 'encrypted-storage';
   const h = harness('cursor', { status: async () => ({ accounts: [], discoveryNotice }) });
-  h.owner.setup();
+  h.owner.start(); h.owner.setup();
   await flush();
   const { cursorDiscoveryNotice: hint, cursorCookieMissing: fallback } = h.nodes;
   assert.equal(hint.classList.contains('hidden'), false);
@@ -942,22 +948,43 @@ test('Cursor shows the encrypted-storage hint instead of the desktop fallback on
   assert.equal(fallback.classList.contains('hidden'), false);
 });
 
-test('Cursor shows Keychain opt-in only for macOS and a cookie hint elsewhere', async () => {
+test('Cursor binds the Windows desktop import switch when Settings mounts and shows the browser hint on unsupported platforms', async () => {
   let enabled = false;
   let available = true;
+  let fail = true;
   const changes = [];
   const h = harness('cursor', {
+    isKeychainEnabled: async () => enabled,
     status: async () => ({ accounts: [], keychainAvailable: available, keychainEnabled: enabled,
       discoveryNotice: enabled ? '' : 'encrypted-storage' }),
-    setKeychainEnabled: async value => { changes.push(value); enabled = value; return { ok: true }; }
+    setKeychainEnabled: async value => {
+      if (fail) return { ok: false };
+      changes.push(value);
+      enabled = value;
+      return { ok: true };
+    }
+  }, {}, [], {
+    t: (key, params) => translate('en', key, params, 'win32'),
+    setAccountShellError(id, message) { h.host.accountShellErrors[id] = message; }
   });
-  h.owner.setup();
+  const { getElementById } = h.document;
+  h.document.getElementById = () => null;
+  h.owner.start();
   await flush();
   const { cursorKeychainInput: input, cursorKeychainRow: row, cursorDiscoveryNotice: notice } = h.nodes;
+  assert.equal(input.listeners.change, undefined);
+  h.document.getElementById = getElementById;
+  h.owner.setup();
+  h.owner.renderCursorStatus();
   assert.equal(row.classList.contains('hidden'), false);
   assert.equal(input.checked, false);
   assert.equal(notice.classList.contains('hidden'), true);
   assert.deepEqual(changes, []);
+  input.checked = true;
+  await input.listeners.change({ target: input });
+  assert.equal(input.checked, false);
+  assert.equal(h.nodes.cursorErrorMessage.textContent, translate('en', 'settings.cursor.keychainFailed', {}, 'win32'));
+  fail = false;
   for (const value of [true, false]) {
     input.checked = value;
     await input.listeners.change({ target: input });
@@ -1015,7 +1042,7 @@ test(`Cursor allows revoking Keychain during ${startup ? 'startup' : 'expansion'
     setKeychainEnabled: async value => { changes.push(value); return { ok: true }; }
   });
   if (startup) h.owner.state.cursorAccount.status = null;
-  h.owner.setup();
+  h.owner.start(); h.owner.setup();
   await flush();
   initial = false;
   const { cursorKeychainInput: input, cursorSettingsToggle: toggle } = h.nodes;
@@ -1040,6 +1067,19 @@ test(`Cursor allows revoking Keychain during ${startup ? 'startup' : 'expansion'
 });
 }
 
+test('Cursor discovers the desktop login at startup, before Settings binds its controls', async () => {
+  const requests = [];
+  const h = harness('cursor', { status: async options => { requests.push(options); return { accounts: [{ id: 'desktop', accountKey: 'desktop' }] }; } });
+  const { getElementById } = h.document;
+  h.document.getElementById = () => null;
+  h.owner.start(); await flush();
+  assert.deepEqual(requests, [{ force: false, discover: true }]);
+  h.document.getElementById = getElementById;
+  h.owner.setup(); await flush();
+  assert.equal(requests.length, 1);
+  assert.equal(h.owner.state.cursorAccount.status.accounts[0].id, 'desktop');
+});
+
 test('Cursor refreshes the switch after a worker-triggered denial without rediscovery', async () => {
   let notify;
   const requests = [];
@@ -1051,7 +1091,7 @@ test('Cursor refreshes the switch after a worker-triggered denial without redisc
         discoveryNotice: 'encrypted-storage' };
     }
   });
-  h.owner.setup();
+  h.owner.start(); h.owner.setup();
   await flush();
   const input = h.nodes.cursorKeychainInput;
   assert.equal(input.checked, true);

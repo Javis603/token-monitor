@@ -137,16 +137,14 @@ impl IndexedEntry {
 
     pub(super) fn read_payload(&self, shard: &Path) -> Option<CachedSourceEntry> {
         let bytes = read_slice(shard, self.offset, self.len)?;
-        let (mut entry, ids): (CachedSourceEntry, Vec<Option<String>>) = bincode::options()
+        let (mut entry, responses): CodexWireEntry = bincode::options()
             .with_limit(self.len)
             .deserialize(&bytes)
             .ok()?;
-        if ids.len() != entry.messages.len() {
+        if responses.len() != entry.messages.len() {
             return None;
         }
-        for (message, id) in entry.messages.iter_mut().zip(ids) {
-            message.codex_response_id = id;
-        }
+        restore_codex_responses(&mut entry, responses);
         (entry.path == self.path
             && entry.fingerprint == self.fingerprint
             && entry.matches_identity(CacheIdentity::for_client(ClientId::Codex)))
@@ -188,12 +186,9 @@ pub(super) fn encode(
     let mut index = Vec::with_capacity(entries.len());
 
     for entry in entries {
-        let ids: Vec<_> = entry
-            .messages
-            .iter()
-            .map(|message| message.codex_response_id.as_deref())
-            .collect();
-        let len = bincode::options().serialized_size(&(entry, ids)).ok()?;
+        let len = bincode::options()
+            .serialized_size(&(entry, codex_responses(entry)))
+            .ok()?;
         let (summary_offset, summary_len) = if let Some(history) = CodexHistory::from_entry(entry) {
             let start_len = out.len() as u64;
             let remaining = max_trailing.checked_sub(start_len)?;

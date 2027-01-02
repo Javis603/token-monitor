@@ -163,7 +163,7 @@ function refreshReadings() {
       accounts.push(row);
       continue;
     }
-    // In CLI only, Remove never reaches the linked OAuth account behind a shared row.
+    // In CLI mode, Remove never reaches the linked OAuth account behind a shared row.
     if (row.source === 'saved-cli' && isCliOnly()) {
       accounts[index] = row;
       continue;
@@ -235,6 +235,36 @@ async function startAntigravityLogin() {
   renderAntigravityStatus();
 
 }
+// Account data other views read. Runs at startup; setup binds Settings later.
+function start() {
+  if (!window.tokenMonitor.antigravity) return;
+  window.tokenMonitor.antigravity.onAccounts((accounts) => {
+    state.settings.antigravityManagedAccounts = accounts || [];
+    renderAntigravityStatus();
+  });
+  window.tokenMonitor.antigravity.accounts().then((accounts) => {
+    state.settings.antigravityManagedAccounts = accounts || [];
+    renderAntigravityStatus();
+  }).catch(() => {});
+  document.defaultView?.addEventListener('focus', () => {
+    if (host.limitsVisible?.()) void refreshCliAccounts(true);
+    if (isSettingsSurfaceVisible() && state.antigravityAccountExpanded && !cliPending && !cliSigningIn) void refreshCliAccounts();
+  });
+  void refreshCliAccounts(true);
+  // The tray, Edge Dock and Notch switch accounts too.
+  window.tokenMonitor.antigravity.onCliAccounts?.(next => {
+    ++cliRequest;
+    cliStorageError = false;
+    cli = next;
+    renderAntigravityStatus();
+    host.renderLimits?.();
+  });
+  window.tokenMonitor.antigravity.onCliLoginUrl?.(url => {
+    if (!cliSigningIn) return;
+    cliLoginUrl = url;
+    renderAntigravityStatus();
+  });
+}
 function setup() {
   const antigravityToggle = document.getElementById('antigravitySettingsToggle');
   if (antigravityToggle && window.tokenMonitor.antigravity) {
@@ -243,33 +273,6 @@ function setup() {
     });
     setAntigravityAccountExpanded(false);
     renderAntigravityStatus();
-
-    window.tokenMonitor.antigravity.onAccounts((accounts) => {
-      state.settings.antigravityManagedAccounts = accounts || [];
-      renderAntigravityStatus();
-    });
-    window.tokenMonitor.antigravity.accounts().then((accounts) => {
-      state.settings.antigravityManagedAccounts = accounts || [];
-      renderAntigravityStatus();
-    }).catch(() => {});
-    document.defaultView?.addEventListener('focus', () => {
-      if (host.limitsVisible?.()) void refreshCliAccounts(true);
-      if (isSettingsSurfaceVisible() && state.antigravityAccountExpanded && !cliPending && !cliSigningIn) void refreshCliAccounts();
-    });
-    void refreshCliAccounts(true);
-    // The tray, Edge Dock and Notch switch accounts too.
-    window.tokenMonitor.antigravity.onCliAccounts?.(next => {
-      ++cliRequest;
-      cliStorageError = false;
-      cli = next;
-      renderAntigravityStatus();
-      host.renderLimits?.();
-    });
-    window.tokenMonitor.antigravity.onCliLoginUrl?.(url => {
-      if (!cliSigningIn) return;
-      cliLoginUrl = url;
-      renderAntigravityStatus();
-    });
     document.getElementById('antigravityOpenLoginUrlButton').addEventListener('click', async () => {
       const url = cliLoginUrl;
       const result = await window.tokenMonitor.openExternal(url);
@@ -291,5 +294,5 @@ function setup() {
 
 
 }
- return { state, refreshCliAccounts, switchCli, get cli() { return cli; }, setAntigravityAccountExpanded, renderAntigravityStatus, refreshReadings, startAntigravityLogin, setup };
+ return { state, refreshCliAccounts, switchCli, get cli() { return cli; }, setAntigravityAccountExpanded, renderAntigravityStatus, refreshReadings, startAntigravityLogin, start, setup };
 });

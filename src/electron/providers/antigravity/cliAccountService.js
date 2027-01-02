@@ -3,7 +3,7 @@
 
 const path = require('node:path');
 const { accountId, isolatedEnvironment } = require('./cliHomes');
-const { findAgy, readAntigravityCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
+const { findAgy, readAntigravityCliQuota, readLiveCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
 const { accountKey } = require('../../../shared/providers/antigravity/oauth');
 const { credentialError, createCliCredentialStore, parseCliCredential } = require('./cliCredentials');
 
@@ -155,7 +155,7 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
     const shared = { ...deps, env, resolveLimitsCliEnv: undefined, capabilities: { signal: deps.signal } };
     const live = await loginStore.read().catch(() => null);
     const pending = live?.contents === null ? null
-      : probe(deps.signal, signal => readAntigravityCliQuota({ ...shared, signal }));
+      : probe(deps.signal, signal => readLiveCliQuota({ ...shared, signal }));
     pending?.catch(() => {});
     let email = parseCliCredential(live?.contents)?.email;
     if (pending && !email) {
@@ -201,7 +201,7 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
       // Without the saved list the live CLI can still be read.
       if (includeSaved) try { accounts = enabledEmails(); } catch { /* live only */ }
       if (accounts.length) return readProfiles(deps, accounts);
-      return probe(deps.signal, signal => readAntigravityCliQuota({ ...deps, signal }));
+      return probe(deps.signal, signal => readLiveCliQuota({ ...deps, signal }));
     },
     async state(savedOnly = false) {
       try {

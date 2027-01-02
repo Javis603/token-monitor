@@ -215,3 +215,75 @@ test('installUpdateMirrorExecutor mirrors request, download and downloadToBuffer
   });
   assert.equal(directReq, 'ok:github.com/Javis603/token-monitor/releases/latest');
 });
+
+test('checkLatestRelease completes direct fallback even if onMirrorFallback throws', async () => {
+  const { checkLatestRelease } = require('../../src/shared/appUpdater');
+  const seen = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    seen.push(String(url));
+    if (String(url).startsWith('https://gh-proxy.com/')) {
+      throw new Error('mirror down');
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          tag_name: 'v0.120.0',
+          html_url: 'https://github.com/Javis603/token-monitor/releases/tag/v0.120.0',
+          name: 'v0.120.0',
+          body: 'Notes',
+          published_at: '2027-01-01T00:00:00Z'
+        };
+      }
+    };
+  };
+  try {
+    const result = await checkLatestRelease('0.118.0', {
+      mirrorUrl: 'https://gh-proxy.com/',
+      onMirrorFallback() { throw new Error('logger boom'); }
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.newer, true);
+    assert.equal(result.mirrorFallback, true);
+    assert.equal(seen.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('main.js retries mixed mirror failures directly and shares fallback helper with pre-download check', async () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  assert.match(main, /async function downloadAndPrepareAppUpdate[\s\S]*?runNativeUpdateCheckWithMirrorFallback\(mirrorUrl\)/);
+  const start = main.indexOf('async function runNativeUpdateCheckWithMirrorFallback(mirrorUrl) {');
+  const end = main.indexOf('async function installDownloadedAppUpdate() {');
+  const fnSource = main.slice(start, end);
+  let calls = 0;
+  const bypassStates = [];
+  const context = vm.createContext({
+    activeUpdateMirrorOp: null,
+    console: { warn() {} },
+    autoUpdater: {
+      async checkForUpdates() {
+        calls += 1;
+        bypassStates.push(context.activeUpdateMirrorOp.bypass);
+        if (calls === 1) {
+          // Simulate an earlier request fallback before a later 200 HTML parse failure.
+          context.activeUpdateMirrorOp.fallback = true;
+          throw new Error('Unexpected token < in JSON');
+        }
+        return { updateInfo: { version: '0.120.0' } };
+      }
+    }
+  });
+  vm.runInContext(fnSource, context);
+  const res = await context.runNativeUpdateCheckWithMirrorFallback('https://gh-proxy.com/');
+  assert.equal(res.mirrorFallback, true);
+  assert.deepEqual(res.result, { updateInfo: { version: '0.120.0' } });
+  assert.deepEqual(bypassStates, [false, true]);
+  assert.equal(context.activeUpdateMirrorOp, null);
+});

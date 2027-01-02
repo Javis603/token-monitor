@@ -2394,17 +2394,19 @@ test('period cells keep rows beyond the six-row card viewport', () => {
   ]);
 });
 
-test('period cards expose an accessible tools and models switch', () => {
+test('period and Fleet cards use the shared accessible view switch', () => {
   const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const switcher = dock.slice(dock.indexOf('function cardViewSwitcher('), dock.indexOf('function statCard('));
   const card = dock.slice(dock.indexOf('function statCard('), dock.indexOf('function sessionsCard('));
-  assert.match(card, /for \(const mode of \['tools', 'models'\]\)/);
-  assert.match(card, /button\.setAttribute\('aria-pressed', String\(breakdownMode === mode\)\)/);
+  assert.match(card, /cardViewSwitcher\('breakdownMode',[^\n]+\n\s+\['tools',[^\n]+\n\s+\['models',/);
+  assert.match(card, /cardViewSwitcher\('fleetLayout',[^\n]+\n\s+\['compact',[^\n]+\n\s+\['detailed',/);
+  assert.match(switcher, /option\.setAttribute\('aria-pressed', String\(active\)\)/);
   // The card is rebuilt on every repaint, so a click-only listener loses the
   // activation when a rebuild lands between press and release. The switch goes
   // through the shared press-activation helper instead.
-  assert.match(card, /activateOnPress\(button, \(\) => \{/);
-  assert.doesNotMatch(card, /button\.addEventListener\('click'/);
-  assert.match(card, /state\.breakdownMode = mode;\s+renderBubble\(state\.payload\);/);
+  assert.match(switcher, /activateOnPress\(option, \(\) => \{/);
+  assert.doesNotMatch(switcher, /option\.addEventListener\('click'/);
+  assert.match(switcher, /state\[stateKey\] = value;\s+renderBubble\(state\.payload\);/);
   assert.match(card, /modelVendorFor\(model\.model\) \|\| 'token-monitor'/);
   assert.match(card, /t\('dashboard\.tooltip\.unclassified'\)/);
   assert.doesNotMatch(card, /edgeDock\.more(?:Models|Clients)/);
@@ -4363,4 +4365,310 @@ test('a remotely delegated session folds into its parent row, which keeps the de
   assert.equal(rows[0].totalTokens, 20);
   assert.equal(rows[0].remoteDevice, undefined);
   assert.equal(rows[0].groupRows[1].remoteDevice?.deviceId, 'pc');
+});
+
+test('in-card view switches and session family toggles reuse card motion and spring sizing', async () => {
+  const { Element } = require('../helpers/notchPanel');
+  const domReconcile = require('../../src/electron/renderer/domReconcile');
+  class MotionElement extends Element {
+    get open() { return Object.hasOwn(this.attributes, 'open'); }
+    set open(value) {
+      if (value) this.setAttribute('open', '');
+      else this.removeAttribute('open');
+    }
+    get isConnected() {
+      let cur = this;
+      while (cur.parentNode) cur = cur.parentNode;
+      return cur === root;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    querySelectorAll(selector) {
+      const selectors = selector.split(',').map(s => s.trim());
+      const matches = (node, sel) => {
+        if (sel === 'details.edge-dock-session-family[data-key]') {
+          return node.localName === 'details' && node.classList.contains('edge-dock-session-family') && node.dataset.key !== undefined;
+        }
+        if (sel === '[id]') return node.getAttribute('id') !== null;
+        if (sel === 'system-meter') return node.localName === 'system-meter';
+        if (sel.startsWith('.')) return node.classList.contains(sel.slice(1));
+        return false;
+      };
+      const out = [];
+      const walk = node => {
+        for (const child of node.children) {
+          if (selectors.some(sel => matches(child, sel))) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+    cloneNode(deep) {
+      const clone = new MotionElement(this.localName, this.ownerDocument);
+      clone.className = this.className;
+      Object.assign(clone.dataset, this.dataset);
+      for (const [name, value] of Object.entries(this.attributes)) {
+        if (name !== 'class' && !name.startsWith('data-')) clone.setAttribute(name, value);
+      }
+      for (const key of this.style) clone.style.setProperty(key, this.style.getPropertyValue(key));
+      clone.value = this.value;
+      clone._height = this._height;
+      clone._top = this._top;
+      clone._left = this._left;
+      clone._width = this._width;
+      if (deep) clone.append(...this.children.map(child => child.cloneNode(true)));
+      return clone;
+    }
+    getBoundingClientRect() {
+      if (this._height !== undefined) return { top: this._top || 0, left: this._left || 0, width: this._width || 252, height: this._height };
+      let sum = 0;
+      for (const child of this.children) {
+        if (child.style?.position === 'absolute') continue;
+        if (this.localName === 'details' && !this.open && child.localName !== 'summary') continue;
+        sum += child.getBoundingClientRect().height;
+      }
+      return { top: this._top || 0, left: this._left || 0, width: this._width || 252, height: sum };
+    }
+    animate(frames, options) {
+      let resolveFinish, rejectFinish;
+      const finished = new Promise((resolve, reject) => { resolveFinish = resolve; rejectFinish = reject; });
+      finished.catch(() => {});
+      const animation = {
+        frames, options, finished, cancelled: false,
+        finish() { resolveFinish(); },
+        cancel() { this.cancelled = true; rejectFinish(new Error('cancelled')); }
+      };
+      // Apply initial animated height so settledDelta observes frame-0 geometry.
+      if (frames?.[0]?.height !== undefined) this._height = parseFloat(frames[0].height);
+      (this.animations ||= []).push(animation);
+      return animation;
+    }
+  }
+
+  let root;
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const motionSource = dock.slice(dock.indexOf('// In-card transitions'), dock.indexOf('const dockHistory ='));
+  const renderSource = dock.slice(dock.indexOf('const bubbleLayout ='), dock.indexOf('const bubbleSizeObserver ='));
+  const commitSource = dock.slice(dock.indexOf('function commitCard('), dock.indexOf('// The period card'));
+
+  function setup(platform, reduced = false) {
+    const document = { createElement: tag => new MotionElement(tag, document) };
+    const el = (tag, className, text) => {
+      const node = document.createElement(tag);
+      node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    root = el('main', '');
+    const contentLayer = el('div', ''), stagingLayer = el('div', '');
+    root.append(contentLayer, stagingLayer);
+    const reports = [], switches = [];
+    const expandedSessionGroups = new Set();
+    const state = { payload: null, breakdownMode: 'tools' };
+    const buildStatCard = (cell) => {
+      const card = el('section', 'edge-dock-card');
+      if (cell.metric === 'sessions') {
+        const list = el('div', 'edge-dock-session-list');
+        for (const item of cell.sessions) {
+          const family = el('details', 'edge-dock-session-family');
+          family.dataset.key = item.key;
+          family.open = expandedSessionGroups.has(`sessions|${item.key}`);
+          const summary = el('summary', 'edge-dock-session', item.key);
+          summary._height = 40;
+          family.append(summary);
+          if (family.open) {
+            const nested = el('div', 'edge-dock-sessions is-plain');
+            nested._height = item.nestedHeight;
+            family.append(nested);
+          }
+          list.append(family);
+        }
+        card.append(list);
+        return card;
+      }
+      card.dataset.viewMode = state.breakdownMode;
+      const head = el('header', 'edge-dock-card-head is-breakdown');
+      head._height = 30;
+      const body = el('div', 'edge-dock-accounts edge-dock-clients');
+      body.dataset.domKind = state.breakdownMode;
+      body._top = 40;
+      body._left = 14;
+      body._width = 252;
+      body._height = state.breakdownMode === 'models' ? cell.modelsHeight : cell.toolsHeight;
+      card.append(head, body);
+      return card;
+    };
+    const api = Function('deps', `
+      const window = { TokenMonitorCardLayout: deps.cardLayoutApi, TokenMonitorDomReconcile: deps.domReconcile };
+      const { document, el, root, contentLayer, stagingLayer, bridge, state, expandedSessionGroups, buildStatCard } = deps;
+      const surface = 'bubble';
+      const HISTORY_MOTION = { duration: 260, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
+      const historyMotions = new Set();
+      const dockHistory = null;
+      const prefersReducedMotion = () => deps.reduced();
+      const sessionGroupExpansionKey = key => \`\${state.payload?.cell?.id || ''}|\${key}\`;
+      const overflowText = { refresh() {} };
+      const cardResetAnimator = { capture() {}, animate() {} };
+      const pendingResetSnapshots = new WeakMap();
+      const cardDom = deps.domReconcile.create();
+      const clearCardSwitch = () => {};
+      const captureCardSwitch = (_prev, same) => { deps.switches.push(same); return null; };
+      const animateCardSwitch = () => {};
+      const animateSessionActivity = () => {};
+      const requestAnimationFrame = () => {};
+      const fitCardTotal = () => {}, clampBreakdownList = () => {}, reserveAccountHeight = () => {};
+      const pluginContent = null, bubbleSizeObserver = null, detachedSpendTooltip = null;
+      let observedResizableCard = null;
+      const providerCard = buildStatCard, statCard = buildStatCard;
+      ${motionSource}
+      ${commitSource}
+      ${renderSource}
+      return { renderBubble, cardInnerMotion };
+    `)({
+      cardLayoutApi, domReconcile, document, el, root, contentLayer, stagingLayer, state, expandedSessionGroups,
+      buildStatCard, switches, reduced: () => reduced,
+      bridge: { reportBubbleSize: (cellId, height, anchored, animating) => reports.push({ cellId, height, anchored, animating }) }
+    });
+    return { ...api, contentLayer, state, reports, switches, expandedSessionGroups };
+  }
+
+  // 1. View switch (Tools -> Models -> Tools) keeps card shell in place, animates body + spring sizing.
+  for (const platform of ['darwin', 'win32']) {
+    const env = setup(platform);
+    const today = { id: 'today', kind: 'stat', metric: 'today', toolsHeight: 160, modelsHeight: 260 };
+    env.state.payload = { side: 'right', platform, cell: today, reveal: 1, placed: { cellId: 'today', height: 190 } };
+    env.renderBubble(env.state.payload);
+    const cardNode = env.contentLayer.children[0];
+    const headNode = cardNode.children[0];
+    env.reports.length = 0;
+
+    env.state.breakdownMode = 'models';
+    env.renderBubble(env.state.payload);
+    assert.equal(env.contentLayer.children[0], cardNode, 'view switch reconciles the card shell in place');
+    assert.equal(cardNode.children[0], headNode, 'header and switcher stay mounted across view switches');
+    const incoming = cardNode.querySelector('.edge-dock-clients');
+    assert.equal(incoming.animations.length, 1);
+    assert.deepEqual(incoming.animations[0].frames, [{ opacity: 0 }, { opacity: 1 }]);
+    const ghosts = cardNode.children.filter(node => node.getAttribute('aria-hidden') === 'true');
+    if (platform === 'win32') assert.equal(ghosts.length, 0, 'Windows skips outgoing view clones');
+    else {
+      assert.equal(ghosts.length, 1, 'macOS crossfades the outgoing view body');
+      assert.deepEqual(ghosts[0].animations[0].frames, [{ opacity: '1' }, { opacity: 0 }]);
+    }
+    assert.deepEqual(env.reports, [{ cellId: 'today', height: 290, anchored: true, animating: true }]);
+
+    // ACK keeps any active ghost attached and avoids a second size report.
+    env.state.payload = { ...env.state.payload, placed: { cellId: 'today', height: 290, historyAnchor: 190 } };
+    env.renderBubble(env.state.payload);
+    assert.equal(env.reports.length, 1);
+    if (platform === 'darwin') {
+      ghosts[0].animations[0].finish();
+      await Promise.resolve();
+      assert.equal(cardNode.children.filter(node => node.getAttribute('aria-hidden') === 'true').length, 0);
+    }
+
+    // Switching back crossfades cleanly while staying anchored.
+    env.state.breakdownMode = 'tools';
+    env.renderBubble(env.state.payload);
+    assert.deepEqual(cardNode.querySelector('.edge-dock-clients').animations[0].frames, [{ opacity: 0 }, { opacity: 1 }]);
+    assert.deepEqual(env.reports.at(-1), { cellId: 'today', height: 190, anchored: true, animating: true });
+  }
+
+  // Equal-height view switch animates the body without an unnecessary bubble resize IPC.
+  {
+    const env = setup('darwin');
+    const equal = { id: 'today', kind: 'stat', metric: 'today', toolsHeight: 200, modelsHeight: 200 };
+    env.state.payload = { side: 'right', platform: 'darwin', cell: equal, reveal: 1, placed: { cellId: 'today', height: 230 } };
+    env.renderBubble(env.state.payload);
+    env.reports.length = 0;
+    env.state.breakdownMode = 'models';
+    env.renderBubble(env.state.payload);
+    assert.deepEqual(env.reports, [], 'same-height view switch skips bubble resize IPC');
+    assert.equal(env.contentLayer.children[0].querySelector('.edge-dock-clients').animations.length, 1);
+  }
+
+  // 2. Session family expand/collapse unfolds/folds height smoothly and reports settled size for the spring.
+  {
+    const env = setup('darwin');
+    const sessions = { id: 'sessions', kind: 'stat', metric: 'sessions', sessions: [{ key: 'grok', nestedHeight: 120 }] };
+    env.state.payload = { side: 'right', platform: 'darwin', cell: sessions, reveal: 1, placed: { cellId: 'sessions', height: 40 } };
+    env.renderBubble(env.state.payload);
+    env.reports.length = 0;
+
+    // Expand: unfolds from 0 -> 120 while reporting settled height 160 immediately.
+    env.expandedSessionGroups.add('sessions|grok');
+    env.renderBubble(env.state.payload);
+    const cardNode = env.contentLayer.children[0];
+    const family = cardNode.querySelector('details.edge-dock-session-family[data-key]');
+    const nested = family.children[1];
+    assert.equal(nested.animations.length, 1);
+    assert.equal(nested.animations[0].frames[0].height, '0px');
+    assert.equal(nested.animations[0].frames[1].height, '120px');
+    assert.deepEqual(env.reports, [{ cellId: 'sessions', height: 160, anchored: true, animating: true }]);
+
+    // Finish unfold and acknowledge placement.
+    nested._height = 120;
+    nested.animations[0].finish();
+    await Promise.resolve();
+    env.state.payload = { ...env.state.payload, placed: { cellId: 'sessions', height: 160, historyAnchor: 40 } };
+    env.reports.length = 0;
+
+    // Collapse: keeps <details open data-folding="true"> with folding ghost, reports settled 40 immediately.
+    env.expandedSessionGroups.delete('sessions|grok');
+    env.renderBubble(env.state.payload);
+    assert.equal(family.open, true, 'family stays open while its folding copy collapses');
+    assert.equal(family.dataset.folding, 'true');
+    const foldGhost = family.children[1];
+    assert.equal(foldGhost.getAttribute('aria-hidden'), 'true');
+    assert.equal(foldGhost.animations[0].frames[0].height, '120px');
+    assert.equal(foldGhost.animations[0].frames[1].height, '0px');
+    assert.deepEqual(env.reports, [{ cellId: 'sessions', height: 40, anchored: true, animating: true }]);
+
+    // Interrupt mid-fold: re-expanding starts from the ghost's live height rather than snapping to 0.
+    foldGhost._height = 55;
+    env.expandedSessionGroups.add('sessions|grok');
+    env.renderBubble({ ...env.state.payload, placed: { cellId: 'sessions', height: 40, historyAnchor: 40 } });
+    assert.equal(foldGhost.animations[0].cancelled, true);
+    assert.equal(family.dataset.folding, undefined);
+    const resumed = family.children[1];
+    assert.equal(resumed.animations[0].frames[0].height, '55px');
+    assert.equal(resumed.animations[0].frames[1].height, '120px');
+
+    // Finish and collapse cleanly to completion.
+    resumed._height = 120;
+    resumed.animations[0].finish();
+    await Promise.resolve();
+    env.state.payload = { ...env.state.payload, placed: { cellId: 'sessions', height: 160, historyAnchor: 40 } };
+    env.expandedSessionGroups.delete('sessions|grok');
+    env.renderBubble(env.state.payload);
+    const finalGhost = family.children[1];
+    finalGhost.animations[0].finish();
+    await Promise.resolve();
+    assert.equal(family.open, false, 'family closes once its fold completes');
+    assert.equal(family.dataset.folding, undefined);
+    assert.equal(family.children.length, 1, 'folding ghost is removed on completion');
+  }
+
+  // Reduced motion skips WAAPI animations and ghosts while still reporting size updates.
+  {
+    const env = setup('darwin', true);
+    const today = { id: 'today', kind: 'stat', metric: 'today', toolsHeight: 160, modelsHeight: 260 };
+    env.state.payload = { side: 'right', platform: 'darwin', cell: today, reveal: 1, placed: { cellId: 'today', height: 190 } };
+    env.renderBubble(env.state.payload);
+    env.reports.length = 0;
+    env.state.breakdownMode = 'models';
+    env.renderBubble(env.state.payload);
+    const cardNode = env.contentLayer.children[0];
+    assert.equal(cardNode.querySelector('.edge-dock-clients').animations, undefined);
+    assert.equal(cardNode.children.filter(node => node.getAttribute('aria-hidden') === 'true').length, 0);
+    assert.equal(env.reports[0].height, 290);
+  }
 });

@@ -785,7 +785,11 @@ async function checkLatestRelease(currentVersion, options = {}) {
     } catch (error) {
       mirrorError = error;
       if (typeof options?.onMirrorFallback === 'function') {
-        options.onMirrorFallback({ mirrorUrl: mirrorPrefix, targetUrl: RELEASES_LATEST_URL, error });
+        try {
+          options.onMirrorFallback({ mirrorUrl: mirrorPrefix, targetUrl: RELEASES_LATEST_URL, error });
+        } catch (_) {
+          // Fallback reporting must not prevent the direct retry.
+        }
       }
     }
   }

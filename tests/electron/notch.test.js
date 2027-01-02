@@ -3105,7 +3105,7 @@ test('the hover duration reset restores the instant default', () => {
   const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   const constant = app.slice(app.indexOf('const NOTCH_HOVER_DELAY_DEFAULT_MS'), app.indexOf(';', app.indexOf('const NOTCH_HOVER_DELAY_DEFAULT_MS')) + 1);
   const start = app.indexOf('els.resetNotchHoverDelayButton?.addEventListener(');
-  const source = app.slice(start, app.indexOf('\n});', start) + 4);
+  const source = app.slice(start, app.indexOf('\n  });', start) + 6);
   let click;
   const patches = [];
   const input = { value: '400' };

@@ -510,8 +510,14 @@
     }
 
     function syncCanvasSize() {
-      const nextW = Math.max(1, Math.round(hostEl.clientWidth || 640));
-      const nextH = Math.max(1, Math.round(hostEl.clientHeight || 312));
+      const nextW = Math.round(hostEl.clientWidth);
+      const nextH = Math.round(hostEl.clientHeight);
+      // Chromium keeps the bitmap of a display:none canvas while the window is
+      // visible. Without a box there is nothing to draw, so give it back.
+      if (!nextW || !nextH) {
+        canvas.width = canvas.height = 0;
+        return false;
+      }
       const nextDpr = Math.min(2.5, Math.max(1, Number(doc.defaultView?.devicePixelRatio) || 1));
       const changed = width !== nextW || height !== nextH || dpr !== nextDpr;
       width = nextW;
@@ -742,6 +748,7 @@
     function drawFrame() {
       if (destroyed) return;
       syncCanvasSize();
+      if (!canvas.width) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
