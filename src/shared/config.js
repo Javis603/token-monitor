@@ -81,8 +81,18 @@ function loadDotEnv() {
   require('dotenv').config({ path: path.join(projectRoot(), '.env'), quiet: true });
 }
 
+// A letter that is neither Latin nor shared between scripts (such as µ or ʼ).
+const OTHER_SCRIPT_LETTER = /[^\P{L}\p{Script=Latin}\p{Script=Common}]/u;
+
 function defaultDeviceId() {
-  return os.hostname().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'device';
+  const name = os.hostname().toLowerCase();
+  // Latin names keep the ID they always had. Names in another script keep their own letters:
+  // without them "Иван-ПК" and "Ноутбук" are both "device", "张三-PC" and "李四-PC" are both "pc",
+  // and the Hub stores one record per ID.
+  const dropped = OTHER_SCRIPT_LETTER.test(name)
+    ? /(?:[^\p{L}\p{M}\p{N}_-]\p{M}*)+/gu
+    : /[^a-z0-9_-]+/g;
+  return name.replace(dropped, '-').replace(/^-+|-+$/g, '') || 'device';
 }
 
 function pidFilePath() {
