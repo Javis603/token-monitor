@@ -229,8 +229,8 @@ system-meter .sm-fleet {
 }
 .sm-peer-metrics {grid-template-columns:repeat(4,minmax(0,1fr))}
 .sm-peer-metric {display:grid;grid-template-rows:20px 32px 13px;gap:4px;min-width:0;align-items:center}
-#systemPane .sm-peer .sm-title {font-size:13px;font-weight:500;color:var(--readable-muted);gap:7px}
-#systemPane .sm-peer .sm-title svg {width:16px;height:16px}
+:where(#systemPane) .sm-peer .sm-title {font-size:13px;font-weight:500;color:var(--readable-muted);gap:7px}
+:where(#systemPane) .sm-peer .sm-title svg {width:16px;height:16px}
 .sm-peer-number {align-items:baseline;gap:8px;white-space:nowrap}
 .sm-peer-number strong {font-size:21px;font-weight:550;letter-spacing:-.03em}
 .sm-peer-number small {font-size:11px;color:var(--readable-muted)}
