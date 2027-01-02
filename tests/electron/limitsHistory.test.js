@@ -1407,6 +1407,76 @@ test('crossing the gap and returning to the source preserve the read-only previe
   assert.equal(f.timer, null, 'a different row cannot close this preview');
 });
 
+test('Linux Wayland/XWayland frozen cursor cannot keep a hovered preview stuck after pointerleave', async t => {
+  const f = previewFixture(t, { platform: 'linux' });
+  await f.open('a');
+  // Frozen XWayland exit coordinate inside the owner anchor rect.
+  f.pointer = { x: 200, y: 180 };
+  f.fromOwner('leave', 'a');
+  f.fire();
+  assert.equal(f.shown(), false, 'frozen cursor inside anchor must not block dismissal on Linux');
+
+  // Late owner leave while the pointer is actually hovering the panel still keeps it open.
+  await f.open('a');
+  f.fromPanel('enter');
+  f.pointer = { x: 420, y: 180 };
+  f.fromOwner('leave', 'a');
+  f.fire();
+  assert.equal(f.shown(), true, 'panelHovered preserves the preview across a late owner leave');
+
+  // Leaving the panel onto a Wayland app leaves XWayland cursor frozen inside paintedFrame.
+  f.fromPanel('leave');
+  f.fire();
+  assert.equal(f.shown(), false, 'frozen cursor inside panel must not block dismissal on Linux');
+
+  // Returning from panel to owner survives duplicate/late panel leave messages.
+  await f.open('a');
+  f.fromPanel('enter');
+  f.fromOwner('enter', 'a');
+  f.fromPanel('leave');
+  f.fromPanel('leave');
+  f.fire();
+  assert.equal(f.shown(), true, 'ownerHovered survives late/duplicate panel leave');
+  f.fromOwner('leave', 'a');
+  f.fire();
+  assert.equal(f.shown(), false);
+
+  // Panel leave without a prior panel enter still dismisses on Linux.
+  await f.open('a');
+  f.fromPanel('leave');
+  f.fire();
+  assert.equal(f.shown(), false);
+
+  // Actively moving across the gap gets one extra grace tick, but a frozen gap cursor cannot loop forever.
+  await f.open('a');
+  f.pointer = { x: 398, y: 200 };
+  f.fromOwner('leave', 'a');
+  f.pointer = { x: 404, y: 200 };
+  f.fire();
+  assert.equal(f.shown(), true, 'actively moving into the gap extends the grace period once');
+  assert.ok(f.timer, 're-armed while crossing the gap');
+  f.fire();
+  assert.equal(f.shown(), false, 'cursor frozen in the gap on Linux still dismisses instead of looping forever');
+  assert.equal(f.timer, null);
+
+  // Native Wayland reports (0, 0): opening and leaving must still behave cleanly.
+  f.pointer = { x: 0, y: 0 };
+  assert.equal(await f.open('a'), true);
+  f.fromOwner('leave', 'a');
+  f.fire();
+  assert.equal(f.shown(), false);
+});
+
+test('limits renderer dismisses history on panel scroll, view switch, settings open, and document mouseleave', () => {
+  const appSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const historySource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/limits/history.js'), 'utf8');
+  assert.match(appSource, /els\.limitsPanel\?\.addEventListener\('scroll',[\s\S]*?dismissLimitsHistory\(\)/);
+  assert.match(appSource, /state\.breakdown !== 'limits'[\s\S]*?dismissLimitsHistory\(\)/);
+  assert.match(appSource, /function openSettingsPanel[\s\S]*?dismissLimitsHistory\(\)/);
+  assert.match(appSource, /document\.documentElement\.addEventListener\('mouseleave',[\s\S]*?leaveHistory/);
+  assert.match(historySource, /document\.documentElement\.addEventListener\('mouseleave',[\s\S]*?bridge\.leave\(\)/);
+});
+
 test('an explicit preview blocks automatic replacements without focus and closes when the owner loses focus', async t => {
   const f = previewFixture(t);
   await f.open('a', true);

@@ -45,6 +45,9 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
   let pendingOpen = null;
   let visibleRequestId = null;
   let activated = false;
+  let ownerHovered = false;
+  let panelHovered = false;
+  let panelEntered = false;
   let anchor = null;
   let currentPayload = null;
   let renderSequence = 0;
@@ -76,6 +79,9 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
   function inside(point, bounds) {
     return bounds && point.x >= bounds.x && point.x <= bounds.x + bounds.width
       && point.y >= bounds.y && point.y <= bounds.y + bounds.height;
+  }
+  function samePoint(a, b) {
+    return Boolean(a && b && a.x === b.x && a.y === b.y);
   }
   function crossingGap(point) {
     if (!anchor || !win?.isVisible()) return false;
@@ -164,6 +170,9 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     refreshRevision += 1;
     if (!keepInteractiveOpen || !pendingOpen?.interactive) pendingOpen = null;
     activated = false;
+    ownerHovered = false;
+    panelHovered = false;
+    panelEntered = false;
     anchor = null;
     cancelClose();
     visible = false;
@@ -193,10 +202,23 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
   }
   function leave() {
     cancelClose();
-    if (visible && !activated) timer = setTimer(() => {
+    if (!visible || activated) return;
+    const leftAt = screen.getCursorScreenPoint();
+    timer = setTimer(() => {
       timer = null;
+      if (!visible || activated) return;
       const point = screen.getCursorScreenPoint();
-      if (!visible || activated || containsPoint(point) || inside(point, anchor)) return;
+      if (platform === 'linux') {
+        if (ownerHovered || panelHovered) return;
+        // Under Wayland/XWayland, screen.getCursorScreenPoint() stays frozen at
+        // the last XWayland exit pixel (or 0,0) once the pointer moves onto the
+        // desktop or a native Wayland window. Only extend the grace period if
+        // the cursor is actively moving across the gap between owner and card.
+        if (!samePoint(point, leftAt) && crossingGap(point)) return leave();
+        hide({ keepInteractiveOpen: true });
+        return;
+      }
+      if (containsPoint(point) || inside(point, anchor)) return;
       if (crossingGap(point)) return leave();
       hide({ keepInteractiveOpen: true });
     }, 600);
@@ -256,8 +278,9 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     if (!rect || !['x', 'y', 'width', 'height'].every(k => Number.isFinite(rect[k]))) return false;
     const interactive = request.interactive === true;
     const requestId = interactive && Number.isSafeInteger(request.requestId) ? request.requestId : null;
-    if (!interactive && (getOpenMode() === 'click' || activated || containsPoint(screen.getCursorScreenPoint()))) return false;
+    if (!interactive && (getOpenMode() === 'click' || activated || panelHovered || (platform !== 'linux' && containsPoint(screen.getCursorScreenPoint())))) return false;
     if (visible && owner === parent && key === request.key) {
+      if (!interactive) ownerHovered = true;
       cancelClose();
       if (interactive) {
         pendingOpen = null;
@@ -302,6 +325,9 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
       }
     }
     cancelClose();
+    ownerHovered = !interactive;
+    panelHovered = false;
+    panelEntered = false;
     refreshRevision += 1;
     animatePlacement = visible && key !== request.key;
     key = request.key;
@@ -340,13 +366,27 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
       if (event.sender === pendingOpen?.parent.webContents && leavingKey === pendingOpen.key && !pendingOpen.interactive) {
         pendingOpen = null;
       }
-      if (event.sender === win?.webContents || event.sender === owner?.webContents && leavingKey === key) leave();
+      if (event.sender === win?.webContents) {
+        panelHovered = false;
+        if (!panelEntered) ownerHovered = false;
+        leave();
+      } else if (event.sender === owner?.webContents && leavingKey === key) {
+        ownerHovered = false;
+        leave();
+      }
     });
     ipcMain.on('limitsHistory:enter', (event, enteringKey) => {
       if (event.sender === win?.webContents) {
+        panelHovered = true;
+        panelEntered = true;
+        ownerHovered = false;
         cancelClose();
         if (pendingOpen && !pendingOpen.interactive) pendingOpen = null;
-      } else if (event.sender === owner?.webContents && enteringKey === key) cancelClose();
+      } else if (event.sender === owner?.webContents && enteringKey === key) {
+        ownerHovered = true;
+        panelHovered = false;
+        cancelClose();
+      }
     });
     ipcMain.on('limitsHistory:close', (event, requestId) => {
       if (Number.isSafeInteger(requestId)) {
