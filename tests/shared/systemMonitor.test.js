@@ -255,7 +255,7 @@ test('Hub bounds live data, clears stale samples and never retains process field
   assert.deepEqual(reading({...data, info: validInfo})?.info, {
     system: 'macOS 27.3', arch: 'arm64', cpu: 'Apple M5', gpu: 'Apple M5 GPU', threads: 10, uptime: 1234
   });
-  assert.equal(reading({...data, info: {}})?.info, undefined);
+  assert.deepEqual(reading({...data, info: {}}), data);
   for (const info of ['bad', [], { cpu: 'line\nbreak' }, { threads: 0 }, { threads: 1.5 }, { uptime: -1 }, { arch: 'a'.repeat(33) }]) {
     assert.equal(reading({...data, info}), null);
   }

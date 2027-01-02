@@ -28,33 +28,43 @@ function createHostInfo(options = {}) {
   let staticInfo;
   /** @type {string | undefined} */
   let resolvedSystem;
+  let systemRetry = true;
   let resolvingOs = false;
 
   function resolveSystemAsync() {
-    if (resolvedSystem !== undefined || resolvingOs) return;
+    if (!systemRetry || resolvingOs) return;
     if (process.platform === 'darwin') {
       try {
         const version = typeof process.getSystemVersion === 'function'
           ? osVersion.normalizeOsVersion(process.getSystemVersion()) : '';
         if (version) {
           resolvedSystem = cleanText('macOS ' + version, 120);
+          systemRetry = false;
           return;
         }
       } catch {}
     }
     resolvingOs = true;
-    /** @type {Promise<string>} */
+    /** @type {Promise<{ text: string, retry: boolean }>} */
     const read = process.platform === 'win32'
-      ? osVersion.readWindowsOsInfo(runReleaseCommand).then(info => [info.name, info.version].filter(Boolean).join(' '))
+      ? osVersion.readWindowsOsInfo(runReleaseCommand)
+        .then(info => ({ text: [info.name, info.version].filter(Boolean).join(' '), retry: Boolean(info.retry) }))
       : process.platform === 'linux'
-        ? osVersion.readLinuxOsInfo().then(info => [info.name, info.version].filter(Boolean).join(' '))
+        ? osVersion.readLinuxOsInfo()
+          .then(info => ({ text: [info.name, info.version].filter(Boolean).join(' '), retry: Boolean(info.retry) }))
         : process.platform === 'darwin'
           ? runReleaseCommand('/usr/bin/sw_vers', ['-productVersion'], { timeout: 1000 })
-            .then(({ stdout }) => 'macOS ' + osVersion.normalizeOsVersion(stdout))
-          : Promise.resolve([process.platform, os.release()].filter(Boolean).join(' '));
+            .then(({ stdout }) => ({ text: 'macOS ' + osVersion.normalizeOsVersion(stdout), retry: false }))
+          : Promise.resolve({ text: [process.platform, os.release()].filter(Boolean).join(' '), retry: false });
     void read.then(
-      text => { resolvedSystem = cleanText(text, 120); },
-      () => { resolvedSystem = cleanText(os.type() + ' ' + os.release(), 120); }
+      result => {
+        resolvedSystem = cleanText(result.text, 120);
+        systemRetry = result.retry;
+      },
+      () => {
+        resolvedSystem = cleanText(os.type() + ' ' + os.release(), 120);
+        systemRetry = true;
+      }
     ).finally(() => { resolvingOs = false; });
   }
 
@@ -62,7 +72,7 @@ function createHostInfo(options = {}) {
     if (staticInfo) return staticInfo;
     const cpus = os.cpus();
     const cpu = cleanText(cpus[0]?.model, 120);
-    const threads = cpus.length || undefined;
+    const threads = cpus.length >= 1 && cpus.length <= 4096 ? cpus.length : undefined;
     const arch = cleanText(typeof os.machine === 'function' ? os.machine() : process.arch, 32);
     staticInfo = {
       ...(arch ? { arch } : {}),

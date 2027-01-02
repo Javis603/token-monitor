@@ -453,7 +453,7 @@
     function fleetSeries(pick,mode) {
       if (!timeline.length) return [];
       const cursors=deviceHistories.map(()=>0);
-      /** @type {{at:number, value:number}[]} */
+      /** @type {{at:number, value:number|null}[]} */
       const out=[];
       for (const at of timeline) {
         let acc=0, seen=false;
@@ -469,12 +469,23 @@
           acc=mode==='max'?(seen?Math.max(acc,v):v):acc+v;
           seen=true;
         }
-        if (seen) out.push({at,value:acc});
+        out.push({at,value:seen?acc:null});
       }
       return out;
     }
-    /** @param {{at:number, value:number}[]} pts */
-    const settledPeak=(pts)=>pts.reduce((m,p)=>p.at>=end-60000?Math.max(m,p.value):m,0);
+    /** @param {{at:number, value:number|null}[]} pts */
+    const settledPeak=(pts)=>pts.reduce((m,p)=>p.at>=end-60000 && p.value!=null?Math.max(m,p.value):m,0);
+    /** @param {(r:SystemReading)=>number|null|undefined} pick */
+    const sumFinite=(pick)=>{
+      let acc=0, seen=false;
+      for (const r of activeRows) {
+        const v=pick(r);
+        if (v==null || !Number.isFinite(v)) continue;
+        acc+=v;
+        seen=true;
+      }
+      return seen?acc:null;
+    };
     let cardIndex=0;
     /** @param {string} field @param {string} inkColor @param {string} heading @param {string} scale @param {string} primary @param {string} unit @param {string} sub @param {import('./charts').SparkPlotOptions} plotOptions @param {boolean} active @param {() => void} onClick */
     function kpiCard(field,inkColor,heading,scale,primary,unit,sub,plotOptions,active,onClick) {
@@ -538,7 +549,7 @@
     const ramTotal=ramRows.reduce((s,r)=>s+r.total,0);
     const ramPeak=ramRows.reduce((best,r)=>!best || r.ram/r.total>best.ram/best.total?r:best,/** @type {SystemReading|null} */ (null));
     const ramPct=ramTotal>0?ramUsed*100/ramTotal:null;
-    const ramSeries=ramTotal>0?fleetSeries(r=>r.ram,'sum').map(p=>({at:p.at,value:p.value*100/ramTotal})):[];
+    const ramSeries=ramTotal>0?fleetSeries(r=>r.ram,'sum').map(p=>({at:p.at,value:p.value==null?null:p.value*100/ramTotal})):[];
     const ramCard=kpiCard(
       'ram',metrics.sysRam[2],t('memory'),ramTotal>0?fmt('ram',ramTotal,true):'—',
       fmt('cpu',ramPct),ramTotal>0?fmt('ram',ramUsed,true):'',
@@ -548,31 +559,33 @@
       ()=>{ compare=compare==='ram'?'default':'ram'; paint(); }
     );
 
-    const totalRx=activeRows.reduce((s,r)=>s+(r.rx??0),0);
-    const totalTx=activeRows.reduce((s,r)=>s+(r.tx??0),0);
-    const rxSeries=fleetSeries(r=>r.rx??0,'sum');
-    const txSeries=fleetSeries(r=>r.tx??0,'sum');
-    const netTotalSeries=fleetSeries(r=>(r.rx??0)+(r.tx??0),'sum');
-    const netMax=Math.max(1,settledPeak(rxSeries),settledPeak(txSeries),settledPeak(netTotalSeries),totalRx+totalTx);
+    const totalRx=sumFinite(r=>r.rx);
+    const totalTx=sumFinite(r=>r.tx);
+    const totalNet=totalRx==null && totalTx==null ? null : (totalRx??0)+(totalTx??0);
+    const rxSeries=fleetSeries(r=>r.rx,'sum');
+    const txSeries=fleetSeries(r=>r.tx,'sum');
+    const netTotalSeries=fleetSeries(r=>r.rx==null && r.tx==null ? null : (r.rx??0)+(r.tx??0),'sum');
+    const netMax=Math.max(1,settledPeak(rxSeries),settledPeak(txSeries),settledPeak(netTotalSeries),totalNet??0);
     const netCard=kpiCard(
-      'rx',metrics.sysNet[2],t('network'),activeRows.length?fmt('rx',netMax):'—',
-      activeRows.length?fmt('rx',totalRx+totalTx):'—','',
-      activeRows.length?'↓ '+fmt('rx',totalRx)+' · ↑ '+fmt('tx',totalTx):'',
+      'rx',metrics.sysNet[2],t('network'),totalNet!=null?fmt('rx',netMax):'—',
+      fmt('rx',totalNet),'',
+      totalNet!=null?'↓ '+fmt('rx',totalRx)+' · ↑ '+fmt('tx',totalTx):'',
       {traces:[{points:rxSeries},{points:txSeries,ink:'var(--sm-secondary)',alt:true}],endAt:end,max:netMax,local:hasLocal,dataKey:fleetKey},
       compare==='rx',
       ()=>{ compare=compare==='rx'?'default':'rx'; paint(); }
     );
 
-    const totalRead=activeRows.reduce((s,r)=>s+(r.read??0),0);
-    const totalWrite=activeRows.reduce((s,r)=>s+(r.write??0),0);
-    const readSeries=fleetSeries(r=>r.read??0,'sum');
-    const writeSeries=fleetSeries(r=>r.write??0,'sum');
-    const diskTotalSeries=fleetSeries(r=>(r.read??0)+(r.write??0),'sum');
-    const diskMax=Math.max(1,settledPeak(readSeries),settledPeak(writeSeries),settledPeak(diskTotalSeries),totalRead+totalWrite);
+    const totalRead=sumFinite(r=>r.read);
+    const totalWrite=sumFinite(r=>r.write);
+    const totalDisk=totalRead==null && totalWrite==null ? null : (totalRead??0)+(totalWrite??0);
+    const readSeries=fleetSeries(r=>r.read,'sum');
+    const writeSeries=fleetSeries(r=>r.write,'sum');
+    const diskTotalSeries=fleetSeries(r=>r.read==null && r.write==null ? null : (r.read??0)+(r.write??0),'sum');
+    const diskMax=Math.max(1,settledPeak(readSeries),settledPeak(writeSeries),settledPeak(diskTotalSeries),totalDisk??0);
     const diskCard=kpiCard(
-      'read',metrics.sysDisk[2],t('diskIO'),activeRows.length?fmt('read',diskMax):'—',
-      activeRows.length?fmt('read',totalRead+totalWrite):'—','',
-      activeRows.length?'→ '+fmt('read',totalRead)+' · ← '+fmt('write',totalWrite):'',
+      'read',metrics.sysDisk[2],t('diskIO'),totalDisk!=null?fmt('read',diskMax):'—',
+      fmt('read',totalDisk),'',
+      totalDisk!=null?'→ '+fmt('read',totalRead)+' · ← '+fmt('write',totalWrite):'',
       {traces:[{points:readSeries},{points:writeSeries,ink:'var(--sm-secondary)',alt:true}],endAt:end,max:diskMax,local:hasLocal,dataKey:fleetKey},
       compare==='read',
       ()=>{ compare=compare==='read'?'default':'read'; paint(); }

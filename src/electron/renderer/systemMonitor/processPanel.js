@@ -318,9 +318,11 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
   }
   /** @param {SystemReading} reading */
   function deviceKey(reading) {
+    const fallbackGpu=Boolean(device?.info && !device.info.gpus && !device.info.gpu && Number.isFinite(reading.gpu));
     return JSON.stringify([
       device ? (device.info ? device.at : 'none') : 'pending',
       Boolean(reading.storage),
+      fallbackGpu,
       sensors?.gpuCores ?? null,
       sensors?.fast ?? null,
       sensors?.efficient ?? null,
@@ -646,10 +648,11 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     /** @param {SystemReading} reading @param {number} range */
     view(reading,range){
       if (minutes!==range || row?.deviceId!==reading.deviceId) dirty=true;
-      const storageChanged=Boolean(row?.storage)!==Boolean(reading.storage);
+      const structureChanged=Boolean(row?.storage)!==Boolean(reading.storage) ||
+        Boolean(Number.isFinite(row?.gpu))!==Boolean(Number.isFinite(reading.gpu));
       row=reading;minutes=range;
       if (dirty || root.lang!==document.documentElement.lang) {root.lang=document.documentElement.lang; render();}
-      else if (whole || (updateMeters && storageChanged)) { updateHeaderTotals(reading); render(true); }
+      else if (whole || (updateMeters && structureChanged)) { updateHeaderTotals(reading); render(true); }
       else { updateHeaderTotals(reading); updateMeters?.(); }
       return root;
     }
