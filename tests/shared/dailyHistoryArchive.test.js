@@ -747,6 +747,20 @@ for (const [name, retain] of ioRetainCases) {
   }
 }
 
+for (const scope of ['period', 'client']) {
+  test(`captureLiveDailyHistory ignores ${scope} cost roundoff after subtracting WSL`, () => {
+    const todayKey = '2026-08-05';
+    const period = livePeriod(100, 0.1);
+    period.costUsd = 0.1 + 0.2 - 0.2;
+    if (scope === 'client') period.clientCosts.claude = period.costUsd;
+    const archive = captureLiveDailyHistory({}, period, { todayKey });
+    const rows = Object.values(archive.liveDays[todayKey].observations);
+    assert.deepEqual(rows.map(row => [row.client, row.modelId, row.tokens, row.cost]), [
+      ['claude', 'opus', 100, 0.1]
+    ]);
+  });
+}
+
 test('retainLiveDailyHistory persists only a higher live snapshot', async () => {
   let stored = {};
   let writes = 0;

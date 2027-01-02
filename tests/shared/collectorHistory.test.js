@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { createDeviceState } = require('../../src/shared/usage/deviceState');
+const { extractUsageFromTokscale, mergePeriods } = require('../../src/shared/usage');
 const { installInProcessWatchHost } = require('../helpers/watchHost');
 
 installInProcessWatchHost(test);
@@ -781,6 +782,147 @@ test('collectHistoryOnce stores older days locally while capping daily output', 
   assert.deepEqual(history.daily.map((day) => day.date), ['2026-07-17']);
   assert.deepEqual(history.monthly.map((month) => month.month), ['2025-06', '2026-07']);
   assert.equal(history.summary.totalTokens, 125);
+});
+
+function hostSnapshot(input) {
+  return { entries: [{ client: 'claude', model: 'opus', input, cost: 0.1 }] };
+}
+
+function wslHistoryOptions(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wsl-history-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const wsl = extractUsageFromTokscale({ entries: [
+    { client: 'codebuddy', model: 'gpt', input: 43_000_000, cost: 0.2 },
+    { client: 'claude', model: 'sonnet', input: 50, cost: 0.05 }
+  ] });
+  return {
+    clients: 'claude,codebuddy', deviceId: 'wsl-history', allTimeSince: '2026-01-01',
+    homeDir: dir, env: { TOKEN_MONITOR_SHARED_DIR: dir },
+    intervalMs: 60 * 60 * 1000, historyIntervalMs: 60 * 60 * 1000,
+    watchEnabled: false, anchorPersistenceEnabled: false, projectsEnabled: false, limitsEnabled: false,
+    historyEnabled: true, dailyHistoryArchiveEnabled: true, dailyHistoryArchiveWriteEnabled: true,
+    dailyHistoryArchiveOptions: { path: path.join(dir, 'daily-history.json') },
+    wslScanEnabled: true,
+    collectWslUsage: async () => ({
+      bundle: { today: wsl, month: wsl, allTime: wsl }, detected: ['claude', 'codebuddy']
+    }),
+    runTokscale: async () => hostSnapshot(100),
+    runGraph: async () => ({ contributions: [] })
+  };
+}
+
+function wslCalendar(options, summary) {
+  const archive = JSON.parse(fs.readFileSync(options.dailyHistoryArchiveOptions.path, 'utf8'));
+  return archive.calendars[summary.periodWindows.timeZone];
+}
+
+function assertHostDay(summary, date, tokens) {
+  const day = summary.history.daily.find(day => day.date === date);
+  assert.equal(day.tokens, tokens);
+  assert.deepEqual(Object.keys(day.perClient), ['claude']);
+  assert.equal(day.perClient.claude.tokens, tokens);
+  assert.deepEqual(Object.keys(day.perModel), ['opus']);
+}
+
+function assertHostLiveDay(calendar, date, tokens) {
+  const rows = Object.values(calendar.liveDays[date].observations);
+  assert.deepEqual(rows.map(row => [row.client, row.modelId, row.tokens]), [['claude', 'opus', tokens]]);
+}
+
+test('collectUsageOnce includes WSL in core periods and activity but only the host in daily history', async t => {
+  const options = wslHistoryOptions(t);
+  const now = new Date(2026, 7, 5, 12);
+  const date = localTodayKey(now);
+  const summary = await collectUsageOnce({ ...options, now, includeHistory: true });
+  for (const period of [summary.today, summary.month, summary.allTime]) {
+    assert.equal(period.totalTokens, 43_000_150);
+    assert.deepEqual(period.clients, { claude: 150, codebuddy: 43_000_000 });
+  }
+  assert.equal(summary.clientStatus.codebuddy, 'active');
+  assertHostDay(summary, date, 100);
+  assert.equal(summary.history.daily[0].cost, 0.1);
+  assertHostLiveDay(wslCalendar(options, summary), date, 100);
+});
+
+test('startCollector retains host replay from a watch tick without its frozen WSL usage', async t => {
+  const options = wslHistoryOptions(t);
+  const now = new Date(2026, 7, 5, 12);
+  const date = localTodayKey(now);
+  const replay = extractUsageFromTokscale(hostSnapshot(25));
+  const updates = [];
+  let scans = 0;
+  const runtime = startCollector({
+    ...options, now,
+    collectWslUsage: () => { scans++; return options.collectWslUsage(); },
+    onUpdate(summary, reason) {
+      const visible = reason === 'watch'
+        ? { ...summary, today: mergePeriods(summary.today, replay) }
+        : summary;
+      updates.push(visible);
+      return visible;
+    }
+  });
+  t.after(() => runtime.stop());
+  await waitForInitialUpdate(runtime, updates);
+  await runtime.tick('watch', { todayOnly: true });
+  assert.equal(scans, 1);
+  assert.equal(updates.at(-1).today.totalTokens, 43_000_175);
+  await runtime.tick('manual', { forceHistory: true });
+  const latest = updates.at(-1);
+  assertHostDay(latest, date, 125);
+  assertHostLiveDay(wslCalendar(options, latest), date, 125);
+});
+
+test('startCollector leaves today empty in history when only WSL has usage', async t => {
+  const options = wslHistoryOptions(t);
+  const now = new Date(2026, 5, 8, 12);
+  const date = localTodayKey(now);
+  const updates = [];
+  const runtime = startCollector({
+    ...options, now, runTokscale: async () => ({ entries: [] }),
+    runGraph: async () => SAMPLE_GRAPH,
+    onUpdate: summary => updates.push(summary)
+  });
+  t.after(() => runtime.stop());
+  await waitForInitialUpdate(runtime, updates);
+  await runtime.tick('manual', { forceHistory: true });
+  const latest = updates.at(-1);
+  assert.equal(latest.today.totalTokens, 43_000_050);
+  assert.deepEqual(latest.history.daily.map(day => day.date), ['2026-06-07']);
+  assert.equal(wslCalendar(options, latest).liveDays?.[date], undefined);
+});
+
+test('startCollector carries only the host high water mark across midnight with WSL enabled', async t => {
+  const options = wslHistoryOptions(t);
+  let now = new Date(2026, 7, 5, 23, 55);
+  const first = localTodayKey(now);
+  const updates = [];
+  const runtime = startCollector({
+    ...options, now: () => now,
+    runTokscale: async () => hostSnapshot(localTodayKey(now) === first ? 100 : 20),
+    runGraph: async () => {
+      const day = (date, input) => ({ date, clients: [{ client: 'claude', modelId: 'opus', tokens: { input } }] });
+      const contributions = [day(first, 90)];
+      if (localTodayKey(now) !== first) contributions.push(day(localTodayKey(now), 20));
+      return { contributions };
+    },
+    onUpdate: summary => updates.push(summary)
+  });
+  t.after(() => runtime.stop());
+  await waitForInitialUpdate(runtime, updates);
+  await runtime.tick('manual', { forceHistory: true });
+  const before = updates.at(-1);
+  now = new Date(2026, 7, 6, 0, 5);
+  const second = localTodayKey(now);
+  await runtime.tick('interval');
+  const after = updates.at(-1);
+  assert.equal(after.today.totalTokens, 43_000_070);
+  assertHostDay(before, first, 100);
+  assertHostDay(after, first, 100);
+  assertHostDay(after, second, 20);
+  const calendar = wslCalendar(options, after);
+  assertHostLiveDay(calendar, first, 100);
+  assertHostLiveDay(calendar, second, 20);
 });
 
 test('collectUsageOnce hands the live day total to history across local rollover', async (t) => {

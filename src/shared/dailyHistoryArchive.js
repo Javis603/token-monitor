@@ -13,6 +13,7 @@ const {
 } = require('./clientIdentitySplits');
 
 const ARCHIVE_VERSION = 1;
+const COST_EPSILON = 1e-9;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function observationKey(value) {
@@ -542,7 +543,7 @@ function periodLiveDay(period, date) {
     const clientCost = Math.max(0, num(clientCosts[client]));
     const remainderTokens = Math.max(0, clientTokens - modeledTokens);
     const remainderCost = Math.max(0, clientCost - modeledCost);
-    if (modelIds.length === 0 || remainderTokens > 0 || remainderCost > 0) {
+    if (modelIds.length === 0 || remainderTokens > 0 || remainderCost > COST_EPSILON) {
       addObservation(client, 'unknown', remainderTokens, remainderCost);
     }
   }
@@ -552,7 +553,7 @@ function periodLiveDay(period, date) {
   const observed = [...observations.values()];
   const observedTokens = observed.reduce((sum, observation) => sum + observation.tokens, 0);
   const observedCost = observed.reduce((sum, observation) => sum + observation.cost, 0);
-  if (totalTokens > observedTokens || totalCost > observedCost) {
+  if (totalTokens > observedTokens || totalCost - observedCost > COST_EPSILON) {
     addObservation(
       'unknown',
       'unknown',

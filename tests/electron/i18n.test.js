@@ -123,6 +123,20 @@ test('Language choices use endonyms in every locale', () => {
   }
 });
 
+test('WSL scan guidance names the core periods, daily history and Recap in every locale', () => {
+  const dailyHistory = {
+    en: 'daily history', 'zh-TW': '每日歷史', 'zh-CN': '每日历史', ko: '일별 기록',
+    ja: '日別履歴', es: 'historial diario', 'pt-BR': 'histórico diário'
+  };
+  for (const [locale, messages] of Object.entries(MESSAGES)) {
+    const description = messages['settings.collection.wslScanDesc'];
+    for (const key of ['dashboard.period.today', 'dashboard.period.month', 'dashboard.period.allTime', 'dashboard.tab.recap']) {
+      assert.ok(description.includes(messages[key]), `${locale} ${key}`);
+    }
+    assert.ok(description.includes(dailyHistory[locale]), locale);
+  }
+});
+
 test('WSL SQLite recovery guidance is localized without English fallback', () => {
   for (const locale of LANGUAGE_OPTIONS.map((option) => option.value).filter((value) => value !== 'auto')) {
     assert.ok(MESSAGES[locale]['settings.collection.wslPanel.sqliteHelp'], locale);

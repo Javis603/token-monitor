@@ -52,6 +52,8 @@ Windows and WSL have separate user homes and should track disjoint sources. WSL 
 
 Full scans and scheduled or manual Today refreshes rescan enabled WSL sources. Each explicit `--home` uses one three-period windowed scan with the host calendar, using the same serial fallback as the host. Host watches do not extend into WSL. Anchored watch ticks reuse `wslAnchor` outside the native delta calculation. Merge WSL usage before deriving client status.
 
+WSL contributes to `today`, `month` and `allTime` only. The History graph and `dailyHistoryArchive.liveDays` use host usage, so rolling and annual Recaps exclude WSL. `collectUsageOnce` captures `windowsPeriods.today`. After session replay, `startCollector` subtracts `wslBundle.today` before capture.
+
 Resident collectors wait up to one second for an asynchronous WSL scan, then publish native usage with the last matching same-day WSL snapshot, if available. Coalesce refreshes while that scan runs. Its completion requests a normal tick so newer native usage wins. Keep the completed result until publication succeeds. A deferred full scan requires a full reconciliation before marking the archive complete. Persist incomplete coverage so a restart retries that reconciliation. Withhold native fixed ranges while coverage is pending, including in the desktop startup seed. Changing day, zone, offset, pricing or sources invalidates pending results. Shutdown drains the subprocess. One-shot agents wait for WSL before their only usage publication.
 
 ## Subprocess lifecycle

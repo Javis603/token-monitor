@@ -1198,17 +1198,15 @@ async function collectUsageOnce(options) {
   allTime = mergeNormalizedPeriods(windowsPeriods.allTime, wslBundle.allTime);
   throwIfAborted(options.signal);
 
-  // The renderer intentionally uses the live today period while a day is in
-  // progress. Callers that do not defer capture persist the largest complete
-  // live snapshot here; startCollector defers it until after transformUsage so
-  // the saved value matches the period delivered to the renderer.
+  // Keep live days on the same host-only basis as the History graph.
+  // startCollector defers capture to include retained host sessions.
   if (
     options.historyEnabled !== false
     && options.dailyHistoryArchiveEnabled
     && options.deferLiveHistoryCapture !== true
   ) {
     try {
-      const retainedLive = retainLiveDailyHistory(today, {
+      const retainedLive = retainLiveDailyHistory(windowsPeriods.today, {
         ...(options.dailyHistoryArchiveOptions || {}),
         liveDays: dailyHistoryLiveDays,
         timeZone: periodWindows.timeZone,
@@ -2600,9 +2598,8 @@ function startCollector(options) {
         onHistoryBaseline: includeHistory ? (graph) => { nextHistoryBaseline = graph; } : null,
         pricingRevision: tickPricingRevision,
         customPricingActive: Object.keys(readJson(options.pricingPath || customPricingPath({ env: tokscaleEnvWithBlanksDropped(process.env) }), {})?.models || {}).length > 0,
-        // Capture after the runtime's transformUsage hook so the archive uses
-        // the same today period that the user actually sees. The process-local
-        // liveDays overlay is passed into any graph scan that happens first.
+        // Capture after transformUsage so retained host sessions count.
+        // Earlier graph scans use the process-local liveDays overlay.
         deferLiveHistoryCapture: true,
         dailyHistoryLiveDays: liveDailyHistoryDays,
         onQoderLiveDays: (days) => { liveDailyHistoryDays = days; },
@@ -2918,9 +2915,12 @@ function startCollector(options) {
           // The scanner window owns the date, even if the OS timezone changes
           // while the runtime awaits its archive/presentation transform.
           const visibleDateKey = summary.periodWindows.today.key;
-          const retainedToday = tickLocalView?.sessionKeys?.length
+          let retainedToday = tickLocalView?.sessionKeys?.length
             ? applyPeriodDelta(visibleSummary.today, emptyPeriod(), tickLocalView.today)
             : visibleSummary.today;
+          if (periodHasUsage(captured?.wslBundle?.today)) {
+            retainedToday = applyPeriodDelta(retainedToday, emptyPeriod(), normalizePeriod(captured.wslBundle.today));
+          }
           const retainedLive = retainLiveDailyHistory(retainedToday, {
             ...(options.dailyHistoryArchiveOptions || {}),
             liveDays: liveDailyHistoryDays,
