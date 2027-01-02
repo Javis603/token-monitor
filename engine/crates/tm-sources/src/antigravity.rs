@@ -561,7 +561,6 @@ struct SessionArtifact {
     uses_file_mtime: bool,
     can_reuse_rpc: bool,
     last_modified_ms: Option<i64>,
-    step_count: Option<i32>,
     artifact_hash: Option<String>,
 }
 
@@ -1140,7 +1139,8 @@ fn sync_antigravity_cache_impl_with_deadline(
             && (is_deadline_expired_error(err)
                 || (deadline.is_some_and(|d| d.is_expired()) && is_rpc_timeout_error(err)))
     };
-    let (summaries, list_errors) = list_trajectory_summaries_with_errors(connections, &mut rpc);
+    let (summaries, listed, list_errors) =
+        list_trajectory_summaries_with_errors(connections, &mut rpc);
     for err in list_errors {
         if is_explicit_budget_expiry(&err) {
             outcome.budget_exhausted = true;
@@ -1309,8 +1309,14 @@ fn sync_antigravity_cache_impl_with_deadline(
                 Some((progress, servers)) => (progress, servers.clone()),
                 None => (&RpcProgress::default(), connections.iter().collect()),
             };
-            let mut answers =
-                fetch_session_answers(&summary, servers, conversation, &mut enrichment, &mut rpc);
+            let mut answers = fetch_session_answers(
+                &summary,
+                &listed,
+                servers,
+                conversation,
+                &mut enrichment,
+                &mut rpc,
+            );
             let expired = answers
                 .error
                 .as_ref()
@@ -1414,8 +1420,8 @@ fn sync_antigravity_cache_impl_with_deadline(
                 next_manifest.sessions.push(ManifestSessionEntry {
                     session_id: summary.session_id.clone(),
                     artifact_path: to_relative_artifact_path(&path)?,
-                    last_modified_ms: artifact.last_modified_ms,
-                    step_count: artifact.step_count,
+                    last_modified_ms: summary.last_modified_ms,
+                    step_count: summary.step_count,
                     connection_fingerprint: summary.connection_fingerprint.clone(),
                     artifact_hash: artifact.artifact_hash,
                     historical_rpc_reusable: false,
@@ -3473,10 +3479,15 @@ fn run_command_output(
     Ok(output)
 }
 
+/// What each server lists, by connection fingerprint and session ID.
+type ListedSummaries = HashMap<String, HashMap<String, TrajectorySummary>>;
+
+/// The best summary of each session, and what every server lists by itself.
 fn list_trajectory_summaries_with_errors(
     connections: &[AntigravityConnection],
     rpc: &mut SyncRpc<'_>,
-) -> (Vec<TrajectorySummary>, Vec<anyhow::Error>) {
+) -> (Vec<TrajectorySummary>, ListedSummaries, Vec<anyhow::Error>) {
+    let mut listed = ListedSummaries::new();
     let mut merged: HashMap<String, TrajectorySummary> = HashMap::new();
     let mut errors = Vec::new();
 
@@ -3498,6 +3509,10 @@ fn list_trajectory_summaries_with_errors(
         };
 
         for summary in normalize_trajectory_summaries(&response, &connection.fingerprint) {
+            merge_summary(
+                listed.entry(connection.fingerprint.clone()).or_default(),
+                summary.clone(),
+            );
             merge_summary(&mut merged, summary);
         }
     }
@@ -3516,7 +3531,7 @@ fn list_trajectory_summaries_with_errors(
             })
             .then_with(|| left.session_id.cmp(&right.session_id))
     });
-    (values, errors)
+    (values, listed, errors)
 }
 
 fn merge_summary(merged: &mut HashMap<String, TrajectorySummary>, summary: TrajectorySummary) {
@@ -4863,11 +4878,41 @@ impl<'a> SessionAnswers<'a> {
     }
 }
 
+/// The summary for this server's own history. Another app may have changed its
+/// copy later, and that time would put undated usage on the wrong day.
+fn summary_of_server(
+    summary: &TrajectorySummary,
+    listed: &ListedSummaries,
+    server: &AntigravityConnection,
+    conversation: Option<&EncodedConversation>,
+) -> TrajectorySummary {
+    let own = listed
+        .get(&server.fingerprint)
+        .and_then(|sessions| sessions.get(&summary.session_id));
+    let own_copy_ms = || {
+        let directory = server.conversations_dir()?;
+        conversation?
+            .files()
+            .filter(|path| conversations_dir(path) == directory)
+            .filter_map(|path| modified_ms(path))
+            .max()
+    };
+    TrajectorySummary {
+        last_modified_ms: own
+            .and_then(|own| own.last_modified_ms)
+            .filter(|time| *time > 0)
+            .or_else(own_copy_ms)
+            .or(summary.last_modified_ms),
+        ..own.unwrap_or(summary).clone()
+    }
+}
+
 /// Ask these servers until their answers cover every copy of the conversation, as
 /// two apps can hold different histories of it. Without a local copy, the first
 /// usage is enough.
 fn fetch_session_answers<'a>(
     summary: &TrajectorySummary,
+    listed: &ListedSummaries,
     mut servers: Vec<&'a AntigravityConnection>,
     conversation: Option<&EncodedConversation>,
     budget: &mut TrajectoryEnrichmentBudget,
@@ -4902,7 +4947,8 @@ fn fetch_session_answers<'a>(
             answers.asked.insert(server.fingerprint.clone());
             continue;
         }
-        match try_fetch_session_artifact(summary, server, budget, rpc) {
+        let own_summary = summary_of_server(summary, listed, server, conversation);
+        match try_fetch_session_artifact(&own_summary, server, budget, rpc) {
             Ok(artifact) => {
                 if artifact.as_ref().is_none_or(|found| found.can_reuse_rpc) {
                     answers.asked.insert(server.fingerprint.clone());
@@ -4924,6 +4970,8 @@ const CLOCK_TOLERANCE_MS: i64 = 60 * 60 * 1000;
 /// One `usage` row of an export, with what it takes from the lines around it.
 struct HistoryRow {
     meta: Option<String>,
+    /// The time of its generation, for a row that does not have its own.
+    meta_time: Option<i64>,
     usage: serde_json::Map<String, Value>,
 }
 
@@ -4945,12 +4993,32 @@ impl HistoryRow {
                 continue;
             };
             let of_meta = |field: &str| meta.as_ref().and_then(|(_, meta)| meta.get(field));
-            if time_of(&usage, "timestamp").is_none() {
-                if let Some(time) = of_meta("timestamp").and_then(parse_timestamp_value) {
-                    usage.insert("timestamp".into(), time.into());
-                } else if time_of(&usage, "fallbackTimestamp").is_none() {
-                    usage.insert("fallbackTimestamp".into(), fallback_ms.into());
-                }
+            let meta_time = of_meta("timestamp")
+                .and_then(parse_timestamp_value)
+                .filter(|_| time_of(&usage, "timestamp").is_none());
+            // Only a row's own time is authoritative, so any other stays apart.
+            if time_of(&usage, "timestamp").is_none()
+                && time_of(&usage, "fallbackTimestamp").is_none()
+            {
+                let time = meta_time.unwrap_or(fallback_ms);
+                usage.insert("fallbackTimestamp".into(), time.into());
+            }
+            // Early exports counted reasoning as output. State the current form in
+            // the row, as it can end up below the `session_meta` of another.
+            let is_v2 = |value: Option<&Value>| value.and_then(Value::as_u64) == Some(2);
+            if !is_v2(usage.get("v")) {
+                let response = usage
+                    .remove("responseOutputTokens")
+                    .filter(|tokens| !tokens.is_null());
+                let output = match &response {
+                    Some(tokens) => to_safe_i64(Some(tokens)),
+                    None if is_v2(of_meta("version")) => to_safe_i64(usage.get("output")),
+                    None => to_safe_i64(usage.get("output"))
+                        .saturating_sub(to_safe_i64(usage.get("reasoning")))
+                        .max(0),
+                };
+                usage.insert("output".into(), output.into());
+                usage.insert("v".into(), 2.into());
             }
             if usage.get("modelId").is_none_or(Value::is_null) {
                 if let Some(model) = of_meta("modelId") {
@@ -4959,6 +5027,7 @@ impl HistoryRow {
             }
             rows.push(Self {
                 meta: meta.as_ref().map(|(line, _)| line.clone()),
+                meta_time,
                 usage,
             });
         }
@@ -4971,22 +5040,13 @@ impl HistoryRow {
     }
 
     /// The model and tokens, which two copies of an attempt have in common.
-    fn attempt(&self) -> String {
-        [
-            "modelId",
-            "input",
-            "output",
-            "cacheRead",
-            "cacheWrite",
-            "reasoning",
-        ]
-        .map(|field| {
-            self.usage
-                .get(field)
-                .map(Value::to_string)
-                .unwrap_or_default()
-        })
-        .join("\n")
+    fn attempt(&self) -> (String, [i64; 5]) {
+        let model = self.usage.get("modelId").and_then(Value::as_str);
+        (
+            model.unwrap_or_default().to_string(),
+            ["input", "output", "cacheRead", "cacheWrite", "reasoning"]
+                .map(|field| to_safe_i64(self.usage.get(field))),
+        )
     }
 
     /// Whether two rows with the same model and tokens can be one attempt. An
@@ -4995,7 +5055,7 @@ impl HistoryRow {
         let agree = |left: Option<&str>, right: Option<&str>| {
             left.is_none() || right.is_none() || left == right
         };
-        let time = |row: &Self| time_of(&row.usage, "timestamp");
+        let time = |row: &Self| time_of(&row.usage, "timestamp").or(row.meta_time);
         // A fallback is when the export last changed, so the attempt is not newer.
         let not_after = |dated: i64, undated: &Self| {
             time_of(&undated.usage, "fallbackTimestamp")
@@ -5025,10 +5085,13 @@ impl HistoryRow {
                 self.usage.insert("timestamp".into(), time.into());
             }
         }
-        let fallback = [&self.usage, &other.usage]
-            .into_iter()
-            .filter_map(|usage| time_of(usage, "fallbackTimestamp"))
-            .min();
+        self.meta_time = self.meta_time.or(other.meta_time);
+        let fallback = self.meta_time.or_else(|| {
+            [&self.usage, &other.usage]
+                .into_iter()
+                .filter_map(|usage| time_of(usage, "fallbackTimestamp"))
+                .min()
+        });
         match fallback.filter(|_| time_of(&self.usage, "timestamp").is_none()) {
             Some(time) => self.usage.insert("fallbackTimestamp".into(), time.into()),
             None => self.usage.remove("fallbackTimestamp"),
@@ -5129,7 +5192,7 @@ fn combine_rows(mut rows: Vec<HistoryRow>, others: Vec<HistoryRow>) -> Vec<Histo
     }
 
     // Any other row matches one with the same tokens that it does not contradict.
-    let mut buckets: HashMap<String, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    let mut buckets: HashMap<_, (Vec<usize>, Vec<usize>)> = HashMap::new();
     for (index, row) in rows.iter().enumerate().filter(|(index, _)| !paired[*index]) {
         buckets.entry(row.attempt()).or_default().0.push(index);
     }
@@ -5140,7 +5203,8 @@ fn combine_rows(mut rows: Vec<HistoryRow>, others: Vec<HistoryRow>) -> Vec<Histo
             }
         }
     }
-    let undated = |row: &HistoryRow| time_of(&row.usage, "timestamp").is_none();
+    let undated =
+        |row: &HistoryRow| time_of(&row.usage, "timestamp").is_none() && row.meta_time.is_none();
     for (mut left, mut right) in buckets.into_values() {
         // Rows with a time go first, so that equal times find each other.
         left.sort_by_key(|index| undated(&rows[*index]));
@@ -5453,7 +5517,6 @@ fn try_fetch_session_artifact(
         uses_file_mtime: false,
         can_reuse_rpc: true,
         last_modified_ms: summary.last_modified_ms,
-        step_count: summary.step_count,
         artifact_hash: None,
     };
     if metadata.is_empty() {
@@ -5505,7 +5568,6 @@ fn try_fetch_session_artifact(
         uses_file_mtime,
         can_reuse_rpc: !enrichment_failed,
         last_modified_ms: summary.last_modified_ms,
-        step_count: summary.step_count,
         artifact_hash,
     }))
 }
@@ -9010,7 +9072,6 @@ mod tests {
             uses_file_mtime: false,
             can_reuse_rpc: true,
             last_modified_ms: Some(ANSWERED),
-            step_count: None,
             artifact_hash: None,
         };
         let merged = merge_histories(vec![artifact], Some((contents(export), EXPORTED)))
@@ -9095,7 +9156,6 @@ mod tests {
             uses_file_mtime: true,
             can_reuse_rpc: true,
             last_modified_ms: Some(ANSWERED),
-            step_count: None,
             artifact_hash: None,
         };
         let server = enrichment_test_connection(1);
@@ -9115,25 +9175,18 @@ mod tests {
         assert_eq!(combined[0].lines().count(), 1);
     }
 
-    #[test]
-    #[serial]
-    fn undated_usage_keeps_its_day_when_another_history_is_added() {
-        let temp = tempfile::tempdir().unwrap();
-        let _env = TestEnvGuard::redirect_to(temp.path());
-        let export = |surface: &str| {
-            temp.path()
-                .join(format!(".gemini/{surface}/conversations/shared.pb"))
-        };
-        for surface in ["antigravity", "antigravity-ide"] {
-            fs::create_dir_all(export(surface).parent().unwrap()).unwrap();
-            fs::write(export(surface), surface).unwrap();
-        }
+    /// An app's server with one attempt of 30 tokens in `shared`, which has neither
+    /// a time nor an ID.
+    fn serve_undated(surface: &str, last_modified: Option<i64>) -> AntigravityConnection {
         let (port, _) = serve_rpc_requests(move |method, _| match method {
             "GetAllCascadeTrajectories" => Some((
                 200,
-                serde_json::json!({"cascadeTrajectories": [
-                    {"cascadeId": "shared", "lastModifiedTime": EXPORTED}
-                ]})
+                match last_modified {
+                    Some(time) => serde_json::json!({"cascadeTrajectories": [
+                        {"cascadeId": "shared", "lastModifiedTime": time}
+                    ]}),
+                    None => serde_json::json!({"cascadeTrajectories": []}),
+                }
                 .to_string(),
             )),
             "GetCascadeTrajectoryGeneratorMetadata" => Some((
@@ -9147,31 +9200,180 @@ mod tests {
             "GetCascadeTrajectory" => Some((200, r#"{"trajectory":{"steps":[]}}"#.into())),
             _ => None,
         });
-        let ide = app_server(port, "antigravity-ide");
+        app_server(port, surface)
+    }
+
+    /// How many rows of `shared` have a time, and the tokens and day of the rest.
+    fn undated_usage() -> (usize, Vec<(i64, i64)>) {
+        let path = get_antigravity_sessions_dir()
+            .unwrap()
+            .join(format!("{}.jsonl", session_artifact_file_stem("shared")));
+        // The day is only a fallback, so the row still counts as undated.
+        let (dated, undated) =
+            tm_core::sessions::antigravity::parse_antigravity_file_partitioned(&path);
+        let undated = undated.iter();
+        let undated = undated.map(|row| (row.tokens.input, row.timestamp));
+        (dated.len(), undated.collect())
+    }
+
+    #[test]
+    #[serial]
+    fn undated_usage_keeps_its_day_when_another_history_is_added() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let export = |surface: &str| {
+            temp.path()
+                .join(format!(".gemini/{surface}/conversations/shared.pb"))
+        };
+        for surface in ["antigravity", "antigravity-ide"] {
+            fs::create_dir_all(export(surface).parent().unwrap()).unwrap();
+            fs::write(export(surface), surface).unwrap();
+        }
+        let ide = serve_undated("antigravity-ide", Some(EXPORTED));
         let (desktop, history, _) =
             serve_history("antigravity", &[("desktop", 2)], ANSWERED as u64);
-        let undated = || {
-            let path = get_antigravity_sessions_dir()
-                .unwrap()
-                .join(format!("{}.jsonl", session_artifact_file_stem("shared")));
-            // The day is only a fallback, so the row still counts as undated.
-            let (dated, undated) =
-                tm_core::sessions::antigravity::parse_antigravity_file_partitioned(&path);
-            let found: Vec<(i64, i64)> = undated
-                .iter()
-                .map(|row| (row.tokens.input, row.timestamp))
-                .collect();
-            (dated.len(), found)
-        };
 
         sync_from(&[&ide]);
-        assert_eq!(undated(), (0, vec![(30, EXPORTED)]));
+        assert_eq!(undated_usage(), (0, vec![(30, EXPORTED)]));
         sync_from(&[&desktop]);
-        assert_eq!(undated(), (1, vec![(30, EXPORTED)]));
+        assert_eq!(undated_usage(), (1, vec![(30, EXPORTED)]));
         history.lock().unwrap().push(("later", 3));
         fs::write(export("antigravity"), "another turn").unwrap();
         sync_from(&[&desktop]);
-        assert_eq!(undated(), (2, vec![(30, EXPORTED)]));
+        assert_eq!(undated_usage(), (2, vec![(30, EXPORTED)]));
+    }
+
+    #[test]
+    #[serial]
+    fn servers_running_together_date_their_own_undated_usage() {
+        // Without a listing, the time of the app's own file counts.
+        for listed in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let _env = TestEnvGuard::redirect_to(temp.path());
+            for (surface, time) in [("antigravity", ANSWERED), ("antigravity-ide", EXPORTED)] {
+                let conversations = temp.path().join(format!(".gemini/{surface}/conversations"));
+                fs::create_dir_all(&conversations).unwrap();
+                let export = conversations.join("shared.pb");
+                fs::write(&export, surface).unwrap();
+                let file = fs::File::options().write(true).open(&export).unwrap();
+                let time = UNIX_EPOCH + Duration::from_millis(time as u64);
+                file.set_modified(time).unwrap();
+            }
+            let ide = serve_undated("antigravity-ide", listed.then_some(EXPORTED));
+            // An equal attempt of the other app, three days later.
+            let thursday = serde_json::json!({"generatorMetadata": [{"chatModel": {
+                "responseModel": "gemini-3.7-flash",
+                "retryInfos": [{"usage": {"inputTokens": 30, "createdAt": ANSWERED}}]
+            }}]})
+            .to_string();
+            let (port, _) = serve_rpc_requests(move |method, _| match method {
+                "GetAllCascadeTrajectories" => Some((
+                    200,
+                    serde_json::json!({"cascadeTrajectories": [
+                        {"cascadeId": "shared", "lastModifiedTime": ANSWERED}
+                    ]})
+                    .to_string(),
+                )),
+                "GetCascadeTrajectoryGeneratorMetadata" => Some((200, thursday.clone())),
+                _ => None,
+            });
+            let desktop = app_server(port, "antigravity");
+
+            assert_eq!(sync_from(&[&desktop, &ide]), 1);
+            assert_eq!(
+                undated_usage(),
+                (1, vec![(30, EXPORTED)]),
+                "listed={listed}"
+            );
+            assert_eq!(sync_from(&[]), 0);
+        }
+    }
+
+    /// Combine a stored export with an answer, and read the result as the scanner
+    /// does: the rows with a time, those without and those of the v1 accounting.
+    fn scan_combined(answer: &str, export: &str) -> [Vec<(i64, tm_core::TokenBreakdown)>; 3] {
+        let artifact = SessionArtifact {
+            contents: answer.to_string(),
+            uses_file_mtime: false,
+            can_reuse_rpc: true,
+            last_modified_ms: Some(ANSWERED),
+            artifact_hash: None,
+        };
+        let merged = merge_histories(vec![artifact], Some((export.to_string(), EXPORTED)))
+            .unwrap()
+            .unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), merged.contents).unwrap();
+        let (dated, undated, v1, _) =
+            tm_core::sessions::antigravity::parse_antigravity_file_with_v1_partitioned(file.path());
+        [dated, undated, v1].map(|rows| {
+            rows.into_iter()
+                .map(|row| (row.timestamp, row.tokens))
+                .collect()
+        })
+    }
+
+    fn tokens(input: i64, output: i64, reasoning: i64) -> tm_core::TokenBreakdown {
+        tm_core::TokenBreakdown {
+            input,
+            output,
+            reasoning,
+            ..Default::default()
+        }
+    }
+
+    const ANSWER: &str = r#"{"type":"session_meta","sessionId":"s","modelId":"m","timestamp":null,"version":2}
+{"type":"usage","sessionId":"s","modelId":"m","timestamp":1700259200000,"input":5,"output":5,"reasoning":0,"v":2}
+"#;
+
+    #[test]
+    fn the_time_of_a_generation_stays_a_fallback_when_histories_combine() {
+        let time = EXPORTED - 2 * DAY;
+        let export = format!(
+            r#"{{"type":"session_meta","sessionId":"s","modelId":"m","timestamp":{time}}}
+{{"type":"usage","sessionId":"s","timestamp":null,"input":30,"output":4,"reasoning":1}}
+"#
+        );
+        let [dated, undated, v1] = scan_combined(ANSWER, &export);
+        assert_eq!(dated, [(ANSWERED, tokens(5, 5, 0))]);
+        assert_eq!(undated, [(time, tokens(30, 3, 1))]);
+        assert_eq!(v1, [(ANSWERED, tokens(5, 5, 0))]);
+
+        // It still identifies the attempt, and tells it from one on another day.
+        let answer = |time: i64| {
+            format!(
+                r#"{{"type":"usage","sessionId":"s","modelId":"m","timestamp":{time},"input":30,"output":3,"reasoning":1,"v":2}}"#
+            )
+        };
+        let [dated, undated, _] = scan_combined(&answer(time), &export);
+        assert_eq!(dated, [(time, tokens(30, 3, 1))]);
+        assert!(undated.is_empty());
+        let [dated, undated, _] = scan_combined(&answer(time - DAY), &export);
+        assert_eq!((dated.len(), undated.len()), (1, 1));
+    }
+
+    #[test]
+    fn an_early_export_matches_an_attempt_without_its_reasoning_in_the_output() {
+        let time = EXPORTED - DAY;
+        let legacy = format!(
+            r#"{{"type":"usage","sessionId":"s","modelId":"m","timestamp":{time},"input":30,"output":4,"reasoning":1}}"#
+        );
+        let current = format!(
+            r#"{{"type":"usage","sessionId":"s","modelId":"m","timestamp":{time},"input":30,"output":3,"reasoning":1,"v":2}}"#
+        );
+        for (answer, export) in [(&legacy, &current), (&current, &legacy)] {
+            let [dated, undated, v1] = scan_combined(answer, export);
+            assert_eq!(dated, [(time, tokens(30, 3, 1))]);
+            assert!(undated.is_empty());
+            assert_eq!(v1, [(time, tokens(30, 4, 1))]);
+        }
+        // Below the newer `session_meta` of another row, it still counts the same.
+        let [dated, _, v1] = scan_combined(ANSWER, &legacy);
+        assert_eq!(
+            dated,
+            [(ANSWERED, tokens(5, 5, 0)), (time, tokens(30, 3, 1))]
+        );
+        assert_eq!(v1[1], (time, tokens(30, 4, 1)));
     }
 
     #[test]
@@ -9737,6 +9939,7 @@ mod tests {
         let broken = enrichment_test_connection(broken_port);
         let answers = fetch_session_answers(
             &summary,
+            &ListedSummaries::new(),
             vec![&missing, &broken],
             None,
             &mut TrajectoryEnrichmentBudget::new(),
@@ -9751,6 +9954,7 @@ mod tests {
         let healthy = enrichment_test_connection(healthy_port);
         let answers = fetch_session_answers(
             &summary,
+            &ListedSummaries::new(),
             vec![&missing, &healthy],
             None,
             &mut TrajectoryEnrichmentBudget::new(),
