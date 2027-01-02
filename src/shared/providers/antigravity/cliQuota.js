@@ -67,9 +67,26 @@ function runAgy(command, args, timeout, deps) {
   });
 }
 
+/**
+ * Strip the agent-session credential-store override at the inherited-process
+ * boundary on macOS so explicit per-call `deps.env` overrides stay intact.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {NodeJS.Platform} [platform]
+ * @returns {NodeJS.ProcessEnv}
+ */
+function inheritedCliEnv(env = process.env, platform = process.platform) {
+  if (platform !== 'darwin' || !env.ANTIGRAVITY_AGENT?.trim()
+    || !Object.prototype.hasOwnProperty.call(env, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')) {
+    return env;
+  }
+  const next = { ...env };
+  delete next.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+  return next;
+}
+
 /** @param {CliDeps & { platform?: NodeJS.Platform }} [deps] @param {string} [expectedEmail] */
 async function readAntigravityCliQuota(deps = {}, expectedEmail) {
-  const env = deps.env || process.env;
+  const env = deps.env || inheritedCliEnv(process.env);
   const command = findAgy(env);
   if (!command) return null;
   const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
@@ -169,7 +186,7 @@ function endLiveCliBackoff(providerRuntimeState) {
 
 /** @param {CliDeps} [deps] */
 async function readAntigravityCliEmail(deps = {}) {
-  const env = deps.env || process.env;
+  const env = deps.env || inheritedCliEnv(process.env);
   const command = findAgy(env);
   if (!command) return null;
   const cliDeps = { ...deps, env: deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env };
@@ -187,4 +204,4 @@ async function readLoginEmail(command, cliDeps) {
   return match && match[1].length <= 254 ? match[1].toLowerCase() : null;
 }
 
-module.exports = { endLiveCliBackoff, findAgy, readAntigravityCliQuota, readAntigravityCliEmail, readLiveCliQuota };
+module.exports = { endLiveCliBackoff, findAgy, inheritedCliEnv, readAntigravityCliQuota, readAntigravityCliEmail, readLiveCliQuota };

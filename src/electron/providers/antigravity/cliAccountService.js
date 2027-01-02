@@ -3,7 +3,7 @@
 
 const path = require('node:path');
 const { accountId, isolatedEnvironment } = require('./cliHomes');
-const { findAgy, readAntigravityCliQuota, readLiveCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
+const { findAgy, inheritedCliEnv, readAntigravityCliQuota, readLiveCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
 const { accountKey } = require('../../../shared/providers/antigravity/oauth');
 const { credentialError, createCliCredentialStore, parseCliCredential } = require('./cliCredentials');
 
@@ -25,7 +25,7 @@ function failure(error, fallback) {
 const unavailable = email => ({ accountEmail: email, windows: [] });
 
 /** @param {{homes: ReturnType<typeof import('./cliHomes').createCliHomes>, loginStore?: CliCredentialStore, login: (signal: AbortSignal, onUrl?: (url: string) => void) => Promise<CliCredential>, readEmail?: (signal: AbortSignal) => Promise<string | null>}} options */
-function createAntigravityCliAccountService({ homes, loginStore = createCliCredentialStore(), login, readEmail }) {
+function createAntigravityCliAccountService({ homes, loginStore = createCliCredentialStore({ env: inheritedCliEnv(process.env) }), login, readEmail }) {
   /** @type {Promise<unknown>} */
   let lane = Promise.resolve();
   /** @type {Map<AbortController, Promise<unknown>>} */
@@ -140,9 +140,10 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
 
   /** @param {string} email @param {QuotaDeps} deps @param {AbortSignal} signal */
   async function readSaved(email, deps, signal) {
-    const command = findAgy(deps.env || process.env);
+    const baseEnv = deps.env || inheritedCliEnv(process.env);
+    const command = findAgy(baseEnv);
     if (!command) return null;
-    const env = isolatedEnvironment(deps.env || process.env, homes.homeFor(email));
+    const env = isolatedEnvironment(baseEnv, homes.homeFor(email));
     env.PATH = [path.dirname(command), env.PATH].filter(Boolean).join(path.delimiter);
     const reading = await readAntigravityCliQuota({ ...deps, env, signal }, email);
     // Trust the reading only if the login agy used still belongs to this account.
@@ -151,7 +152,8 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
 
   /** @param {QuotaDeps} deps @param {string[]} accounts */
   async function readProfiles(deps, accounts) {
-    const env = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(deps.env || process.env, deps.signal) : deps.env;
+    const baseEnv = deps.env || inheritedCliEnv(process.env);
+    const env = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(baseEnv, deps.signal) : deps.env;
     const shared = { ...deps, env, resolveLimitsCliEnv: undefined, capabilities: { signal: deps.signal } };
     const live = await loginStore.read().catch(() => null);
     const pending = live?.contents === null ? null

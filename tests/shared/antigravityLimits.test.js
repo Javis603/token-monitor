@@ -1046,7 +1046,7 @@ test('fetchAntigravityLimits does not replace healthy OAuth quota when local RPC
 
 test('fetchAntigravityLimits replaces grouped OAuth quota with a healthier grouped RPC snapshot', async () => {
   // When both local RPC and OAuth return grouped windows, the live local result
-  // (localIsHealthy && localHasGrouped) should win — it is more real-time.
+  // (localIsHealthy && localHasGrouped) should win 鈥?it is more real-time.
   const result = await fetchAntigravityLimits({
     antigravityQuotaSource: 'auto',
     antigravityManagedAccounts: [{
@@ -1101,7 +1101,7 @@ test('fetchAntigravityLimits replaces grouped OAuth quota with a healthier group
   // Local RPC wins because it is healthy and also has grouped windows.
   assert.equal(result[0].source, 'rpc');
   assert.equal(result[0].windows.some((w) => w.windowMinutes === 300), true);
-  assert.equal(result[0].windows[0].remainingPercent, 55); // remainingFraction: 0.55 → remainingPercent: 55
+  assert.equal(result[0].windows[0].remainingPercent, 55); // remainingFraction: 0.55 鈫?remainingPercent: 55
 });
 
 test('fetchAntigravityLimits unshifts local RPC when account does not match managed OAuth accounts', async () => {
@@ -1531,4 +1531,26 @@ test('CLI profile batches retain failed readings separately, reconcile removals 
     antigravityCliQuota: async (_deps, includeSaved) => includeSaved ? [a, b] : a
   });
   assert.equal(auto.accountEmail, a.accountEmail);
+});
+
+test('inheritedCliEnv strips AGY_CLI_FORCE_FILE_TOKEN_STORAGE only for macOS agent sessions without mutating input', () => {
+  const { inheritedCliEnv } = require('../../src/shared/providers/antigravity/cliQuota');
+  const base = {
+    ANTIGRAVITY_AGENT: '1',
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+    HTTPS_PROXY: 'http://127.0.0.1:7890'
+  };
+  const stripped = inheritedCliEnv(base, 'darwin');
+  assert.notEqual(stripped, base);
+  assert.equal(Object.prototype.hasOwnProperty.call(stripped, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'), false);
+  assert.equal(stripped.ANTIGRAVITY_AGENT, '1');
+  assert.equal(stripped.HTTPS_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(base.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1', 'caller env object must not be mutated');
+
+  assert.equal(inheritedCliEnv({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }, 'darwin').AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+  assert.equal(inheritedCliEnv({ ANTIGRAVITY_AGENT: '  ', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }, 'darwin').AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+  assert.equal(inheritedCliEnv(base, 'win32'), base);
+  assert.equal(inheritedCliEnv(base, 'linux'), base);
+  const withoutOverride = { ANTIGRAVITY_AGENT: '1', HTTPS_PROXY: 'http://127.0.0.1:7890' };
+  assert.equal(inheritedCliEnv(withoutOverride, 'darwin'), withoutOverride);
 });
