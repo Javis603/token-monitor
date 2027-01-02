@@ -9,9 +9,10 @@ const legacyList = require('../../src/electron/renderer/limits/legacyAccountList
 const accountShellApi = require('../../src/electron/renderer/limits/accountShell');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
 const { createAccountControl } = require('../../src/electron/renderer/limits/accountControl');
+const { translate } = require('../../src/electron/renderer/i18n');
 const renderer = path.resolve(__dirname, '../../src/electron/renderer');
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function harness(provider, overrides = {}, context = {}, localReadings = [], statusReaders = {}) {
+function harness(provider, overrides = {}, context = {}, localReadings = [], hostOverrides = {}) {
   const document = createDocument();
   const source = fs.readFileSync(path.join(renderer, `limits/providerOwners/${provider}.js`), 'utf8');
   const nodes = {};
@@ -47,7 +48,7 @@ function harness(provider, overrides = {}, context = {}, localReadings = [], sta
     t: (key, params) => key === 'settings.slots.add' ? `＋ Add ${params.provider} account` : key === 'settings.slots.connectedCount' ? `${params.linked}/${params.total}` : key,
     window: { TokenMonitorLegacyAccountList: legacyList, tokenMonitor: { [provider]: api } },
     isSettingsSurfaceVisible: () => true, localProviderStatuses: () => localReadings,
-    strictLocalProviderStatuses: () => localReadings, ...statusReaders, limitProviderEnabled: () => true,
+    strictLocalProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
     accountShellApi, setCursorStatusText(element, text) { element.textContent = text; }, setCursorCheckboxesEnabled() {}, setSettingsSectionExpanded() {}, accountShellErrors: {},
     accountIdentityApi, getActiveAccount: () => activeAccount,
     accountControl: createAccountControl({
@@ -62,6 +63,7 @@ function harness(provider, overrides = {}, context = {}, localReadings = [], sta
     setAccountGroupExpanded() {}, setAccountPanelMessage() {}, encodeURIComponent,
     renderExternalProviderStatus() { owner.renderClaudeWebAccounts(); }, refreshStats: async () => {},
     limitProviderPresentationApi: { limitProviderSettingsRecord: () => null },
+    ...hostOverrides,
   };
   owner = require(path.join(renderer, `limits/providerOwners/${provider}`)).create(host);
   const render = { codex: 'renderCodexAccounts', claude: 'renderClaudeWebAccounts', cursor: 'renderCursorStatus', antigravity: 'renderAntigravityStatus',
@@ -946,22 +948,43 @@ test('Cursor shows the encrypted-storage hint instead of the desktop fallback on
   assert.equal(fallback.classList.contains('hidden'), false);
 });
 
-test('Cursor shows Keychain opt-in only for macOS and a cookie hint elsewhere', async () => {
+test('Cursor binds the Windows desktop import switch when Settings mounts and shows the browser hint on unsupported platforms', async () => {
   let enabled = false;
   let available = true;
+  let fail = true;
   const changes = [];
   const h = harness('cursor', {
+    isKeychainEnabled: async () => enabled,
     status: async () => ({ accounts: [], keychainAvailable: available, keychainEnabled: enabled,
       discoveryNotice: enabled ? '' : 'encrypted-storage' }),
-    setKeychainEnabled: async value => { changes.push(value); enabled = value; return { ok: true }; }
+    setKeychainEnabled: async value => {
+      if (fail) return { ok: false };
+      changes.push(value);
+      enabled = value;
+      return { ok: true };
+    }
+  }, {}, [], {
+    t: (key, params) => translate('en', key, params, 'win32'),
+    setAccountShellError(id, message) { h.host.accountShellErrors[id] = message; }
   });
-  h.owner.start(); h.owner.setup();
+  const { getElementById } = h.document;
+  h.document.getElementById = () => null;
+  h.owner.start();
   await flush();
   const { cursorKeychainInput: input, cursorKeychainRow: row, cursorDiscoveryNotice: notice } = h.nodes;
+  assert.equal(input.listeners.change, undefined);
+  h.document.getElementById = getElementById;
+  h.owner.setup();
+  h.owner.renderCursorStatus();
   assert.equal(row.classList.contains('hidden'), false);
   assert.equal(input.checked, false);
   assert.equal(notice.classList.contains('hidden'), true);
   assert.deepEqual(changes, []);
+  input.checked = true;
+  await input.listeners.change({ target: input });
+  assert.equal(input.checked, false);
+  assert.equal(h.nodes.cursorErrorMessage.textContent, translate('en', 'settings.cursor.keychainFailed', {}, 'win32'));
+  fail = false;
   for (const value of [true, false]) {
     input.checked = value;
     await input.listeners.change({ target: input });

@@ -10,12 +10,12 @@ const { createCursorKeychain } = require('../../src/electron/providers/cursor/ke
 const { createCursorAccountService } = require('../../src/electron/providers/cursor/accountService');
 const { withCursorLifecycle } = require('../../src/shared/providers/cursor/lifecycle');
 
-async function desktop(t) {
+async function desktop(t, platform = 'darwin') {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-keychain-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const calls = [];
   const options = {
-    home, platform: 'darwin', token: 'cursor-safe-storage:v1:first',
+    home, platform, env: { APPDATA: path.join(home, 'Roaming') }, token: 'cursor-safe-storage:v1:first',
     sqlite: { DatabaseSync: class {
       prepare() { return { get: () => ({ value: options.token }) }; }
       close() {}
@@ -37,9 +37,6 @@ async function desktop(t) {
 
 test('only explicit macOS opt-in can start access, and a restart reuses unchanged consent', async t => {
   const { options, calls, keychain } = await desktop(t);
-  for (const platform of ['win32', 'linux']) {
-    assert.equal(await createCursorKeychain({ ...options, platform }).refresh(true), false);
-  }
   assert.equal(await keychain.refresh(), false);
   assert.equal(calls.length, 0);
   for (const invalid of ['{', '{"generation":"old-preview"}']) {
@@ -56,6 +53,120 @@ test('only explicit macOS opt-in can start access, and a restart reuses unchange
   restarted.disable();
   assert.equal(auth.readActiveAccount(options).id, 'user_TEST');
   assert.equal(restarted.enabled(), false);
+});
+
+test('macOS still accepts an existing consent record at its original path', async t => {
+  const { options, calls, keychain } = await desktop(t);
+  const { id: accountId, createdAt } = auth.readActiveAccount(options);
+  const file = path.join(path.dirname(auth.credentialsPath(options.home)), 'token-monitor-cursor-keychain.json');
+  const consent = { accountId, createdAt, digest: auth.desktopDigest(options.token) };
+  fs.writeFileSync(file, JSON.stringify(consent));
+  assert.equal(auth.consentPath(options), file);
+  assert.equal(keychain.enabled(), true);
+  assert.equal(await keychain.refresh(), false);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(auth.readCursorDesktopSignIn(options), { state: 'signed-in', userId: accountId });
+  keychain.disable();
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('Windows only imports encrypted Cursor sign-ins after device-local opt-in', async t => {
+  const { options, calls, keychain } = await desktop(t, 'win32');
+  const { id: accountId, createdAt } = auth.readActiveAccount(options);
+  const windowsFile = auth.consentPath(options);
+  const macFile = auth.consentPath({ ...options, platform: 'darwin' });
+  const expectedConsent = () => ({ accountId, createdAt, digest: auth.desktopDigest(options.token) });
+  fs.writeFileSync(macFile, JSON.stringify(expectedConsent()));
+  const service = createCursorAccountService({
+    keychain,
+    auth: {
+      ...auth,
+      listAccounts: () => [],
+      runCursorDiscover: () => auth.runCursorDiscover(options),
+      readCursorDesktopSignIn: () => auth.readCursorDesktopSignIn(options)
+    },
+    getCursorDisabledAccountIds: () => [],
+    getCursorManualAccountIds: () => [],
+    queueLimitInvalidation() {},
+    refreshUsage() {}
+  });
+  let loginChanges = 0;
+  options.onCursorLoginChanged = () => { loginChanges++; };
+  assert.deepEqual(await service.status({ discover: true }), {
+    loggedIn: false, accounts: [], discoveryNotice: 'encrypted-storage',
+    keychainEnabled: false, keychainAvailable: true, linkedCount: 0
+  });
+  assert.equal(await service.isKeychainEnabled(), false);
+  await auth.runCursorSync({
+    ...options, discover: true,
+    async runSubcommand(args) {
+      assert.deepEqual(args, ['sync', '--json', '--stored-only', '--billing-since', '2026-10-01']);
+      return '{"synced":true}';
+    }
+  });
+  assert.equal(loginChanges, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(fs.existsSync(windowsFile), false);
+
+  assert.deepEqual(await service.setKeychainEnabled(true), { ok: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(windowsFile, 'utf8')), expectedConsent());
+  const restarted = createCursorKeychain(options);
+  assert.equal(restarted.enabled(), true);
+  assert.deepEqual(await auth.runCursorDiscover(options), { discovered: true, accountId });
+  await restarted.refresh();
+  assert.equal(calls.length, 1);
+
+  options.token += '-rotated';
+  assert.deepEqual(await auth.runCursorDiscover(options), { discovered: false, reason: 'encrypted-storage' });
+  assert.equal(loginChanges, 1);
+  assert.deepEqual(await service.refreshKeychain(), { ok: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(windowsFile, 'utf8')), expectedConsent());
+  assert.equal(calls.length, 2);
+
+  assert.deepEqual(await service.setKeychainEnabled(false), { ok: true });
+  assert.equal(restarted.enabled(), false);
+  assert.equal(fs.existsSync(windowsFile), false);
+  assert.equal(fs.existsSync(macFile), true);
+  assert.equal(auth.readActiveAccount(options).id, accountId);
+  options.token += '-after-revocation';
+  assert.equal((await service.status({ discover: true })).discoveryNotice, 'encrypted-storage');
+  assert.equal(loginChanges, 1);
+  assert.equal(calls.length, 2);
+});
+
+test('Linux cannot opt in even with an encrypted Cursor sign-in', async t => {
+  const { options, calls, keychain } = await desktop(t, 'linux');
+  assert.equal(keychain.available, false);
+  assert.equal(keychain.enabled(), false);
+  assert.equal(await keychain.refresh(true), false);
+  assert.deepEqual(await auth.runCursorDiscover(options), { discovered: false, reason: 'encrypted-storage' });
+  assert.deepEqual(calls, []);
+});
+
+test('Windows account removal cancels an import and consent cannot transfer to a recreated account', async t => {
+  const { options, calls, keychain } = await desktop(t, 'win32');
+  await keychain.refresh(true);
+  options.token += '-rotated';
+  const gate = Promise.withResolvers();
+  options.prompt = () => gate.promise;
+  const importing = keychain.refresh();
+  assert.equal(keychain.enabled(), true);
+  keychain.disable('user_TEST');
+  assert.equal(calls.at(-1).aborted, true);
+  gate.resolve();
+  assert.equal(await importing, false);
+  assert.equal(fs.existsSync(auth.consentPath(options)), false);
+
+  options.prompt = null;
+  await keychain.refresh(true);
+  const file = auth.credentialsPath(options.home);
+  const credentials = JSON.parse(fs.readFileSync(file, 'utf8'));
+  credentials.accounts.user_TEST.createdAt = '2026-01-01T00:00:00.000Z';
+  fs.writeFileSync(file, JSON.stringify(credentials));
+  options.token += '-recreated-account';
+  assert.equal(keychain.enabled(), false);
+  assert.equal(await keychain.refresh(), false);
+  assert.equal(calls.length, 3);
 });
 
 test('overlapping settings and worker requests share one prompt and revocation wins', async t => {

@@ -43,3 +43,21 @@ test('each surface builds only requested dictionaries and falls back to English 
   assert.equal(translate('ja', 'missing.translation'), 'missing.translation');
   assert.deepEqual(Object.keys(MESSAGES).sort(), locales);
 });
+
+test('Cursor desktop import has Windows-specific switch copy in every locale', () => {
+  const keys = ['settings.cursor.keychain', 'settings.cursor.keychainNote', 'settings.cursor.keychainFailed'];
+  for (const locale of Object.keys(MESSAGES)) {
+    for (const key of keys) {
+      const windows = MESSAGES[locale][`${key}@win32`];
+      assert.ok(windows, `${locale} needs ${key}@win32`);
+      assert.doesNotMatch(windows, /macOS|Keychain|鑰匙圈|钥匙串|키체인|キーチェーン|llavero|Chaves/i);
+      assert.equal(translate(locale, key, {}, 'win32'), windows);
+      assert.equal(translate(locale, key, {}, 'darwin'), MESSAGES[locale][key]);
+      assert.notEqual(windows, MESSAGES[locale][key]);
+    }
+    assert.match(translate(locale, keys[1], {}, 'win32'), /Windows.*DPAPI/);
+  }
+  assert.equal(translate('en', keys[0], {}, 'darwin'), 'Use macOS Keychain');
+  assert.equal(translate('en', keys[1], {}, 'darwin'), 'Detects the account signed in to the Cursor desktop app. macOS may ask for permission when that sign-in changes.');
+  assert.equal(translate('en', keys[2], {}, 'darwin'), 'Could not update Keychain access. Try the switch again or add a browser cookie.');
+});
