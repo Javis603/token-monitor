@@ -549,7 +549,12 @@
     const ramTotal=ramRows.reduce((s,r)=>s+r.total,0);
     const ramPeak=ramRows.reduce((best,r)=>!best || r.ram/r.total>best.ram/best.total?r:best,/** @type {SystemReading|null} */ (null));
     const ramPct=ramTotal>0?ramUsed*100/ramTotal:null;
-    const ramSeries=ramTotal>0?fleetSeries(r=>r.ram,'sum').map(p=>({at:p.at,value:p.value==null?null:p.value*100/ramTotal})):[];
+    const ramUsedSeries=fleetSeries(r=>Number.isFinite(r.ram) && Number.isFinite(r.total) && r.total>0 ? r.ram : null,'sum');
+    const ramTotalSeries=fleetSeries(r=>Number.isFinite(r.ram) && Number.isFinite(r.total) && r.total>0 ? r.total : null,'sum');
+    const ramSeries=ramUsedSeries.map((p,i)=>{
+      const cap=ramTotalSeries[i]?.value;
+      return {at:p.at,value:p.value!=null && cap!=null && cap>0 ? p.value*100/cap : null};
+    });
     const ramCard=kpiCard(
       'ram',metrics.sysRam[2],t('memory'),ramTotal>0?fmt('ram',ramTotal,true):'—',
       fmt('cpu',ramPct),ramTotal>0?fmt('ram',ramUsed,true):'',
