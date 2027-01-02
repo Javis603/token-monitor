@@ -12,6 +12,8 @@ const { tokscaleClientFilter } = require('../../src/shared/collector');
 
 const manifest = fs.readFileSync(path.resolve(__dirname, '../../engine/Cargo.toml'), 'utf8');
 const workspaceVersion = manifest.match(/^version = "([^"]+)"/m)[1];
+// Accepted TM_ENGINE_REFERENCE_BIN versions from before the 4.30.0 additions.
+const OLDER_REFERENCES = ['4.27.1', '4.29.0'];
 const candidate = fixtures.parityBinary();
 const group = 'client,workspace,session,model';
 const filters = tokscaleClientFilter(KNOWN_CLIENTS);
@@ -52,12 +54,13 @@ function byValue(a, b) {
   return JSON.stringify(a).localeCompare(JSON.stringify(b));
 }
 
-function comparable(text, legacy = false) {
+function comparable(text, version = workspaceVersion) {
+  const legacy = version === '4.27.1';
   const result = JSON.parse(text);
   delete result.meta?.generatedAt;
   // Source rows within a day come from a Rust HashMap. Keep calendar order.
   if (result.meta?.version) {
-    assert.equal(result.meta.version, legacy ? '4.27.1' : workspaceVersion);
+    assert.equal(result.meta.version, version);
     delete result.meta.version;
   }
   for (const day of result.contributions || []) {
@@ -110,7 +113,7 @@ test('graph discovers MCP names only in the requested home', { skip: !candidate 
 
 test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine' }, async t => {
   const reference = process.env.TM_ENGINE_REFERENCE_BIN;
-  let legacyReference = false;
+  let referenceVersion = workspaceVersion;
   const binaries = [candidate];
   if (reference) binaries.push(path.resolve(reference));
   const indices = binaries.map((_, index) => index);
@@ -151,15 +154,17 @@ test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine
       return a.stdout;
     }
     const expected = comparable(a.stdout);
-    if (b) assert.deepEqual(comparable(b.stdout, legacyReference), expected, args.join(' '));
+    if (b) assert.deepEqual(comparable(b.stdout, referenceVersion), expected, args.join(' '));
     return expected;
   }
 
   await t.test('advertised client catalog, fork-only filters, capabilities and version', () => {
     const catalog = verifyClients(candidate);
-    assert.equal(catalog.size, 69); // 67 parsers, 9router alias, synthetic meta-client.
-    assert.ok(catalog.has('sable'));
-    assert.ok(!filters.split(',').includes('sable'));
+    assert.equal(catalog.size, 71); // 69 parsers, 9router alias, synthetic meta-client.
+    for (const client of ['sable', 'codeaf', 'vllm']) {
+      assert.ok(catalog.has(client));
+      assert.ok(!filters.split(',').includes(client));
+    }
     assert.equal(filters.split(',').length, 52);
     for (const index of indices) {
       const help = run(index, ['--help']);
@@ -169,10 +174,11 @@ test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine
       }
       const version = run(index, ['--version']).stdout.trim();
       if (index) {
-        legacyReference = /^(?:tokscale|tm-engine) 4\.27\.1$/.test(version);
-        if (!legacyReference) assert.equal(version.replace(/^tokscale /, 'tm-engine '), 'tm-engine ' + workspaceVersion);
+        referenceVersion = version.replace(/^(?:tokscale|tm-engine) /, '');
+        assert.ok([...OLDER_REFERENCES, workspaceVersion].includes(referenceVersion), version);
         const expected = new Set(catalog);
-        if (legacyReference) expected.delete('sable');
+        if (referenceVersion === '4.27.1') expected.delete('sable');
+        if (OLDER_REFERENCES.includes(referenceVersion)) for (const client of ['codeaf', 'vllm']) expected.delete(client);
         assert.deepEqual(verifyClients(binaries[index]), expected);
       } else assert.equal(version, 'tm-engine ' + workspaceVersion);
       assert.equal(run(index, ['--json', '--client', 'bad-client']).status, 2);
@@ -263,7 +269,11 @@ test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine
     compare(['cursor', 'status'], 0, 'text');
     compare(['cursor', 'sync', '--json', '--stored-only', '--billing-since', '2026-01-01'], 1);
     if (process.platform === 'darwin') compare(['cursor', 'import-desktop'], 1, 'text');
-    else for (const index of indices) assert.equal(run(index, ['cursor', 'import-desktop']).status, 2);
+    else for (const index of indices) {
+      // Windows gained the import in 4.30.0; older references reject the subcommand.
+      const supported = process.platform === 'win32' && !(index && OLDER_REFERENCES.includes(referenceVersion));
+      assert.equal(run(index, ['cursor', 'import-desktop']).status, supported ? 1 : 2);
+    }
     compare(['cursor', 'logout'], 0, 'text');
   });
   await t.test('Antigravity discovery without a running server and budget validation', () => {

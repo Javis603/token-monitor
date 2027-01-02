@@ -237,3 +237,45 @@ test('parity prefers the override and prepared engine before falling back to unp
   selected = { source: 'missing' };
   assert.equal(parityBinary(dir), release);
 });
+
+test('resolvePrepared calls selectTarget at most once and preserves target override semantics', t => {
+  const { options, workspace } = checkout(t);
+  const root = path.dirname(workspace);
+  const targetsPath = require.resolve(path.join(root, 'scripts/engine/targets'));
+  const ensurePath = require.resolve(path.join(root, 'scripts/engine/ensure'));
+  const origTargetsExports = require(targetsPath);
+  t.after(() => {
+    delete require.cache[targetsPath];
+    delete require.cache[ensurePath];
+  });
+
+  let calls = 0;
+  const hostTarget = selectTarget();
+  const otherTarget = hostTarget === 'win32-x64' ? 'darwin-arm64' : 'win32-x64';
+  require.cache[targetsPath] = {
+    id: targetsPath,
+    filename: targetsPath,
+    loaded: true,
+    exports: {
+      ...origTargetsExports,
+      selectTarget: (...args) => {
+        calls++;
+        return origTargetsExports.selectTarget(...args);
+      }
+    }
+  };
+  delete require.cache[ensurePath];
+  const { resolvePrepared } = require(ensurePath);
+
+  const cacheDir = options.cacheDir;
+  assert.equal(resolvePrepared({ cacheDir, override: '' }).target, hostTarget);
+  assert.equal(calls, 1);
+
+  calls = 0;
+  assert.equal(resolvePrepared({ cacheDir, override: '', target: hostTarget }).target, hostTarget);
+  assert.equal(calls, 1);
+
+  calls = 0;
+  assert.equal(resolvePrepared({ cacheDir, override: '', target: otherTarget }).target, otherTarget);
+  assert.equal(calls, 1);
+});

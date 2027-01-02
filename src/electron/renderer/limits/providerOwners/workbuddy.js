@@ -185,13 +185,10 @@ function renderWorkbuddyStatus() {
   accountList.update(accounts.map(account => ({ ...account, defaultSourceIconKind: 'web' })), host.localProviderStatuses('workbuddy'));
 }
 
-function initWorkbuddyAccountSettings() {
+// Account data other views read. Runs at startup; setup binds Settings later.
+function start() {
   const api = window.tokenMonitor.workbuddy;
-  const toggle = document.getElementById('workbuddySettingsToggle');
-  if (!api || !toggle) return;
-  toggle.addEventListener('click', () => setAccountGroupExpanded('workbuddy', !state.workbuddyAccountExpanded, 'workbuddyAccountExpanded'));
-  setAccountGroupExpanded('workbuddy', false, 'workbuddyAccountExpanded');
-  renderWorkbuddyStatus();
+  if (!api) return;
   api.onAccounts(applyWorkbuddyAccounts);
   const revision = state.workbuddyAccountsRevision || 0;
   api.accounts().then((accounts) => {
@@ -201,6 +198,15 @@ function initWorkbuddyAccountSettings() {
     state.workbuddyAccountError = workbuddyAccountError('', 'accountsFailed');
     renderWorkbuddyStatus();
   });
+}
+
+function initWorkbuddyAccountSettings() {
+  const api = window.tokenMonitor.workbuddy;
+  const toggle = document.getElementById('workbuddySettingsToggle');
+  if (!api || !toggle) return;
+  toggle.addEventListener('click', () => setAccountGroupExpanded('workbuddy', !state.workbuddyAccountExpanded, 'workbuddyAccountExpanded'));
+  setAccountGroupExpanded('workbuddy', false, 'workbuddyAccountExpanded');
+  renderWorkbuddyStatus();
   document.getElementById('workbuddyAddCnAccountButton')?.addEventListener('click', () => startWorkbuddyLogin('cn'));
   document.getElementById('workbuddyAddAiAccountButton')?.addEventListener('click', () => startWorkbuddyLogin('ai'));
   document.getElementById('workbuddyCancelLoginButton')?.addEventListener('click', cancelWorkbuddyLogin);
@@ -210,5 +216,5 @@ function setup() {
 
 
 }
- return { state, workbuddyAccountError, applyWorkbuddyAccounts, mutateWorkbuddyAccount, finishWorkbuddyLogin, startWorkbuddyLogin, cancelWorkbuddyLogin, renderWorkbuddyStatus, refreshReadings: () => accountList?.refreshReadings(), initWorkbuddyAccountSettings, setup };
+ return { state, workbuddyAccountError, applyWorkbuddyAccounts, mutateWorkbuddyAccount, finishWorkbuddyLogin, startWorkbuddyLogin, cancelWorkbuddyLogin, renderWorkbuddyStatus, refreshReadings: () => accountList?.refreshReadings(), initWorkbuddyAccountSettings, start, setup };
 });

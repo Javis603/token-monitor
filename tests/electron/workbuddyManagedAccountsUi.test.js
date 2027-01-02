@@ -234,6 +234,7 @@ test('account pushes beat stale initial reads and both regional buttons call the
     onAccounts: (callback) => { push = callback; }, accounts: () => initial.promise,
     addAccount: async (realm) => { realms.push(realm); return { ok: false, errorCode: 'CANCELED' }; }
   });
+  h.run('start()');
   h.run('initWorkbuddyAccountSettings()');
   push([account]);
   initial.resolve([]);

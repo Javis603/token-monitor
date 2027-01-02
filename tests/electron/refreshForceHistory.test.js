@@ -146,7 +146,7 @@ test('fetchStats forces History for explicit usage refreshes and keeps plain for
 });
 
 test('Full scan clears old notices and only shows actionable results', async () => {
-  const handler = rendererSource.match(/document\.getElementById\('fullUsageScanButton'\)[\s\S]*?\n\}\);/)[0];
+  const handler = rendererSource.match(/document\.getElementById\('fullUsageScanButton'\)[\s\S]*?\n\s*\}\);/)[0];
   const status = { dataset: {} };
   const button = { dataset: {}, addEventListener: (_, fn) => { button.click = fn; } };
   let result;

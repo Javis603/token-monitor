@@ -13472,6 +13472,13 @@ label.leaderboard-option > input { pointer-events: auto; }
   .connection-source-actions { align-items: flex-start; max-width: 100%; text-align: left; }
   .connection-source-list { justify-content: flex-start; }
 }
+/* A mode selector needs more room beside its sources than a plain title. */
+@container (max-width: 320px) {
+  .connection-source-main:has(.connection-source-select) { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .connection-source-main:has(.connection-source-select) .connection-source-copy { min-width: 0; max-width: 100%; }
+  .connection-source-main:has(.connection-source-select) .connection-source-actions { align-items: flex-start; max-width: 100%; text-align: left; }
+  .connection-source-main:has(.connection-source-select) .connection-source-list { justify-content: flex-start; }
+}
 
 /* Provider editors retain their own controls inside the shared account card. */
 .legacy-editor-reveal .legacy-editor-content.hidden { display: block !important; }

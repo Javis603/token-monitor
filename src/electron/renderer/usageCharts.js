@@ -636,11 +636,14 @@
       defsParts.push(`<radialGradient id="${escapeXml(spotlightGradientId)}" gradientUnits="userSpaceOnUse" cx="-200" cy="-200" r="${radius}"><stop offset="0" stop-color="white" stop-opacity="1"></stop><stop offset="0.35" stop-color="white" stop-opacity="0.62"></stop><stop offset="0.75" stop-color="white" stop-opacity="0"></stop></radialGradient><mask id="${escapeXml(spotlightMaskId)}"><rect x="0" y="0" width="${svgRound(modelWidth)}" height="${svgRound(modelHeight)}" fill="url(#${escapeXml(spotlightGradientId)})"></rect></mask>`);
     }
     const defs = defsParts.length ? `<defs>${defsParts.join('')}</defs>` : '';
-    const initialVisibility = o.initialHidden ? ' data-motion-hidden="true" opacity="0"' : '';
-    const cellAttrs = (c) => `class="heat lvl-${c.intensity}" data-d="${escapeXml(c.date)}" data-t="${svgRound(c.tokens || 0)}" data-cost="${svgRound(c.cost || 0)}" x="${svgRound(c.x)}" y="${svgRound(c.y)}" width="${svgRound(c.size)}" height="${svgRound(c.size)}" rx="${svgRound(Math.max(0, Number(o.radius) || 0))}"${initialVisibility}`;
-    const cells = (model.cells || []).map((c) =>
-      `<rect ${cellAttrs(c)}>${o.titleOf(c) ? `<desc>${escapeXml(o.titleOf(c))}</desc>` : ''}</rect>`
-    ).join('');
+    const cellAttrs = (c) => `class="heat lvl-${c.intensity}" data-d="${escapeXml(c.date)}" data-t="${svgRound(c.tokens || 0)}" data-cost="${svgRound(c.cost || 0)}" x="${svgRound(c.x)}" y="${svgRound(c.y)}" width="${svgRound(c.size)}" height="${svgRound(c.size)}" rx="${svgRound(Math.max(0, Number(o.radius) || 0))}"`;
+    const cellSvg = (c) => `<rect ${cellAttrs(c)}>${o.titleOf(c) ? `<desc>${escapeXml(o.titleOf(c))}</desc>` : ''}</rect>`;
+    // Every day of a week enters at once, so the entry animates one group per week.
+    const cells = o.initialHidden
+      ? [...Map.groupBy(model.cells || [], (c) => c.x).values()].map((week) =>
+        `<g class="heat-column" data-motion-hidden="true" opacity="0">${week.map(cellSvg).join('')}</g>`
+      ).join('')
+      : (model.cells || []).map(cellSvg).join('');
     const brightCells = spotlightId
       ? (model.cells || []).map((c) =>
         `<rect class="heat heat-bright lvl-${c.intensity}" x="${svgRound(c.x)}" y="${svgRound(c.y)}" width="${svgRound(c.size)}" height="${svgRound(c.size)}" rx="${svgRound(Math.max(0, Number(o.radius) || 0))}"></rect>`

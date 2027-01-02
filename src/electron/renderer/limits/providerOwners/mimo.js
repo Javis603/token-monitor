@@ -64,6 +64,14 @@ function setMimoAddExpanded(expanded) {
   document.getElementById('mimoAddDetails')?.classList.toggle('hidden', !next);
   document.getElementById('mimoManualPanel')?.classList.toggle('expanded', next);
 }
+// Account data other views read. Runs at startup; setup binds Settings later.
+function start() {
+  window.tokenMonitor.mimo.onAccounts((accounts) => {
+    state.settings.mimoManagedAccounts = accounts || [];
+    renderMimoStatus();
+  });
+  void refreshMimoAccounts();
+}
 function setup() {
   const mimoToggle = document.getElementById('mimoSettingsToggle');
   if (mimoToggle) {
@@ -80,13 +88,6 @@ function setup() {
     addToggle?.addEventListener('click', () => setMimoAddExpanded(addDetails?.classList.contains('hidden')));
     setMimoAccountExpanded(false);
     renderMimoStatus();
-
-    window.tokenMonitor.mimo.onAccounts((accounts) => {
-      state.settings.mimoManagedAccounts = accounts || [];
-      renderMimoStatus();
-    });
-
-    void refreshMimoAccounts();
 
     document.getElementById('mimoOpenConsoleButton').addEventListener('click', async () => {
       const result = await window.tokenMonitor.mimo.openConsole();
@@ -145,5 +146,5 @@ function setup() {
 
 
 }
- return { state, setMimoAccountExpanded, refreshReadings: () => accountList?.refreshReadings(), refreshMimoAccounts, mimoSettingsAccountTitle, renderMimoStatus, setup };
+ return { state, setMimoAccountExpanded, refreshReadings: () => accountList?.refreshReadings(), refreshMimoAccounts, mimoSettingsAccountTitle, renderMimoStatus, start, setup };
 });

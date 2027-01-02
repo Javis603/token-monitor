@@ -31,7 +31,7 @@
       '.dash-drawer-titles', '.dash-drawer-body', '.dash-settings',
       '.sm-results', '.sm-members', '.sm-device', '.sm-fleet-sort'
     ].join(', '),
-    notch: `${PLUGIN_TABLE}, .notch-active-list, .notch-recent-list, system-meter .sm-fleet`,
+    notch: `${PLUGIN_TABLE}, .notch-active-list, .notch-recent-list`,
     spend: '#spendTooltip .limit-detail-tooltip',
     plugin: `${SELECTS}, ${PLUGIN_TABLE}, #pageContent, .page-rich-viewport`,
     onboarding: SELECTS

@@ -1549,6 +1549,12 @@ impl<'a> PricingWindow<'a> {
         self.preserve_pricing_warning && !pricing::incomplete_pricing_warned()
     }
 
+    // Warm rows outside the window skip estimated pricing, so a missing
+    // estimate there says nothing about the catalog.
+    fn prices(&self, message: &UnifiedMessage) -> bool {
+        self.preserve_pricing_warning || self.matches(message)
+    }
+
     fn matches(&self, message: &UnifiedMessage) -> bool {
         let pinned_date = self
             .timezone
@@ -2035,6 +2041,7 @@ fn bb_row_recorded_by_provider(
 
 struct FlushContext<'a> {
     pricing: Option<&'a pricing::PricingService>,
+    price_window: Option<&'a PricingWindow<'a>>,
     include_all: bool,
     requested: HashSet<&'a str>,
     include_synthetic: bool,
@@ -2083,6 +2090,19 @@ fn matches_flush_identity(
     context.include_all || retain_for_requested_clients(client, model, provider, &context.requested)
 }
 
+// A gateway or sibling snapshot can resolve a provisional model. A source
+// estimate (e.g. Hermes SQLite) can also bypass catalog pricing entirely.
+fn needs_pricing_warning(message: &UnifiedMessage) -> bool {
+    use sessions::EstimateStatus::*;
+    !message.has_authoritative_cost()
+        && message.tokens.total() > 0
+        && match message.estimate_status {
+            PartialEstimate | StaleEstimate => true,
+            Unpriced => message.cost_source == CostSource::Unknown,
+            CurrentEstimate | Authoritative => false,
+        }
+}
+
 /// Apply the post-filter parse tail to a message whose source eligibility has
 /// already been decided. The OpenCodex overlay can alter model/provider without
 /// changing the original client or Synthetic selection.
@@ -2104,6 +2124,13 @@ fn flush_retained_message<S: MessageSink>(
         message.machine_label = Some(SharedStr::from(local));
     }
 
+    if context
+        .price_window
+        .is_none_or(|window| window.prices(&message))
+        && needs_pricing_warning(&message)
+    {
+        pricing::warn_incomplete_pricing(&message.model_id);
+    }
     sink.accept_with_estimate_source(message, estimate_source);
 }
 
@@ -2616,7 +2643,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                     if message.client == "codex" {
                         window.needs_historical_pricing() || window.matches(message)
                     } else {
-                        window.preserve_pricing_warning || window.matches(message)
+                        window.prices(message)
                     }
                 })
             {
@@ -4223,6 +4250,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         let timezone = bucket_tz::BucketTimezone::from_scanner_settings(scanner_settings);
         FlushContext {
             pricing,
+            price_window,
             include_all,
             requested: clients.iter().map(String::as_str).collect(),
             include_synthetic,
@@ -4727,6 +4755,14 @@ fn parse_all_messages_streaming<S: MessageSink>(
                             if !check_magpie
                                 || sessions::magpie::codex_response_id(&message).is_none()
                             {
+                                // No gateway can resolve this row, and it never
+                                // reaches the flush that reports pricing gaps.
+                                if codex_report_window
+                                    .is_some_and(PricingWindow::needs_historical_pricing)
+                                    && needs_pricing_warning(&message)
+                                {
+                                    pricing::warn_incomplete_pricing(&message.model_id);
+                                }
                                 continue;
                             }
                             // Usage records can still supply a fallback ID from the key
@@ -6027,6 +6063,19 @@ fn parse_all_messages_streaming<S: MessageSink>(
         sessions::lmstudio::parse_lmstudio_file,
     );
 
+    let mut vllm_messages = Vec::new();
+    parse_cached_lane(
+        &scan_result,
+        &mut source_cache,
+        pricing,
+        price_window,
+        &mut vllm_messages,
+        &machine_labeler,
+        ClientId::Vllm,
+        sessions::vllm::parse_vllm_file,
+    );
+    all_messages.extend(sessions::vllm::dedup_receipts(vllm_messages));
+
     // Unsloth Studio stores both internal chat usage and authenticated API
     // receipts in a live SQLite database. Use the SQLite-aware fingerprint so
     // WAL-only writes invalidate the cache, then dedupe configured overlapping
@@ -6099,6 +6148,19 @@ fn parse_all_messages_streaming<S: MessageSink>(
         &machine_labeler,
         ClientId::Sable,
         sessions::sable::parse_sable_file,
+    );
+
+    // Code AF writes one append-only log. Deduplicate synced copies by
+    // stable row ID when present.
+    parse_cached_lane_deduped(
+        &scan_result,
+        &mut source_cache,
+        pricing,
+        price_window,
+        &mut all_messages,
+        &machine_labeler,
+        ClientId::Codeaf,
+        sessions::codeaf::parse_codeaf_file,
     );
 
     // Muse Code `model_completed` records carry usage but never a cost, so
@@ -6781,9 +6843,17 @@ fn parse_all_messages_streaming<S: MessageSink>(
             source_cache.insert(entry);
         }
     }
-    all_messages.extend(sessions::kiro::suppress_snapshots_covered_by_executions(
-        kiro_file_messages,
-    ));
+    let mut kiro_merged =
+        sessions::kiro::suppress_snapshots_covered_by_executions(kiro_file_messages);
+    // A snapshot can identify an execution that had no model at first parse.
+    for message in &mut kiro_merged {
+        if message.estimate_status == sessions::EstimateStatus::Unpriced
+            && price_window.is_none_or(|window| window.prices(message))
+        {
+            apply_pricing_if_available(message, pricing);
+        }
+    }
+    all_messages.extend(kiro_merged);
 
     if let Some(db_path) = &scan_result.kiro_db {
         let mut kiro_db_messages: Vec<UnifiedMessage> = sessions::kiro::parse_kiro_sqlite(db_path)
@@ -9524,9 +9594,6 @@ fn apply_pricing_if_available(
     let stale =
         message.cost > 0.0 || message.estimate_status == sessions::EstimateStatus::StaleEstimate;
     let Some(pricing) = pricing else {
-        if message.tokens.total() > 0 {
-            pricing::warn_incomplete_pricing(&message.model_id);
-        }
         message.cost = 0.0;
         message.cost_source = CostSource::Unknown;
         message.estimate_status = if stale {
@@ -9536,7 +9603,7 @@ fn apply_pricing_if_available(
         };
         return;
     };
-    let estimate = pricing.estimate_message(message);
+    let estimate = pricing.estimate_before_reconciliation(message);
     message.cost = estimate.cost;
     message.estimate_status = if estimate.coverage {
         sessions::EstimateStatus::CurrentEstimate
@@ -10738,6 +10805,18 @@ pub fn parse_local_clients_with_codex_rollouts(
     counts.set(ClientId::LmStudio, lmstudio_count);
     messages.extend(lmstudio_msgs);
 
+    let vllm_messages = scan_result
+        .get(ClientId::Vllm)
+        .par_iter()
+        .flat_map(|path| sessions::vllm::parse_vllm_file(path))
+        .collect();
+    let vllm_msgs: Vec<ParsedMessage> = sessions::vllm::dedup_receipts(vllm_messages)
+        .iter()
+        .map(unified_to_parsed)
+        .collect();
+    counts.set(ClientId::Vllm, summed_parsed_message_count(&vllm_msgs));
+    messages.extend(vllm_msgs);
+
     let unsloth_msgs_raw: Vec<UnifiedMessage> = scan_result
         .get(ClientId::Unsloth)
         .par_iter()
@@ -10797,6 +10876,21 @@ pub fn parse_local_clients_with_codex_rollouts(
     let sable_count = summed_parsed_message_count(&sable_msgs);
     counts.set(ClientId::Sable, sable_count);
     messages.extend(sable_msgs);
+
+    let codeaf_msgs_raw: Vec<UnifiedMessage> = scan_result
+        .get(ClientId::Codeaf)
+        .par_iter()
+        .flat_map(|path| sessions::codeaf::parse_codeaf_file(path))
+        .collect();
+    let mut codeaf_seen: HashSet<String> = HashSet::new();
+    let codeaf_msgs: Vec<ParsedMessage> = codeaf_msgs_raw
+        .into_iter()
+        .filter(|message| should_keep_deduped_message(&mut codeaf_seen, message))
+        .map(|message| unified_to_parsed(&message))
+        .collect();
+    let codeaf_count = summed_parsed_message_count(&codeaf_msgs);
+    counts.set(ClientId::Codeaf, codeaf_count);
+    messages.extend(codeaf_msgs);
 
     let muse_msgs_raw: Vec<UnifiedMessage> = scan_result
         .get(ClientId::Muse)
@@ -12331,6 +12425,7 @@ pub fn parsed_to_unified(msg: &ParsedMessage, cost: f64) -> UnifiedMessage {
         hermes_last_active_ms: None,
         claude_entry_uuid: Default::default(),
         codex_response_id: None,
+        codex_thread_confirmed: false,
         grok_snapshot_updated_at: None,
         machine_label: None,
     }
@@ -12658,6 +12753,7 @@ mod tests {
 
         let context = FlushContext {
             pricing: None,
+            price_window: None,
             include_all: true,
             requested: HashSet::new(),
             include_synthetic: true,
@@ -12812,6 +12908,7 @@ mod tests {
 
         let flush_context = FlushContext {
             pricing: None,
+            price_window: None,
             include_all: true,
             requested: HashSet::new(),
             include_synthetic: true,
@@ -13137,6 +13234,7 @@ mod tests {
         let machine_labeler = machine_label::MachineLabeler::default();
         let flush_context = FlushContext {
             pricing: None,
+            price_window: None,
             include_all: true,
             requested: HashSet::new(),
             include_synthetic: true,
@@ -13259,6 +13357,7 @@ mod tests {
         let machine_labeler = machine_label::MachineLabeler::default();
         let flush_context = FlushContext {
             pricing: None,
+            price_window: None,
             include_all: true,
             requested: HashSet::new(),
             include_synthetic: true,
@@ -17016,6 +17115,12 @@ mod tests {
 
         let timezone = crate::bucket_tz::BucketTimezone::Local;
         let messages = super::parse_hermes_sqlite_with_pricing(&db_path, None, &timezone);
+        for row in &messages {
+            assert_eq!(
+                super::needs_pricing_warning(row),
+                row.session_id == "legacy-zero"
+            );
+        }
         let sessions = crate::aggregator::aggregate_by_session_v2(messages.clone());
         for (id, kind, cost, tokens) in [
             (
@@ -18710,6 +18815,7 @@ mod tests {
     fn test_codex_prefilter_survives_physical_attribution_for_synthetic_request() {
         let context = FlushContext {
             pricing: None,
+            price_window: None,
             include_all: false,
             requested: HashSet::from(["synthetic"]),
             include_synthetic: true,
@@ -19450,6 +19556,131 @@ mod tests {
             1,
             "warm cache hit must not invoke the Cursor parser again"
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_vllm_lane_reports_only_unique_valid_receipts() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let logs = source_home.path().join(".vllm/usage");
+        std::fs::create_dir_all(&logs).unwrap();
+        let receipt = r#"{"id":"chatcmpl-a","model":"/srv/private/fixture-model","created":1783591200,"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":30,"created_cache_tokens":45},"completion_tokens_details":{"reasoning_tokens":5}}}"#;
+        let distinct = r#"{"id":"chatcmpl-b","model":"fixture-model","created":1783591201,"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#;
+        let invalid = r#"{"id":"chatcmpl-c","model":"fixture-model","created":1783591201,"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":2}}"#;
+        std::fs::write(
+            logs.join("a.jsonl"),
+            format!("{receipt}\n{distinct}\n{invalid}\n"),
+        )
+        .unwrap();
+        std::fs::write(logs.join("b.jsonl"), format!("{receipt}\n")).unwrap();
+
+        let mut litellm = HashMap::new();
+        litellm.insert(
+            "fixture-model".into(),
+            pricing::ModelPricing {
+                input_cost_per_token: Some(1.0),
+                output_cost_per_token: Some(1.0),
+                ..Default::default()
+            },
+        );
+        let pricing = pricing::PricingService::new(litellm, HashMap::new());
+        let clients = ["vllm".to_string()];
+        let scan = || {
+            parse_all_messages_with_pricing(
+                source_home.path().to_str().unwrap(),
+                &clients,
+                Some(&pricing),
+            )
+        };
+        let cold = scan();
+        assert_eq!(cold.len(), 2);
+        let row = cold.iter().find(|row| row.tokens.total() == 120).unwrap();
+        assert_eq!(row.tokens.input, 25);
+        assert_eq!(row.tokens.output, 15);
+        assert_eq!(row.tokens.cache_read, 30);
+        assert_eq!(row.tokens.cache_write, 45);
+        assert_eq!(row.tokens.reasoning, 5);
+        assert_eq!(row.client, "vllm");
+        assert_eq!(row.model_id, "fixture-model");
+        assert!(cold
+            .iter()
+            .all(|row| row.cost == 0.0 && row.has_authoritative_cost()));
+        let identity = message_cache::CacheIdentity::for_client(ClientId::Vllm);
+        let cached = message_cache::SourceMessageCache::load()
+            .take(identity, &logs.join("a.jsonl"))
+            .expect("the cold scan persisted the receipt file");
+        assert!(cached.messages.contains(row));
+        assert_eq!(scan(), cold);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn vllm_lane_rejects_conflicting_receipts_in_cold_warm_and_local_scans() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let receipt = |id: &str, model: &str, created: i64, cache_read: i64| {
+            serde_json::json!({
+                "id": id,
+                "model": model,
+                "created": created,
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 20,
+                    "total_tokens": 120,
+                    "prompt_tokens_details": {"cached_tokens": cache_read},
+                }
+            })
+            .to_string()
+        };
+        let timestamp = 1783591200;
+        let first = [
+            receipt("different-model", "fixture-model", timestamp, 0),
+            receipt("different-time", "fixture-model", timestamp, 0),
+            receipt("different-usage", "fixture-model", timestamp, 0),
+            receipt("same-file-conflict", "fixture-model", timestamp, 0),
+            receipt("same-file-conflict", "fixture-model", timestamp + 1, 0),
+            receipt("same-file-conflict", "fixture-model", timestamp, 0),
+            receipt("equal-copies", "/models/fixture-model", timestamp, 0),
+        ];
+        let second = [
+            receipt("different-model", "second-model", timestamp, 0),
+            receipt("different-time", "fixture-model", timestamp + 1, 0),
+            receipt("different-usage", "fixture-model", timestamp, 3),
+            receipt("same-file-conflict", "fixture-model", timestamp, 0),
+            receipt("equal-copies", "fixture-model", timestamp, 0),
+        ];
+        let clients = ["vllm".to_string()];
+        for [a, b] in [
+            [first.as_slice(), second.as_slice()],
+            [second.as_slice(), first.as_slice()],
+        ] {
+            let source_home = tempfile::TempDir::new().unwrap();
+            let logs = source_home.path().join(".vllm/usage");
+            std::fs::create_dir_all(&logs).unwrap();
+            std::fs::write(logs.join("a.jsonl"), a.join("\n") + "\n").unwrap();
+            std::fs::write(logs.join("b.jsonl"), b.join("\n") + "\n").unwrap();
+            let home = source_home.path().to_str().unwrap();
+            let scan = || parse_all_messages_with_pricing(home, &clients, None);
+            let cold = scan();
+            assert_eq!(cold.len(), 1);
+            assert_eq!(cold[0].session_id.as_str(), "equal-copies");
+            assert_eq!(cold[0].tokens.total(), 120);
+            assert_eq!(scan(), cold);
+
+            let local = parse_local_clients(LocalParseOptions {
+                home_dir: Some(home.to_string()),
+                use_env_roots: false,
+                clients: Some(clients.to_vec()),
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(local.counts.get(ClientId::Vllm), 1);
+            assert_eq!(local.messages.len(), 1);
+            assert_eq!(local.messages[0].session_id.as_str(), "equal-copies");
+            assert_eq!(local.messages[0].input, 100);
+        }
     }
 
     #[test]
@@ -26560,6 +26791,77 @@ mod tests {
 
     #[test]
     #[serial]
+    fn t3_magpie_rows_match_a_cached_fork_by_its_own_thread() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut guard = redirect_cache_home(cache.path());
+        guard.set("TOKSCALE_PRICING_CACHE_ONLY", "1");
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().to_str().unwrap();
+        let sessions = temp.path().join(".codex/sessions");
+        let ledger = temp.path().join(".config/magpie/usage.jsonl");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        let thread = "00000000-0000-7000-8000-000000000001";
+        let turn = "00000001-0000-7000-8000-000000000001";
+        let usage = serde_json::json!({"input_tokens":100,"output_tokens":20});
+        let source = sessions.join(format!("rollout-2026-10-01T00-00-00-{thread}.jsonl"));
+        let transcript = [
+            serde_json::json!({"type":"session_meta","payload":{"id":thread,
+                "forked_from_id":"00000000-0000-7000-8000-000000000009"}}),
+            serde_json::json!({"type":"turn_context","payload":{"turn_id":turn,"model":"group/auto"}}),
+            serde_json::json!({"type":"token_usage_record","payload":{"thread_id":thread,
+                "turn_id":turn,"response_id":"resp-fork","usage":usage}}),
+            serde_json::json!({"type":"event_msg","timestamp":"2026-10-01T12:00:01Z",
+                "payload":{"type":"token_count","info":{"total_token_usage":usage}}}),
+        ]
+        .map(|row| format!("{row}\n"))
+        .concat();
+        std::fs::write(&source, transcript).unwrap();
+        let clients = vec!["codex".to_string()];
+        let scan = || {
+            parse_all_messages_with_pricing_with_env_strategy(
+                home,
+                &clients,
+                None,
+                false,
+                &Default::default(),
+            )
+        };
+        assert_eq!(scan()[0].model_id, "group/auto");
+        let cached = message_cache::SourceMessageCache::load()
+            .get(
+                message_cache::CacheIdentity::for_client(ClientId::Codex),
+                &source,
+            )
+            .unwrap();
+        assert!(cached.messages[0].codex_thread_confirmed);
+
+        let row = serde_json::json!({"agent":"t3code","native_session":thread,
+            "response_id":"resp-fork","provider":"gateway","req":"group/auto",
+            "served":"gpt-fixture","in":100,"out":20,"status":200});
+        std::fs::write(&ledger, format!("{row}\n")).unwrap();
+        let warm = scan();
+        assert_eq!(warm.len(), 1);
+        assert_eq!(warm[0].model_id, "gpt-fixture");
+
+        // Report windows read the indexed payload instead of the whole shard.
+        let report = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(super::get_model_report_v2(ReportOptions {
+                home_dir: Some(home.to_owned()),
+                clients: Some(clients.clone()),
+                since: Some("2026-10-01".to_owned()),
+                until: Some("2026-10-02".to_owned()),
+                ..Default::default()
+            }))
+            .unwrap()
+            .report;
+        assert_eq!(report.entries.len(), 1);
+        assert_eq!(report.entries[0].model, "gpt-fixture");
+    }
+
+    #[test]
+    #[serial]
     fn magpie_confirmed_codex_rows_survive_cache_without_changing_replay_identity() {
         let cache = tempfile::tempdir().unwrap();
         let mut guard = redirect_cache_home(cache.path());
@@ -27970,6 +28272,49 @@ mod tests {
     }
 
     #[test]
+    fn warm_codex_archive_checks_skip_the_digest_until_the_file_changes() {
+        use message_cache::{FingerprintStatus, SourceFingerprint};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        // Byte 50,000 sits between sample windows.
+        let mut bytes: Vec<u8> = (0..500_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let mtime = path.metadata().unwrap().modified().unwrap();
+        let cached = SourceFingerprint::from_codex_path(&path).unwrap();
+        let unchanged = |cached: &SourceFingerprint| {
+            matches!(
+                SourceFingerprint::check_codex_path(&path, Some(cached)),
+                Some(FingerprintStatus::Unchanged)
+            )
+        };
+
+        // A digest that cannot match proves the warm check never computed one.
+        let mut unread = cached.clone();
+        unread.content_hash = [7; 32];
+        assert!(unchanged(&unread));
+        // An entry stored without a generation is not trusted.
+        unread.related_files.truncate(1);
+        assert!(!unchanged(&unread));
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        bytes[50_000] ^= 0xff;
+        let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, &bytes).unwrap();
+        file.set_modified(mtime).unwrap();
+        drop(file);
+        let Some(FingerprintStatus::Changed(current)) =
+            SourceFingerprint::check_codex_path(&path, Some(&cached))
+        else {
+            panic!("an in-place rewrite with its mtime restored must miss");
+        };
+        assert_eq!(
+            (cached.size, cached.modified_ns, &cached.sample_hashes),
+            (current.size, current.modified_ns, &current.sample_hashes)
+        );
+        assert_ne!(cached.content_hash, current.content_hash);
+    }
+
+    #[test]
     #[serial_test::serial]
     fn codex_archive_entries_with_legacy_digests_miss_once_and_upgrade() {
         let cache_home = tempfile::tempdir().unwrap();
@@ -28006,10 +28351,11 @@ mod tests {
             current.fingerprint,
             message_cache::SourceFingerprint::from_codex_path(&path).unwrap()
         );
-        let limit = &current.fingerprint.related_files;
-        assert_eq!((limit.len(), limit[0].content_hash), (1, [0; 32]));
+        // The decoded-size limit comes first.
+        assert_eq!(current.fingerprint.related_files[0].content_hash, [0; 32]);
 
-        // Earlier versions stored SHA-256 beside the same all-zero limit marker.
+        // Earlier versions stored SHA-256 beside the same all-zero limit marker
+        // and no file generation.
         // Also cover an entry that carries no whole-file digest at all.
         let sha256 = message_cache::SourceFingerprint::from_path(&path)
             .unwrap()
@@ -28017,6 +28363,7 @@ mod tests {
         for digest in [sha256, [0; 32]] {
             let mut legacy = current.clone();
             legacy.fingerprint.content_hash = digest;
+            legacy.fingerprint.related_files.truncate(1);
             legacy.codex_incremental.as_mut().unwrap().prefix_hash = digest;
             legacy.messages[0].tokens.input = 7777;
             let mut cache = message_cache::SourceMessageCache::load();
@@ -28105,8 +28452,7 @@ mod tests {
         assert!(message_cache::SourceFingerprint::from_codex_archive(&path, unread).is_none());
 
         // An equal-size in-place overwrite with restored mtime must not bind the
-        // bytes already read to the new file. Unix ctime rejects it outright.
-        // Elsewhere the digest of the old bytes misses on the next check.
+        // bytes already read to the new file.
         {
             let in_place = read_archive();
             let orig_mtime = path.metadata().unwrap().modified().unwrap();
@@ -28120,15 +28466,9 @@ mod tests {
                 writer.write_all(&mutated).unwrap();
                 writer.set_modified(orig_mtime).unwrap();
             }
-            let stale = message_cache::SourceFingerprint::from_codex_archive(&path, in_place);
-            #[cfg(unix)]
-            assert!(stale.is_none());
-            if let Some(stale) = stale {
-                assert!(matches!(
-                    message_cache::SourceFingerprint::check_codex_path(&path, Some(&stale)),
-                    Some(message_cache::FingerprintStatus::Changed(_))
-                ));
-            }
+            assert!(
+                message_cache::SourceFingerprint::from_codex_archive(&path, in_place).is_none()
+            );
             // Restore valid bytes before the next scan assertion below.
             mutated[0] ^= 0xff;
             std::fs::write(&path, &mutated).unwrap();
@@ -29350,6 +29690,7 @@ mod tests {
         let mut collector = GraphMessageCollector::default();
         let context = FlushContext {
             pricing: Some(&scan),
+            price_window: None,
             include_all: true,
             requested: HashSet::new(),
             include_synthetic: true,

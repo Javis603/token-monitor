@@ -298,9 +298,24 @@ test('Windows leaves the window icon to the executable that already carries an I
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   assert.doesNotMatch(main, /\n\s*icon: APP_ICON_PATH,/, 'no window names the icon directly');
   assert.match(main, /function appWindowIcon\(\) \{[\s\S]*?return app\.isPackaged \? \{\} : \{ icon: WINDOWS_APP_ICON_PATH \};[\s\S]*?\}/);
-  // app.dock.setIcon is darwin-only and keeps the macOS-grid artwork, but it
-  // loads the 1024px icon, so accessory mode (Dock hidden) must not touch it.
-  const policy = main.slice(main.indexOf('function applyMacActivationPolicy'), main.indexOf('function applyMacSpaceBehavior'));
-  assert.match(policy, /mode === 'accessory'\) \{\s*app\.dock\.hide\(\);\s*return;/);
-  assert.match(policy, /if \(!macDockIconApplied\) \{\s*app\.dock\.setIcon\(APP_ICON_PATH\);/);
+});
+
+test('macOS leaves the Dock tile to the packaged bundle icon', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const source = main.slice(main.indexOf('let macDockIconApplied'), main.indexOf('function applyMacSpaceBehavior'));
+  assert.equal(require('../../package.json').build.mac.icon, 'assets/icon.png');
+  for (const isPackaged of [true, false]) {
+    const calls = [];
+    const context = {
+      process: { platform: 'darwin' }, settings: {}, mainWindow: null, APP_ICON_PATH: 'assets/icon.png',
+      macActivationPolicyMode: (_, { mainWindowVisible }) => mainWindowVisible ? 'regular' : 'accessory',
+      app: { isPackaged, dock: {
+        show: () => calls.push('show'), hide: () => calls.push('hide'), setIcon: icon => calls.push(icon)
+      } }
+    };
+    vm.runInNewContext(source, context);
+    for (const mainWindowVisible of [false, true, false, true]) context.applyMacActivationPolicy({ mainWindowVisible });
+    assert.deepEqual(calls, isPackaged ? ['hide', 'show', 'hide', 'show']
+      : ['hide', 'show', 'assets/icon.png', 'hide', 'show']);
+  }
 });

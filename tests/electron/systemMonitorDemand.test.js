@@ -29,7 +29,7 @@ class SystemElement extends FixtureElement {
   }
 }
 
-/** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] @param {InstanceType<typeof FixtureElement>|null} [share] */
+/** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] @param {InstanceType<typeof FixtureElement>|(() => InstanceType<typeof FixtureElement>|null)|null} [share] */
 function renderer(tokenMonitor, pane = null, share = null, motion = new EventTarget()) {
   class Meter extends FixtureElement {
     constructor() { super('system-meter', null); }
@@ -46,6 +46,7 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
   /** @type {typeof Meter} */
   let SystemMeter;
   const context = vm.createContext({
+    Date,
     HTMLElement: Meter,
     customElements: {
       /** @param {string} _name @param {typeof Meter} ctor */
@@ -55,7 +56,7 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
       hidden: false,
       get activeElement() { return pane?.ownerDocument?.activeElement; },
       documentElement: { lang: 'en' },
-      getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : id === 'monitor-share' ? share : null,
+      getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : id === 'monitor-share' ? (typeof share === 'function' ? share() : share) : null,
       querySelectorAll: () => [],
       createElement: (/** @type {string} */ tag) => tag === 'system-meter' ? new SystemMeter() : new SystemElement(tag, pane?.ownerDocument),
       createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => new FixtureElement(tag, null),
@@ -80,7 +81,7 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
         };
       },
       TokenMonitorI18n: { translate: (/** @type {string} */ _lang, /** @type {string} */ key) => key },
-      TokenMonitorLiveRateCard: { describe: () => ({ live: false, reading: '', rows: [] }) },
+      TokenMonitorLiveRateCard: { describe: () => ({ live: false, value: '', entries: [] }) },
       tokenMonitor
     },
     matchMedia: () => motion,
@@ -95,10 +96,10 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
 
 /** @param {{mode: string, key?: string, visible?: boolean}[]} surfaces */
 function requestsFor(surfaces) {
-  /** @type {{needIo: boolean, needStorage: boolean, fleet: boolean}[]} */
+  /** @type {{needIo: boolean, needStorage: boolean, fleet: boolean, fleetActivity: boolean}[]} */
   const requests = [];
   const monitor = renderer({
-    /** @param {{prefs?: boolean, needIo: boolean, needStorage: boolean, fleet: boolean}} request */
+    /** @param {{prefs?: boolean, needIo: boolean, needStorage: boolean, fleet: boolean, fleetActivity: boolean}} request */
     async systemRead(request) {
       if (!request.prefs) requests.push(request);
       return null;
@@ -157,6 +158,28 @@ test('Settings retries a failed consent read without restarting the monitor', as
   await settle();
   assert.equal(share.checked, true);
   assert.equal(share.disabled, false);
+});
+
+test('share controls bind when Settings mounts after the monitor starts', async () => {
+  const share = Object.assign(new FixtureElement('input', null), { checked:false, disabled:true });
+  /** @type {boolean[]} */
+  const saved = [];
+  let mounted = false;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() { return { generation: 1, shareTarget: 'current', share: true }; },
+    async systemSetShare(/** @type {boolean} */ value) { saved.push(value); }
+  }, null, () => mounted ? share : null);
+  await settle();
+  assert.equal(share.disabled, true);
+  mounted = true;
+  monitor.bindShareControls();
+  monitor.bindShareControls();
+  await settle();
+  assert.equal(share.checked, true);
+  assert.equal(share.disabled, false);
+  share.fire('change');
+  assert.deepEqual(saved, [true]);
 });
 
 test('only visible Home adds storage and I/O demand to a CPU meter', () => {
@@ -278,31 +301,64 @@ test('network meters use basic counters unless another visible meter needs GPU o
   }
 });
 
-test('the Fleet bubble requests I/O and storage while the count-only rail skips both', () => {
+test('only the Fleet bubble requests I/O, storage and active session counts', () => {
   const fleetDemand = (/** @type {string} */ mode) => requestsFor([{ mode, key: 'sysFleet' }])
-    .map(({ fleet, needIo, needStorage }) => ({ fleet, needIo, needStorage }));
-  assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true, needStorage: true }]);
-  assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false, needStorage: false }]);
+    .map(({ fleet, needIo, needStorage, fleetActivity }) => ({ fleet, needIo, needStorage, fleetActivity }));
+  assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true, needStorage: true, fleetActivity: true }]);
+  assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false, needStorage: false, fleetActivity: false }]);
+  const cpu = { mode: 'bubble', key: 'sysCpu' };
+  const fleet = { mode: 'bubble', key: 'sysFleet' };
+  assert.equal(requestsFor([cpu, fleet])[0].fleetActivity, true);
+  assert.equal(requestsFor([cpu, { ...fleet, visible: false }])[0].fleetActivity, false);
 });
 
-test('Fleet strips keep storage between GPU and download even when a peer has no capacity', async () => {
+test('Fleet bubble layouts share device identity and counts while showing different readings', async () => {
   const monitor = renderer({
     onSystemPrefs() {},
     async systemRead() {
-      const row = { at: Date.now(), cpu: 25, ram: 2 ** 30, gpu: 24, rx: 4500, read: 69000 };
-      const local = { ...row, deviceId: 'local', storage: { total: 1000, free: 320 } };
-      const remote = [{ ...row, deviceId: 'peer', storage: { total: 500, free: 500 } }, { ...row, deviceId: 'unknown' }];
-      return { generation: 1, localDeviceId: 'local', local, history: [], remote };
+      const row = { at: Date.now() - 5000, cpu: 25, ram: 2 ** 30, total: 8 * 2 ** 30, gpu: 24, rx: 4500, tx: 0, read: 69000 };
+      const local = { ...row, deviceId: 'local', storage: { total: 1000e9, free: 320e9 } };
+      const remote = [{ ...row, deviceId: 'peer', storage: { total: 500e9, free: 500e9 } }, { ...row, deviceId: 'unknown', ram: 512 * 2 ** 20 }];
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote, activeSessionsByDevice: { local: 0, peer: 2 } };
     }
   });
-  const bubble = monitor.meter('bubble', 'sysFleet');
+  const bubble = monitor.meter('bubble', 'sysFleet', undefined, 'detailed');
+  const compact = monitor.meter('bubble', 'sysFleet');
   bubble.connectedCallback();
+  compact.connectedCallback();
   monitor.visibility(false);
   await settle();
-  const strips = bubble.querySelectorAll('.sm-strip');
-  assert.deepEqual(Array.from(strips[0].children, item => item.textContent), ['25%', '1G', '24%', '68%', '4.5K', '69K']);
-  assert.equal(strips[1].children[3].textContent, '0%');
-  assert.equal(strips[2].children[3].textContent, '—');
+  assert.notEqual(bubble.dataset.domIsland, compact.dataset.domIsland, 'switching layouts replaces the meter when the card reconciles');
+  const [local,peer,unknown] = bubble.querySelectorAll('.sm-dock-peer');
+  assert.equal(local.querySelector('.sm-local-tag').textContent, 'system.local');
+  assert.equal(peer.querySelector('.sm-local-tag'), null);
+  assert.equal(peer.getAttribute('aria-description'), 'system.updatedAgo');
+  assert.doesNotMatch(peer.textContent, /system.updatedAgo/);
+  assert.equal(local.querySelector('.sm-activity-count').textContent, '0');
+  assert.equal(peer.querySelector('.sm-activity-count').textContent, '2');
+  assert.equal(unknown.querySelector('.sm-activity-count'), null);
+  assert.deepEqual(Array.from(local.querySelectorAll('.sm-title strong'), value => value.textContent), ['25%', '24%', '13%', '68%']);
+  assert.deepEqual(Array.from(local.querySelectorAll('.sm-track'), track => track.firstChild.style.width), ['25%', '24%', '12.5%', '68%']);
+  assert.match(local.textContent, /1 \/ 8 GiB/);
+  assert.match(unknown.textContent, /512 MiB \/ 8 GiB/);
+  assert.deepEqual(Array.from(local.querySelectorAll('.sm-dock-transfer'), transfer =>
+    Array.from(transfer.querySelectorAll('.sm-dock-rate'), rate => rate.textContent)), [
+    ['↓ 4.5 KB/s', '↑ 0 B/s'], ['→ 69 KB/s', '← —']
+  ]);
+  assert.equal(peer.querySelectorAll('.sm-title strong')[3].textContent, '0%');
+  assert.equal(unknown.querySelectorAll('.sm-title strong')[3].textContent, '—');
+
+  const [compactLocal,compactPeer,compactUnknown] = compact.querySelectorAll('.sm-dock-peer');
+  assert.equal(compactLocal.querySelector('.sm-local-tag').textContent, 'system.local');
+  assert.equal(compactPeer.querySelector('.sm-local-tag'), null);
+  assert.doesNotMatch(compactPeer.textContent, /system.updatedAgo/);
+  assert.equal(compactPeer.querySelector('.sm-activity-count').textContent, '2');
+  assert.equal(compactUnknown.querySelector('.sm-activity-count'), null);
+  assert.equal(compactLocal.querySelector('.sm-track'), null);
+  assert.deepEqual(Array.from(compactLocal.querySelectorAll('.sm-fleet-reading'), value => value.textContent), ['25%', '13%', '24%', '68%', '4.5K', '69K']);
+  assert.equal(compactUnknown.querySelectorAll('.sm-fleet-reading')[1].getAttribute('aria-label'), 'system.memory · 6%');
+  assert.equal(compactLocal.querySelectorAll('.sm-fleet-reading')[4].getAttribute('aria-label'), 'system.network · system.down · 4.5 KB/s');
+  assert.equal(compactUnknown.querySelectorAll('.sm-fleet-reading')[3].textContent, '—');
 });
 
 test('Settings suppresses demand from the covered Home module until closed', () => {
@@ -744,11 +800,11 @@ test('a scheduled local reply stays off the paused Dashboard until Resume', asyn
 });
 
 test('Dashboard omits duplicate headings when header owns the scope and uses the device icon on Fleet drill-down', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const pane = new FixtureElement('section', null);
   const machines = [
     { deviceId: 'local', name: 'Workstation', deviceKind: 'desktop', isLocal: true },
-    { deviceId: 't3os', name: 't3os', deviceKind: 'server' }
+    { deviceId: 't3os', name: 't3os', deviceKind: 'server', activeSessionCount: 1, liveTokPerSec: 17 }
   ];
   const at = Date.now();
   const monitor = renderer({
@@ -768,21 +824,27 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
 
   // Drilling down from Fleet keeps the back button and shows the device's own kind icon.
   const remoteCard = pane.querySelectorAll('.sm-peer').find((/** @type {HTMLElement} */ card) => card.dataset.key === 't3os');
+  const activity = remoteCard.querySelectorAll('.sm-activity-reading');
+  assert.deepEqual(Array.from(activity, reading => reading.textContent), ['1', '17edgeDock.rate.speedUnit']);
   remoteCard.onclick();
   await settle();
   const drillHeading = pane.querySelector('.sm-heading');
   assert.equal(drillHeading.querySelector('svg'), null);
-  assert.match(drillHeading.querySelector('.sm-option').textContent, /system\.fleet/);
+  const back = drillHeading.querySelector('.sm-option');
+  assert.equal(back.textContent, 'system.fleet');
+  assert.equal(back.querySelector('.back-home-icon').getAttribute('aria-hidden'), 'true');
   assert.equal(drillHeading.querySelector('.device-kind-icon').className, 'device-kind-icon device-kind-server');
   assert.equal(drillHeading.querySelector('b').textContent, 't3os');
+  assert.doesNotMatch(drillHeading.textContent, /settings\.age\.justNow|system\.updatedAgo/);
 
-  // Updating deviceKind in place updates the mounted drill-down icon even when text is unchanged.
+  // Device metadata updates without replacing the heading controls.
   machines[1] = { ...machines[1], deviceKind: 'cloud' };
   monitor.dashboard(true, 'all', machines);
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(pane.querySelector('.sm-heading'), drillHeading);
   assert.equal(pane.querySelector('.sm-heading .device-kind-icon').className, 'device-kind-icon device-kind-cloud');
+  assert.doesNotMatch(drillHeading.textContent, /system\.updatedAgo/);
 
   // Selecting the device directly in the header selector hides the duplicate heading and back button.
   monitor.dashboard(true, 't3os', machines);
@@ -792,4 +854,97 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
   assert.equal(scopedHeading.querySelector('b'), null);
   assert.equal(scopedHeading.querySelector('.sm-option'), null);
   assert.doesNotMatch(scopedHeading.textContent, /t3os/);
+
+  monitor.dashboard(true, 'local', machines);
+  await settle();
+  assert.equal(pane.querySelector('.sm-heading .dash-session-badge').textContent, 'system.local');
+});
+
+test('Dashboard labels buffered peer readings only while the peer stops reporting', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const pane = new FixtureElement('section', null);
+  const machines = [{ deviceId: 'peer', name: 'Peer' }];
+  const reading = { deviceId: 'peer', at: Date.now(), cpu: 25, ram: 2, total: 8 };
+  /** @type {typeof reading[]} */
+  let remote = [reading];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      return { generation: 1, localDeviceId: 'local', local: null, history: [], remote };
+    }
+  }, pane);
+  monitor.dashboard(true, 'peer', machines);
+  await settle();
+  const toolbar = pane.querySelector('.sm-toolbar');
+  const chart = pane.querySelector('.sm-focus');
+  assert.ok(chart);
+  assert.equal(pane.querySelector('.sm-stale-reading'), null);
+
+  remote = [];
+  t.mock.timers.setTime(reading.at + 45000);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-toolbar'), toolbar);
+  assert.equal(pane.querySelector('.sm-focus'), chart);
+  assert.equal(pane.querySelector('.sm-stale-reading').textContent, 'system.staleReading');
+
+  remote = [{ ...reading, at: Date.now(), cpu: 34 }];
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-toolbar'), toolbar);
+  assert.equal(pane.querySelector('.sm-stale-reading'), null);
+  assert.match(pane.querySelector('.sm-body').textContent, /34%/);
+
+  remote = [];
+  t.mock.timers.setTime(reading.at + 960000);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-stale-reading'), null);
+  assert.equal(pane.querySelector('.sm-body').textContent, 'system.unavailable');
+});
+
+test('Dashboard Fleet shows the last update only after a peer stops reporting', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const pane = new FixtureElement('section', null);
+  const reading = { deviceId: 'peer', at: Date.now() - 8000, cpu: 25, ram: 2, total: 8 };
+  const machines = [
+    { deviceId: 'peer', name: 'Peer', platformLabel: 'macOS' },
+    { deviceId: 'unseen', name: 'Unseen' }
+  ];
+  const local = { ...reading, deviceId: 'local' };
+  const other = { ...reading, deviceId: 'other' };
+  let remote = [reading, other];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote };
+    }
+  }, pane);
+  const card = (/** @type {string} */ id) =>
+    pane.querySelectorAll('.sm-peer').find((/** @type {HTMLElement} */ node) => node.dataset.key === id);
+  monitor.dashboard(true, 'all', machines);
+  await settle();
+  assert.equal(card('peer').querySelector('.sm-peer-meta').textContent, 'macOS');
+  assert.equal(card('other').querySelector('.sm-peer-meta'), null);
+  assert.equal(card('local').querySelector('.sm-peer-status').textContent, 'system.local');
+  assert.equal(card('unseen').querySelector('.sm-peer-status').textContent, 'system.unavailable');
+
+  remote = [other];
+  t.mock.timers.setTime(reading.at + 45000);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(card('peer').querySelector('.sm-peer-meta').textContent, 'macOS·system.staleReading');
+  assert.equal(card('peer').disabled, true);
+
+  remote = [{ ...reading, at: Date.now() }, other];
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(card('peer').querySelector('.sm-peer-meta').textContent, 'macOS');
+  assert.equal(card('peer').disabled, false);
+
+  remote = [];
+  t.mock.timers.setTime(reading.at + 960000);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(card('peer').querySelector('.sm-peer-status').textContent, 'system.unavailable');
 });

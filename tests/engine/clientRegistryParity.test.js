@@ -33,6 +33,8 @@ const ENGINE_ONLY_CLIENTS = [
   'capy', 'devin-cloud', 'factory-cloud', 'trae', 'warp',
   // The upstream Sable parser has no tracked Token Monitor source.
   'sable',
+  // Code AF logs and user-written vLLM receipts are engine filters only.
+  'codeaf', 'vllm',
   'deeptutor', 'deeptutor-estimated'
 ];
 
