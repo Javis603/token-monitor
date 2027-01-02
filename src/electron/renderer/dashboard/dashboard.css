@@ -676,10 +676,10 @@ html.native-high-contrast .dash-stage {
 .dash-hero-activity > div {
   display: flex;
   flex-direction: column-reverse;
-  align-items: center;
+  align-items: end;
   gap: 3px;
   min-width: 0;
-  text-align: center;
+  text-align: end;
 }
 
 .dash-hero-activity dd {
