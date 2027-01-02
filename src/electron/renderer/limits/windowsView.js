@@ -1177,6 +1177,7 @@
         if (!row.isConnected) return;
         if (!interactive && (row.querySelector('.codex-reset-forecast:hover') || windowOwners[id]?.historyHoverBlocked?.(row))) return;
         const rect = row.getBoundingClientRect();
+        if (!interactive && (rect.width <= 0 || rect.height <= 0)) return;
         void deps.history.open(key, { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, interactive).catch(() => {});
       };
       let hoverTimer = null;

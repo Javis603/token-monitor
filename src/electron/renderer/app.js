@@ -4926,24 +4926,43 @@ const { limitWindowText } = window.TokenMonitorLimitWindowText;
 let limitsHistoryOpen = false;
 let limitsHistoryActiveKey = '';
 let pendingLimitsHistoryOpen = null;
+let pendingLimitsHistoryOpenKey = '';
+let pendingLimitsHistoryHover = null;
 let limitsHistoryRequestId = 0;
 async function openLimitsHistory(key, rect, interactive) {
-  if (!interactive) return window.tokenMonitor.limits.openHistory(key, rect, false);
   const requestId = ++limitsHistoryRequestId;
+  if (!interactive) {
+    const pending = { requestId, key };
+    pendingLimitsHistoryHover = pending;
+    try {
+      return await window.tokenMonitor.limits.openHistory(key, rect, false);
+    } finally {
+      if (pendingLimitsHistoryHover === pending) pendingLimitsHistoryHover = null;
+    }
+  }
   pendingLimitsHistoryOpen = requestId;
+  pendingLimitsHistoryOpenKey = key;
   try {
     return await window.tokenMonitor.limits.openHistory(key, rect, true, requestId);
   } finally {
-    if (pendingLimitsHistoryOpen === requestId) pendingLimitsHistoryOpen = null;
+    if (pendingLimitsHistoryOpen === requestId) {
+      pendingLimitsHistoryOpen = null;
+      pendingLimitsHistoryOpenKey = '';
+    }
   }
+}
+function hasActiveOrPendingLimitsHistory() {
+  return Boolean(limitsHistoryOpen || pendingLimitsHistoryOpen || pendingLimitsHistoryHover);
 }
 function dismissLimitsHistory() {
   const requestId = limitsHistoryOpen ? null : pendingLimitsHistoryOpen;
   pendingLimitsHistoryOpen = null;
+  pendingLimitsHistoryOpenKey = '';
+  pendingLimitsHistoryHover = null;
   window.tokenMonitor.limits.closeHistory(requestId);
 }
 document.addEventListener('pointerdown', event => {
-  if ((limitsHistoryOpen || pendingLimitsHistoryOpen) && !event.target.closest('[data-limit-history]')) dismissLimitsHistory();
+  if (hasActiveOrPendingLimitsHistory() && !event.target.closest('[data-limit-history]')) dismissLimitsHistory();
 }, true);
 window.tokenMonitor?.limits?.onHistoryState?.((open, key) => {
   limitsHistoryOpen = open === true;
@@ -4953,7 +4972,7 @@ window.tokenMonitor?.limits?.onHistoryState?.((open, key) => {
   }
 });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !(limitsHistoryOpen || pendingLimitsHistoryOpen)) return;
+  if (event.key !== 'Escape' || !hasActiveOrPendingLimitsHistory()) return;
   event.preventDefault();
   dismissLimitsHistory();
 }, true);
@@ -5440,6 +5459,7 @@ function renderLimits() {
   const rows = orderedProviders;
   if (rows.length === 0) {
     rendererDom.reconcileChildren(els.limitsPanel, []);
+    if (hasActiveOrPendingLimitsHistory()) dismissLimitsHistory();
     return;
   }
   for (const { id, label } of rows) {
@@ -5464,6 +5484,28 @@ function renderLimits() {
   rememberLimitRowShapes(nodes);
   rendererDom.reconcileChildren(els.limitsPanel, nodes);
   animateLimitResets(resetMotionSnapshot);
+  if (hasActiveOrPendingLimitsHistory()) {
+    const present = new Set(Array.from(els.limitsPanel.querySelectorAll('[data-limit-history]'), row => row.dataset.limitHistory));
+    const activeGone = Boolean(limitsHistoryActiveKey && !present.has(limitsHistoryActiveKey));
+    const pendingOpenGone = Boolean(pendingLimitsHistoryOpenKey && !present.has(pendingLimitsHistoryOpenKey));
+    const pendingHoverGone = Boolean(pendingLimitsHistoryHover?.key && !present.has(pendingLimitsHistoryHover.key));
+    const hasSurvivingPending = Boolean(
+      (pendingLimitsHistoryOpen && !pendingOpenGone)
+      || (pendingLimitsHistoryHover && !pendingHoverGone)
+    );
+    if (pendingOpenGone && pendingLimitsHistoryOpen) {
+      const requestId = pendingLimitsHistoryOpen;
+      pendingLimitsHistoryOpen = null;
+      pendingLimitsHistoryOpenKey = '';
+      if (activeGone && !pendingLimitsHistoryHover) dismissLimitsHistory();
+      else window.tokenMonitor.limits.closeHistory(requestId);
+    }
+    if (pendingHoverGone) {
+      pendingLimitsHistoryHover = null;
+      if (!limitsHistoryOpen && !pendingLimitsHistoryOpen) dismissLimitsHistory();
+    }
+    if (activeGone && !hasSurvivingPending) dismissLimitsHistory();
+  }
 }
 
 function serviceStatusLabel(status) {
@@ -6609,6 +6651,7 @@ function openSettingsPanel(section) {
   mountSettings();
   if (state.viewSwitcherOpen) setViewSwitcherOpen(false);
   hideHomeTrendTooltip();
+  if (hasActiveOrPendingLimitsHistory()) dismissLimitsHistory();
   els.settingsPanel.classList.remove('hidden');
   els.shell.classList.add('settings-open');
   syncPluginLimitsDemand();
@@ -7134,6 +7177,7 @@ const PERIOD_LOADING_KEYS = new Set(['periodRange.loading', 'periodRange.session
 const PERIOD_INDEPENDENT_VIEWS = new Set(['limits', 'subscriptions', 'leaderboard', 'status']);
 function hidePeriodContentForMessage(message) {
   hideHomeTrendTooltip();
+  if (hasActiveOrPendingLimitsHistory()) dismissLimitsHistory();
   els.fixedPeriodMessage.textContent = message;
   els.fixedPeriodMessage.classList.remove('hidden');
   els.homePanel.classList.add('hidden');
@@ -9063,6 +9107,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   // Leaving Home only CSS-hides the panel, so its charts may not see pointerleave.
   if (state.breakdown !== 'home') { hideHomeActivityTooltip(); hideHomeTrendTooltip(); }
   if (state.breakdown !== 'trends') hideTrendTooltip();
+  if (state.breakdown !== 'limits' && hasActiveOrPendingLimitsHistory()) dismissLimitsHistory();
   if (state.breakdown === 'status') ensureServiceStatusTicker(); else stopServiceStatusTicker();
   if (state.breakdown === 'home') {
     els.breakdown.classList.add('hidden');
@@ -16361,6 +16406,9 @@ document.addEventListener('keydown', (event) => {
 });
 
 els.breakdown.addEventListener('scroll', settleOffscreenBreakdownNumbers, { passive: true });
+els.limitsPanel?.addEventListener('scroll', () => {
+  if (hasActiveOrPendingLimitsHistory()) dismissLimitsHistory();
+}, { passive: true });
 els.breakdown.addEventListener('click', (event) => {
   if (event.target?.dataset?.detailTokenToggle === 'true') return;
   if (state.breakdown !== 'session') return;
@@ -16416,6 +16464,7 @@ els.settingsButton.addEventListener('click', (event) => {
   if (settingsOpen) {
     if (state.viewSwitcherOpen) setViewSwitcherOpen(false);
     hideHomeTrendTooltip();
+    if (hasActiveOrPendingLimitsHistory()) dismissLimitsHistory();
     resetMainViewSettings();
     syncSettingsForm();
   } else {

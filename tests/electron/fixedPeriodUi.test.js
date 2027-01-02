@@ -291,6 +291,8 @@ test('Limits starts with skeletons in both modes and replaces them as quota data
     animateCachedLimitBarsFromZero() {},
     captureLimitResetMotion() {},
     animateLimitResets() {},
+    hasActiveOrPendingLimitsHistory: () => false,
+    dismissLimitsHistory() {},
     storedLimitRowShapes: () => ({}),
     rememberLimitRowShapes() {},
     renderLimitProviderPending: () => row('skeleton'),
