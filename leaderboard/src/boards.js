@@ -6,10 +6,14 @@ import { OTHER, addDays, addSummaries, byTokens, localDay, mergeRows, weekStart 
 
 // Cache tag on every public answer.
 export const PUBLIC_TAG = 'public';
-export const PERIODS = ['day', 'week', 'month', 'all'];
+export const PERIODS = ['day', 'yesterday', 'week', 'month', 'all'];
 export const SORTS = ['tokens', 'cost'];
 // Slots in rank_index are in this order. Zero means absent from that ranking.
-export const rankSlot = (sort, period) => SORTS.indexOf(sort) * PERIODS.length + PERIODS.indexOf(period);
+// Published pages keep their order, so only append here.
+export const RANKINGS = [
+  ...SORTS.flatMap(sort => ['day', 'week', 'month', 'all'].map(period => [sort, period])), ...SORTS.map(sort => [sort, 'yesterday'])
+];
+export const rankSlot = (sort, period) => RANKINGS.findIndex(([a, b]) => a === sort && b === period);
 export const BOARD_FORMAT = 'indexed-v2';
 const SCAN_PAGE = 5000;
 // Bound the transfer for a 50-place page without writing a D1 row per page.
@@ -35,7 +39,7 @@ function calendarAt(now) {
   return offset => {
     if (!offsets.has(offset)) {
       const day = localDay(now, offset);
-      offsets.set(offset, { day, week: weekStart(day), month: day.slice(0, 7) });
+      offsets.set(offset, { day, yesterday: addDays(day, -1), week: weekStart(day), month: day.slice(0, 7) });
     }
     return offsets.get(offset);
   };
@@ -166,15 +170,17 @@ async function buildMixes(db, now, calendar) {
   };
   // Only transfer tool and model counts from the recent summaries.
   // Older accounts acquire the all-time mix with their next update.
-  await scan(db, `status, utc_offset, day_key, week_key,
-    json_extract(recent, '$.day.c', '$.day.m', '$.week.c', '$.week.m', '$.all') AS recent,
+  await scan(db, `status, utc_offset, day_key, yday_key, week_key,
+    json_extract(recent, '$.day.c', '$.day.m', '$.yesterday.c', '$.yesterday.m', '$.week.c', '$.week.m', '$.all') AS recent,
     CASE WHEN json_type(recent, '$.all') IS NULL THEN by_month
-      ELSE ${MONTH_MIX} END AS monthly`, MIX_PAGE, ([, status, offset, dayKey, weekKey, recentText, monthlyText]) => {
+      ELSE ${MONTH_MIX} END AS monthly`, MIX_PAGE, ([, status, offset, dayKey, ydayKey, weekKey, recentText, monthlyText]) => {
     if (status !== 'ok') return;
-    const [dayTools, dayModels, weekTools, weekModels, all] = JSON.parse(recentText);
+    const [dayTools, dayModels, ydayTools, ydayModels, weekTools, weekModels, all] = JSON.parse(recentText);
     const monthly = JSON.parse(monthlyText);
-    const { day, week, month } = calendar(offset);
+    const { day, yesterday, week, month } = calendar(offset);
     if (dayKey === day && dayTools) count(mixes.day, dayTools, dayModels);
+    if (ydayKey === yesterday && ydayTools) count(mixes.yesterday, ydayTools, ydayModels);
+    else if (dayKey === yesterday && dayTools) count(mixes.yesterday, dayTools, dayModels);
     if (weekKey === week && weekTools) count(mixes.week, weekTools, weekModels);
     const current = all ? monthly : monthly[month];
     if (current) count(mixes.month, current.c, current.m);
@@ -188,8 +194,8 @@ async function buildMixes(db, now, calendar) {
 }
 
 // Works out the figures of accounts again without an upload: after a new price list, once a day
-// that a device further east already sent begins, or when a device starts over. Returns the
-// accounts that changed meanwhile and still have to be done.
+// that a device further east already sent begins, when a device starts over, or while yesterday is
+// not counted yet. Returns the accounts that changed meanwhile and still have to be done.
 export async function refresh(db, ids, now) {
   const missed = [];
   for (const id of ids) {
@@ -228,12 +234,12 @@ export async function rebuildBoards(env, now) {
   const lastHour = Number(meta.hourly_at) || 0;
   let sampleUploads = now - lastHour >= HOUR_MS;
   let uploadsToday = 0;
-  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev <> ?2 AS stale_price,
+  await scan(db, `status, utc_offset, day_key, yday_key, week_key, month_key, price_rev <> ?2 AS stale_price,
     substr(trend, -${NEWEST_CHARS}), json_extract(recent, '$.ahead'),
-    day_t, day_c, day_u, week_t, week_c, week_u, month_t, month_c, month_u, all_t, all_c, all_u
+    day_t, day_c, day_u, yday_t, yday_c, yday_u, week_t, week_c, week_u, month_t, month_c, month_u, all_t, all_c, all_u
     ${sampleUploads ? ', uploads_day, uploads_n' : ''}`, SCAN_PAGE, ([
-    id, status, offset, day, week, month, stalePrice, newest, ahead,
-    dayT, dayC, dayU, weekT, weekC, weekU, monthT, monthC, monthU, allT, allC, allU, uploadsDay, uploads
+    id, status, offset, day, yday, week, month, stalePrice, newest, ahead,
+    dayT, dayC, dayU, ydayT, ydayC, ydayU, weekT, weekC, weekU, monthT, monthC, monthU, allT, allC, allU, uploadsDay, uploads
   ]) => {
     if (sampleUploads) {
       // A new-day upload has already replaced this counter. Retry sampling on the next tick.
@@ -242,15 +248,20 @@ export async function rebuildBoards(env, now) {
     }
     const current = calendar(offset);
     const newDay = ahead && day !== current.day;
-    if ((stalePrice || newDay) && allT && outdated.length < REFRESH_PER_RUN) outdated.push(id);
+    // An earlier Worker began this day without counting the one before.
+    const noYesterday = day === current.day && yday !== current.yesterday;
+    if ((stalePrice || newDay || noYesterday) && allT && outdated.length < REFRESH_PER_RUN) outdated.push(id);
     if (status !== 'ok') return;
-    const ranks = Array(SORTS.length * PERIODS.length).fill(0);
+    const ranks = Array(RANKINGS.length).fill(0);
     // Only the first two fields enter rank_index. Keep amounts with the same scan as their ranks.
     index.push([id, ranks, trendDay && [trendDay, monthT, monthC, allT, allC, weekT, weekC]]);
     const last = lastRanks(newest);
     // No move on the first day of a week or month, when the last close ranked another one.
     const since = start => last[0] >= start ? last : [];
     if (day === current.day && (dayT || dayC)) entries.day.push({ id, ranks, previous: [], tokens: dayT, cost: dayC, unpriced: dayU });
+    // Until the first upload of a new day, the day columns still hold yesterday.
+    const [lastT, lastC, lastU] = yday === current.yesterday ? [ydayT, ydayC, ydayU] : day === current.yesterday ? [dayT, dayC, dayU] : [0, 0, 0];
+    if (lastT || lastC) entries.yesterday.push({ id, ranks, previous: [], tokens: lastT, cost: lastC, unpriced: lastU });
     if (week === current.week && (weekT || weekC)) entries.week.push({ id, ranks, previous: since(current.week), tokens: weekT, cost: weekC, unpriced: weekU });
     if (month === current.month && (monthT || monthC)) entries.month.push({ id, ranks, previous: since(current.month), tokens: monthT, cost: monthC, unpriced: monthU });
     if (allT || allC) entries.all.push({ id, ranks, previous: last, tokens: allT, cost: allC, unpriced: allU });

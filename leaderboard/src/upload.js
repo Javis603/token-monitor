@@ -31,14 +31,19 @@ export const parseRows = (results) => results.map(row => ({ ...row, data: JSON.p
 // summaries through yesterday. Only today's devices need merging after that.
 // Keep chronological order even on ties. When another device is in tomorrow,
 // count all days together until the local calendar catches up.
+// `before` also brings yesterday itself, which is stored beside it for the next upload.
 export function accountFigures(byMonth, merged, months, today, before) {
   const next = { ...byMonth };
   const resolved = new Map();
   const monday = weekStart(today);
   const month = today.slice(0, 7);
   const day = summarize(merged.has(today) ? [merged.get(today)] : [], resolved);
+  const lastDay = addDays(today, -1);
   const ahead = [...merged.keys()].some(date => date > today);
+  let yesterday;
   let week;
+  if (before) ({ yesterday, ...before } = before);
+  else yesterday = summarize(merged.has(lastDay) ? [merged.get(lastDay)] : [], resolved);
   if (!before) {
     const split = !ahead && months.has(month) && merged.has(today);
     const nextMonday = addDays(monday, 7);
@@ -69,10 +74,10 @@ export function accountFigures(byMonth, merged, months, today, before) {
   const all = addSummaries(Object.values(next));
   const current = next[month] || summarize([]);
   // Key the month by local date so a rollover cannot serve last month's tools.
-  const board = { day: boardHighlights(day), week: boardHighlights(week), [month]: boardHighlights(current), all: boardHighlights(all) };
-  const recent = JSON.stringify({ day, week, ahead, all: { c: all.c, m: all.m }, board, before });
+  const board = { day: boardHighlights(day), yesterday: boardHighlights(yesterday), week: boardHighlights(week), [month]: boardHighlights(current), all: boardHighlights(all) };
+  const recent = JSON.stringify({ day, yesterday, week, ahead, all: { c: all.c, m: all.m }, board, before });
   const figures = { by_month: JSON.stringify(next), recent, price_rev: priceRev() };
-  for (const [prefix, key, { t }] of [['day', today, day], ['week', monday, week], ['month', month, current], ['all', null, all]]) {
+  for (const [prefix, key, { t }] of [['day', today, day], ['yday', lastDay, yesterday], ['week', monday, week], ['month', month, current], ['all', null, all]]) {
     if (key) figures[`${prefix}_key`] = key;
     [figures[`${prefix}_t`], figures[`${prefix}_c`], , figures[`${prefix}_u`]] = t;
   }
@@ -98,7 +103,7 @@ async function store(db, key, upload, now) {
   // after authentication, so only this snapshot can authorize backfills.
   const today = localDay(now, upload.offset);
   // A device further east can already hold days up to two dates ahead of this one.
-  const currentMonths = [today, weekStart(today), addDays(today, 2)].map(date => date.slice(0, 7));
+  const currentMonths = [today, addDays(today, -1), weekStart(today), addDays(today, 2)].map(date => date.slice(0, 7));
   const months = new Set(currentMonths);
   const readMonths = selected => db.prepare(`SELECT source, month, data FROM usage
     WHERE account_id = ? AND month IN (SELECT value FROM json_each(?))`).bind(key.account_id, JSON.stringify([...selected]));
@@ -108,12 +113,13 @@ async function store(db, key, upload, now) {
   // Use the same predicate in both statements of the snapshot. A first
   // upload after midnight or a missing summary still gets the full months
   // without an extra round trip.
-  const base = "CASE WHEN day_key = ?2 AND price_rev = ?3 THEN json_extract(recent, '$.before') END";
+  const base = `CASE WHEN day_key = ?2 AND price_rev = ?3 AND json_type(recent, '$.yesterday') IS NOT NULL
+    THEN json_set(json_extract(recent, '$.before'), '$.yesterday', json_extract(recent, '$.yesterday')) END`;
   const args = [key.account_id, todayOnly ? today : null, priceRev()];
   const readChanges = () => db.prepare(`SELECT source, month,
       CASE WHEN (SELECT ${base} FROM accounts WHERE id = ?1) IS NULL THEN data
-        WHEN month = ?4 AND json_type(data, ?7) IS NOT NULL THEN json_object(?8, json_extract(data, ?7)) END AS data
-    FROM usage WHERE account_id = ?1 AND month IN (?4, ?5, ?6)`)
+        WHEN month = ?4 AND json_type(data, ?8) IS NOT NULL THEN json_object(?9, json_extract(data, ?8)) END AS data
+    FROM usage WHERE account_id = ?1 AND month IN (?4, ?5, ?6, ?7)`)
     .bind(...args, ...currentMonths, `$."${today.slice(8)}"`, today.slice(8));
   const catalogue = priceQuery(db);
   const [accounts, keys, prices, usage, { results: [storage] }] = await db.batch([

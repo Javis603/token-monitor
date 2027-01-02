@@ -12,7 +12,7 @@ const now = Date.parse(today + 'T12:00:00Z');
 const D1_ROW_BYTES = 2_000_000;
 
 /**
- * All eight rankings have the same active population, with nine-digit GitHub ids,
+ * All ten rankings have the same active population, with nine-digit GitHub ids,
  * different token prices, and a mix of priced and unpriced tokens.
  * @param {import('node:sqlite').DatabaseSync} sqlite
  * @param {number} people
@@ -20,9 +20,9 @@ const D1_ROW_BYTES = 2_000_000;
  */
 function seed(sqlite, people, revision) {
   const insert = sqlite.prepare(`INSERT INTO accounts (id, login, login_key, created_at, signed_in_at,
-    day_key, week_key, month_key, price_rev, day_t, day_c, day_u, week_t, week_c, week_u,
+    day_key, yday_key, week_key, month_key, price_rev, day_t, day_c, day_u, yday_t, yday_c, yday_u, week_t, week_c, week_u,
     month_t, month_c, month_u, all_t, all_c, all_u, recent, by_month)
-    VALUES (?, ?, ?, ?, ?, ?, '2026-12-21', '2026-12', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    VALUES (?, ?, ?, ?, ?, ?, '2026-12-22', '2026-12-21', '2026-12', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   sqlite.exec('BEGIN');
   for (let i = 0; i < people; i++) {
     const tokens = 1_000_000 + (i * 7919 % 99001) * 1000;
@@ -35,8 +35,8 @@ function seed(sqlite, people, revision) {
     });
     const login = 'dev-' + i;
     insert.run(100_000_000 + i, login, login, now, now, today, revision,
-      ...figures(1), ...figures(3), ...figures(23), ...figures(53),
-      JSON.stringify({ day: summary(1), week: summary(3) }),
+      ...figures(1), ...figures(1), ...figures(3), ...figures(23), ...figures(53),
+      JSON.stringify({ day: summary(1), yesterday: summary(1), week: summary(3) }),
       JSON.stringify({ '2026-11': summary(30), '2026-12': summary(23) }));
   }
   sqlite.exec('COMMIT');
@@ -77,7 +77,7 @@ async function benchmark(people) {
     const hourlyMs = await measure(1, rebuild);
     const sizes = db.sqlite.prepare(`SELECT key, sort, length(CAST(data AS BLOB)) AS bytes FROM boards
       WHERE sort IN ('tokens','cost') ORDER BY bytes DESC`).all();
-    assert.equal(sizes.length, 8 * Math.ceil(people / PART_SIZE));
+    assert.equal(sizes.length, 10 * Math.ceil(people / PART_SIZE));
     assert.ok(Number(sizes[0].bytes) < D1_ROW_BYTES);
     assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM accounts WHERE trend <> ''").get().n, people);
     const read = async (/** @type {string} */ path) => {
@@ -110,7 +110,7 @@ async function benchmark(people) {
     };
     const followsMs = await follows(20);
     const follows200Ms = people >= 200 ? await follows(200) : null;
-    // No usage history: isolate the cost of finding one person's ranks on all eight boards.
+    // No usage history: isolate the cost of finding one person's ranks on all ten boards.
     const profileMs = await measure(10, async () => {
       const person = await read('/v1/profiles/100000000');
       assert.equal(person.periods.tokens.all.people, people);

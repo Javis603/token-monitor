@@ -2458,7 +2458,7 @@ test('the widget offers every period the Dashboard does and marks the one shown'
   const read = file => fs.readFileSync(path.join(renderer, file), 'utf8');
   const scopesIn = (file, id) => [...read(file).split(`id="${id}"`)[1].split(/<\/(?:nav|div)>/)[0].matchAll(/data-scope="(\w+)"/g)].map(match => match[1]);
   const scopes = scopesIn('index.html', 'leaderboardScopeTabs');
-  assert.deepEqual(scopes, ['day', 'week', 'month', 'all']);
+  assert.deepEqual(scopes, ['day', 'yesterday', 'week', 'month', 'all']);
   assert.deepEqual(scopesIn('dashboard/dashboard.html', 'leaderboardPeriods'), scopes);
   assert.match(read('styles.css'), new RegExp(`\\.leaderboard-scope-tabs \\{ --period-count: ${scopes.length}; \\}`));
   const page = await openBoard(t);
