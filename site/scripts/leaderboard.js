@@ -15,7 +15,7 @@ import { addressOf, pinProfile, profileLogin, validId } from "./leaderboardAddre
 import { TEXT } from "./leaderboardText.js";
 
 /* global LEADERBOARD_API, APP_MESSAGES */
-const PERIODS = ["day", "week", "month", "all"];
+const PERIODS = ["day", "yesterday", "week", "month", "all"];
 const VIEWS = ["people", "tools", "models"];
 const SCOPES = ["all", "near", "following"];
 const SORTS = ["tokens", "cost"];
@@ -31,7 +31,7 @@ const SHARES = 6;
 const ME_KEY = "token-monitor-leaderboard-me";
 const TRIP_KEY = "token-monitor-leaderboard-sign-in";
 const FOLLOWING_KEY = "token-monitor-leaderboard-following";
-const PERIOD_LABELS = { day: "dashboard.period.today", week: "dashboard.period.week", month: "dashboard.period.month", all: "dashboard.period.allTime" };
+const PERIOD_LABELS = { day: "dashboard.period.today", yesterday: "dashboard.period.yesterday", week: "dashboard.period.week", month: "dashboard.period.month", all: "dashboard.period.allTime" };
 
 const byId = (id) => document.getElementById(id);
 const locale = () => (TEXT[document.documentElement.lang] ? document.documentElement.lang : "en");

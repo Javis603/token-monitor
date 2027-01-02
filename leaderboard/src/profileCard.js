@@ -34,7 +34,7 @@ export function cardStats(detail, { sort = 'tokens', period = 'all' } = {}) {
   const standing = detail.periods[sort][period];
   const usage = standing ?? (period === 'all' ? detail.totals : null);
   const month = new Date(detail.today).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
-  const label = { day: 'Today’s', week: 'Weekly', month, all: 'All-time' }[period];
+  const label = { day: 'Today’s', yesterday: 'Yesterday’s', week: 'Weekly', month, all: 'All-time' }[period];
   const rankLabel = label + (sort === 'cost' ? ' cost rank' : ' rank');
   return { standing, usage, rankLabel, active: days.size, start, today: detail.today, days, tools };
 }

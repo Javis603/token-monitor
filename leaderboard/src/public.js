@@ -2,7 +2,7 @@
 // never spread an account row into a response.
 import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import { HttpError } from './http.js';
-import { BOARD_FORMAT, MONTH_MIX, PAGE, PART_SIZE, PERIODS, REPLAY_DAYS, SORTS, TREND_PERIODS, periodStart, rankSlot, trendColumn } from './boards.js';
+import { BOARD_FORMAT, MONTH_MIX, PAGE, PART_SIZE, PERIODS, RANKINGS, REPLAY_DAYS, SORTS, TREND_PERIODS, periodStart, rankSlot, trendColumn } from './boards.js';
 import { priceQuery } from './prices.js';
 import { parseRows } from './upload.js';
 import { addDays, addSummaries, allTimeTypes, boardHighlights, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
@@ -153,6 +153,8 @@ function identity(account, now) {
 // Older accounts get the compact list fields on their next update.
 const boardSummary = {
   day: "coalesce(json_extract(recent, '$.board.day'), json_extract(recent, '$.day')) AS mix",
+  yesterday: `CASE WHEN yday_key = date(?2 + utc_offset * 60 - 86400, 'unixepoch') THEN json_extract(recent, '$.board.yesterday')
+    ELSE coalesce(json_extract(recent, '$.board.day'), json_extract(recent, '$.day')) END AS mix`,
   week: "coalesce(json_extract(recent, '$.board.week'), json_extract(recent, '$.week')) AS mix, trend",
   month: `coalesce(json_extract(recent, strftime('$.board."%Y-%m"', ?2 + utc_offset * 60, 'unixepoch')), ${MONTH_MIX}) AS mix, trend`,
   all: "coalesce(json_extract(recent, '$.board.all'), json_extract(recent, '$.all'), by_month) AS mix, trend"
@@ -160,7 +162,7 @@ const boardSummary = {
 
 function accountFields(period, now, clock = '?2') {
   const fields = `${PERSON}, utc_offset, ${boardSummary[period].replaceAll('?2', clock)}`;
-  return { fields, params: period === 'month' ? [Math.floor(now / 1000)] : [] };
+  return { fields, params: fields.includes(clock) ? [Math.floor(now / 1000)] : [] };
 }
 
 function accountsQuery(db, ids, period, now, replay = false) {
@@ -348,7 +350,7 @@ export async function getPerson(id, db, now) {
     db.prepare(`SELECT ${PERSON}, utc_offset, by_month, trend, all_time, created_at ${BY_ID}`).bind(id),
     db.prepare(`SELECT source, month, data FROM usage WHERE account_id = (SELECT id ${BY_ID})`).bind(id),
     publicationQuery(db), prices.statement,
-    ...SORTS.flatMap(sort => PERIODS.map(period => peopleQuery(db, period, sort, [id])))
+    ...RANKINGS.map(([sort, period]) => peopleQuery(db, period, sort, [id]))
   ]);
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
   checkPublication(publication);
@@ -370,7 +372,8 @@ export async function getPerson(id, db, now) {
   const since = addDays(today, -HEATMAP_DAYS);
   const short = (rows) => byTokens(rows).map(([name, [tokens, cost]]) => [name, tokens, fine(cost)]);
   const monday = weekStart(today);
-  const inPeriod = { day: date => date === today, week: date => date >= monday && date < addDays(monday, 7), month: date => date.slice(0, 7) === today.slice(0, 7) };
+  const lastDay = addDays(today, -1);
+  const inPeriod = { day: date => date === today, yesterday: date => date === lastDay, week: date => date >= monday && date < addDays(monday, 7), month: date => date.slice(0, 7) === today.slice(0, 7) };
   return {
     ...identity(account, now), today, joined: localDay(account.created_at, account.utc_offset).slice(0, 7), periods,
     ...usageOf(all, allTimeTypes(all, rows, JSON.parse(account.all_time))),
