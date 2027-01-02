@@ -161,9 +161,11 @@ test('desktop profiles use the numeric ID internally and only open valid GitHub 
 test('personal rankings only show a trend recorded for the selected period', () => {
   const month = [['2026-12-22', 1], ['2026-12-23', 2]];
   const all = [['2026-12-22', 2], ['2026-12-23', 3]];
-  const detail = { trend: { tokens: { month, all } } };
+  const week = [['2026-12-22', 3], ['2026-12-23', 1]];
+  const detail = { trend: { tokens: { week, month, all } } };
   assert.deepEqual(rankTrend(detail, 'tokens', 'day'), []);
-  assert.deepEqual(rankTrend(detail, 'tokens', 'week'), []);
+  assert.deepEqual(rankTrend(detail, 'tokens', 'week'), week);
+  assert.deepEqual(rankTrend({ trend: { tokens: { month, all } } }, 'tokens', 'week'), [], 'a service without weekly ranks');
   assert.deepEqual(rankTrend(detail, 'tokens', 'month'), month);
   assert.deepEqual(rankTrend(detail, 'tokens', 'all'), all);
 });
@@ -2438,10 +2440,10 @@ test('places give every token, and a line once there are two ranks to join', asy
   }
 });
 
-test('today and this week leave out the rank line, which only a longer period has', async (t) => {
+test('today leaves out the rank line, which only a longer period has', async (t) => {
   const page = await openBoard(t, { trend: [4, 1] });
   const list = () => page.panel.querySelector('.leaderboard-list');
-  for (const [scope, lines] of [['day', 0], ['week', 0], ['all', 1], ['month', 1]]) {
+  for (const [scope, lines] of [['day', 0], ['week', 1], ['all', 1], ['month', 1]]) {
     page.tabs.fire('click', { target: { closest: () => ({ dataset: { scope } }) } });
     await page.settle();
     const [first] = page.rows();
@@ -2711,7 +2713,7 @@ test('rank trends replace the list in place and release playback on collapse or 
   assert.match(order.textContent, /sort.tokens/);
   assert.ok(page.rows().length);
   toggle();
-  page.tabs.fire('click', { target: { closest: () => ({ dataset: { scope: 'week' } }) } });
+  page.tabs.fire('click', { target: { closest: () => ({ dataset: { scope: 'day' } }) } });
   await page.settle();
   assert.equal(close.mock.callCount(), 2);
   assert.equal(page.panel.querySelector('.leaderboard-replay'), null);
