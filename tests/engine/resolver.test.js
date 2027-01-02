@@ -239,16 +239,14 @@ test('parity prefers the override and prepared engine before falling back to unp
 });
 
 test('resolvePrepared calls selectTarget at most once and preserves target override semantics', t => {
-  const { dir } = fixture(t);
-  const targetsPath = require.resolve('../../scripts/engine/targets');
-  const ensurePath = require.resolve('../../scripts/engine/ensure');
-  const origTargets = require.cache[targetsPath];
-  const origEnsure = require.cache[ensurePath];
+  const { options, workspace } = checkout(t);
+  const root = path.dirname(workspace);
+  const targetsPath = require.resolve(path.join(root, 'scripts/engine/targets'));
+  const ensurePath = require.resolve(path.join(root, 'scripts/engine/ensure'));
+  const origTargetsExports = require(targetsPath);
   t.after(() => {
-    if (origTargets) require.cache[targetsPath] = origTargets;
-    else delete require.cache[targetsPath];
-    if (origEnsure) require.cache[ensurePath] = origEnsure;
-    else delete require.cache[ensurePath];
+    delete require.cache[targetsPath];
+    delete require.cache[ensurePath];
   });
 
   let calls = 0;
@@ -259,17 +257,17 @@ test('resolvePrepared calls selectTarget at most once and preserves target overr
     filename: targetsPath,
     loaded: true,
     exports: {
-      ...origTargets.exports,
+      ...origTargetsExports,
       selectTarget: (...args) => {
         calls++;
-        return origTargets.exports.selectTarget(...args);
+        return origTargetsExports.selectTarget(...args);
       }
     }
   };
   delete require.cache[ensurePath];
   const { resolvePrepared } = require(ensurePath);
 
-  const cacheDir = path.join(dir, 'empty-cache');
+  const cacheDir = options.cacheDir;
   assert.equal(resolvePrepared({ cacheDir, override: '' }).target, hostTarget);
   assert.equal(calls, 1);
 
