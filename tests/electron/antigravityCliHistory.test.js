@@ -59,7 +59,8 @@ test('one concurrent CLI identity check per refresh keeps A → B → A and anon
     remaining = fraction;
     calls.length = 0;
     await runtime.refresh({ provider: 'antigravity' }, 'manual');
-    assert.deepEqual(calls, ['--version', `--log-file ${os.devNull} usage --json`, 'help login', 'login --status']);
+    const logFile = process.platform === 'win32' ? 'NUL' : '/dev/null';
+    assert.deepEqual(calls, ['--version', `--log-file ${logFile} usage --json`, 'help login', 'login --status']);
     const devices = [{ deviceId, limits: runtime.getSnapshot() }];
     const limits = aggregateLimits(devices, 0, now);
     const visible = projectLimitStatsForDisplay({ devices, limits }, { localDeviceId: deviceId });

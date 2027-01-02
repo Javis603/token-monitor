@@ -67,7 +67,7 @@ function runAgy(command, args, timeout, deps) {
   });
 }
 
-/** @param {CliDeps} [deps] @param {string} [expectedEmail] */
+/** @param {CliDeps & { platform?: NodeJS.Platform }} [deps] @param {string} [expectedEmail] */
 async function readAntigravityCliQuota(deps = {}, expectedEmail) {
   const env = deps.env || process.env;
   const command = findAgy(env);
@@ -84,9 +84,12 @@ async function readAntigravityCliQuota(deps = {}, expectedEmail) {
   // Older versions can interpret /usage as a model prompt.
   if (major < 1 || (major === 1 && (minor < 1 || (minor === 1 && patch < 11)))) return null;
   const supportsUsageSubcommand = major > 1 || minor > 5 || (minor === 5 && patch >= 22);
+  // agy creates the log file's parent directory. On Windows, Node's os.devNull
+  // (\\.\nul) makes that mkdir fail, while NUL has "." as its parent.
+  const logFile = (deps.platform || process.platform) === 'win32' ? 'NUL' : '/dev/null';
   const usageArgs = supportsUsageSubcommand
-    ? ['--log-file', os.devNull, 'usage', '--json']
-    : ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull];
+    ? ['--log-file', logFile, 'usage', '--json']
+    : ['-p', '/usage', '--output-format', 'json', '--log-file', logFile];
   // Saved profiles require file-store isolation and the dedicated usage
   // command. Serialize status and usage so token renewals cannot race.
   if (expectedEmail) {

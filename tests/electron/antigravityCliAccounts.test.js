@@ -450,7 +450,7 @@ function quotaFixture(t, onUsage = () => {}, options = {}) {
           assert.equal(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
         }
         if (args[0] === 'login') return callback(null, `Signed in as ${email} (Google OAuth).`);
-        assert.deepEqual(args, ['--log-file', os.devNull, 'usage', '--json']);
+        assert.deepEqual(args, ['--log-file', process.platform === 'win32' ? 'NUL' : '/dev/null', 'usage', '--json']);
         const answer = () => callback(null, JSON.stringify({
           status: 'SUCCESS', num_turns: 0, command: { data: { groups: [{
             name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: email.startsWith('a') ? 0.3 : 0.8 }]
