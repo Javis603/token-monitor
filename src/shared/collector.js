@@ -2947,7 +2947,11 @@ function startCollector(options) {
       let preScanDailyHistoryArchive = null;
       if (!anchored && historyEnabled !== false && options.dailyHistoryArchiveEnabled) {
         try {
-          preScanDailyHistoryArchive = readDailyHistoryArchive(options.dailyHistoryArchiveOptions);
+          const preScanTimeZone = tickCalendarKey.split('|')[0] || '';
+          preScanDailyHistoryArchive = readDailyHistoryArchive({
+            ...(options.dailyHistoryArchiveOptions || {}),
+            ...(preScanTimeZone ? { timeZone: preScanTimeZone } : {})
+          });
         } catch (_) {
           preScanDailyHistoryArchive = null;
         }

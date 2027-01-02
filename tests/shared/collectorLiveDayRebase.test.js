@@ -8,7 +8,7 @@ const test = require('node:test');
 
 const { startCollector } = require('../../src/shared/collector');
 const { retainLiveDailyHistory } = require('../../src/shared/dailyHistoryArchive');
-const { emptyWslBundle } = require('../../src/shared/wslUsage');
+const { collectWslUsage, emptyWslBundle } = require('../../src/shared/wslUsage');
 
 function setupArchiveEnv(t, prefix) {
   const temp = fs.realpathSync.native(os.tmpdir());
@@ -63,7 +63,7 @@ test('startCollector rebases liveDays[today] on clean full scans while preservin
         { client: 'claude', model: 'opus-b', sessionId: 's2', input: 600, output: 0, lastUsedAt: nowIso }
       ] };
     },
-    runTokscaleGraph: async () => ({ contributions: [] })
+    runGraph: async () => ({ contributions: [] })
   });
   env.setHandle(handle);
   await handle.whenIdle();
@@ -77,6 +77,42 @@ test('startCollector rebases liveDays[today] on clean full scans while preservin
   // Clean full scan covering the same client set rebases liveDays[today] down.
   await handle.tick('manual', { todayOnly: false });
   assert.equal(env.readTodayLive(), 600);
+});
+
+test('startCollector reads baseline from daily-history-calendars.json when no explicit path is given', { timeout: 12000 }, async (t) => {
+  const env = setupArchiveEnv(t, 'tm-livedays-default-path-');
+  const sharedDir = path.join(env.home, 'shared');
+  const defaultArchivePath = path.join(sharedDir, 'daily-history-calendars.json');
+  const readDefaultTodayLive = () => {
+    const doc = JSON.parse(fs.readFileSync(defaultArchivePath, 'utf8'));
+    const scope = Object.values(doc.calendars || {})[0] || doc;
+    const todayLive = Object.values(scope.liveDays || {})[0];
+    return Object.values(todayLive?.observations || {}).reduce((sum, row) => sum + row.tokens, 0);
+  };
+  const nowIso = new Date().toISOString();
+  let phase = 'spike';
+  const handle = startCollector({
+    clients: 'claude', homeDir: env.home, env: {}, projectsEnabled: false,
+    historyEnabled: true, dailyHistoryArchiveEnabled: true, dailyHistoryArchiveWriteEnabled: true,
+    codexLocalUsageEnabled: false, wslScanEnabled: false, osInfo: {},
+    allTimeSince: '2024-01-01', watchEnabled: false, intervalMs: 60_000,
+    runTokscale: async () => ({
+      entries: phase === 'spike'
+        ? [
+          { client: 'claude', model: 'opus-a', sessionId: 's1', input: 600, output: 0, lastUsedAt: nowIso },
+          { client: 'claude', model: 'opus-b', sessionId: 's2', input: 600, output: 0, lastUsedAt: nowIso }
+        ]
+        : [{ client: 'claude', model: 'opus-b', sessionId: 's2', input: 600, output: 0, lastUsedAt: nowIso }]
+    }),
+    runGraph: async () => ({ contributions: [] })
+  });
+  env.setHandle(handle);
+  await handle.whenIdle();
+  assert.equal(readDefaultTodayLive(), 1200);
+
+  phase = 'clean';
+  await handle.tick('manual', { todayOnly: false });
+  assert.equal(readDefaultTodayLive(), 600, 'default calendar archive path must match baseline and retention scope');
 });
 
 test('startCollector withholds downward rebase when a peer writes during onUpdate', { timeout: 12000 }, async (t) => {
@@ -120,7 +156,7 @@ test('startCollector withholds downward rebase when a peer writes during onUpdat
         lastUsedAt: nowIso
       }]
     }),
-    runTokscaleGraph: async () => ({ contributions: [] })
+    runGraph: async () => ({ contributions: [] })
   });
   env.setHandle(handle);
   await handle.whenIdle();
@@ -165,7 +201,7 @@ test('startCollector requires complete WSL coverage before allowing downward reb
       if (wslMode === 'partial') return { bundle: emptyWslBundle(), detected: ['claude'], state: 'ok', complete: false };
       return { bundle: emptyWslBundle(), detected: [], state: 'ok', complete: true };
     },
-    runTokscaleGraph: async () => ({ contributions: [] })
+    runGraph: async () => ({ contributions: [] })
   });
   env.setHandle(handle);
   await handle.whenIdle();
@@ -184,4 +220,25 @@ test('startCollector requires complete WSL coverage before allowing downward reb
   wslMode = 'clean-empty';
   await handle.tick('manual', { todayOnly: false, refreshWsl: true });
   assert.equal(env.readTodayLive(), 600);
+});
+
+test('collectWslUsage marks complete false when WSL home discovery hits EACCES', async () => {
+  const result = await collectWslUsage({
+    trackedClients: 'claude',
+    clients: 'claude',
+    allTimeSince: '2024-01-01',
+    runTokscale: async () => ({ entries: [] })
+  }, {
+    platform: 'win32',
+    exec: async (_cmd, args) => (args[0] === 'reg' ? 'ok' : 'Ubuntu\r\n'),
+    exists: async () => false,
+    readdir: async (target) => {
+      if (String(target).endsWith('\\home')) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return [];
+    }
+  });
+  assert.equal(result.state, 'ok');
+  assert.equal(result.complete, false);
 });
