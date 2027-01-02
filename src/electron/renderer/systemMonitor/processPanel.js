@@ -17,11 +17,11 @@
 /**
  * @param {{el:SystemEl, button:(cls:string, text:string, click:() => void) => HTMLButtonElement, svg:SystemSvg,
  *   t:(key:string) => string, fmt:SystemFormat, processName:(task:{pid:number, name:string, icon?:string}) => HTMLElement,
- *   focus:(row:SystemReading) => HTMLElement, selectMetric:(key:string) => void, chartTip:SystemChartTip,
- *   icon:(key:string) => SVGElement, label:(key:string) => string, metrics:Record<string,SystemMetric>,
- *   readDevice:() => Promise<DeviceInfo|null>}} host
+ *   focus:(row:SystemReading) => HTMLElement, selectMetric:(key:string) => void, onStateChange?:() => void,
+ *   chartTip:SystemChartTip, icon:(key:string) => SVGElement, label:(key:string) => string,
+ *   metrics:Record<string,SystemMetric>, readDevice:() => Promise<DeviceInfo|null>}} host
  */
-function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,chartTip,icon,label,metrics,readDevice}) {
+function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,onStateChange,chartTip,icon,label,metrics,readDevice}) {
   /** @typedef {'cpu'|'gpu'|'ram'|'read'|'write'} Field */
   /**
    * A process, or an application grouping its processes under its root's identity.
@@ -44,6 +44,32 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
   const share=(f,n)=>(f==='cpu'||f==='gpu') && n!=null && n>0 && n<10 ? n.toFixed(1)+'%' : fmt(f,n);
   const caption=(/** @type {string} */ f)=>f==='cpu'?'CPU':f==='gpu'?'GPU':f==='ram'?'RAM':
     windowsHost?t(f==='read'?'ioRead':'ioWrite'):t(f);
+  /** @param {Field} f @param {number|null|undefined} n @param {number|null|undefined} totalRam */
+  function heatClass(f,n,totalRam) {
+    if (n==null || !Number.isFinite(n) || n<=0) return ' sm-quiet';
+    if (f==='cpu' || f==='gpu') return n>=50?' sm-heat-high':n>=15?' sm-heat-med':'';
+    if (f==='ram') {
+      if (totalRam && totalRam>0) {
+        const ratio=n*100/totalRam;
+        return ratio>=12?' sm-heat-high':ratio>=7?' sm-heat-med':'';
+      }
+      return n>=4*2**30?' sm-heat-high':n>=2*2**30?' sm-heat-med':'';
+    }
+    return n>=50e6?' sm-heat-high':n>=10e6?' sm-heat-med':n<50e3?' sm-quiet':'';
+  }
+  /** @param {Field} f @param {SystemReading} reading */
+  function columnTotal(f,reading) {
+    if (f==='ram') return reading.total && Number.isFinite(reading.ram) ? Math.round(100*reading.ram/reading.total)+'%' : '—';
+    return fmt(f,reading[f]);
+  }
+  /** @param {SystemReading} reading */
+  function updateHeaderTotals(reading) {
+    for (const total of /** @type {NodeListOf<HTMLElement>} */ (header.querySelectorAll('.sm-col-total'))) {
+      const f=/** @type {Field} */ (total.dataset.field);
+      const next=columnTotal(f,reading);
+      if (total.textContent!==next) total.textContent=next;
+    }
+  }
   // GPU appears only where the OS reports it per process.
   /** @type {Field[]} */
   let columns=fields.filter(f=>f!=='gpu');
@@ -169,6 +195,23 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
       /** @type {HTMLElement|null} */ (root.querySelector('[data-focus="'+CSS.escape(focused)+'"]'))?.focus({preventScroll:true});
     }
   }
+  /** @param {Node} node @param {string} text */
+  function setText(node,text) {
+    if (node.textContent!==text) node.textContent=text;
+  }
+  /** @param {HTMLElement} parent @param {HTMLElement[]} nextChildren */
+  function placeNodes(parent,nextChildren) {
+    const keep=new Set(nextChildren);
+    for (const childNode of [...parent.children]) {
+      if (!keep.has(/** @type {HTMLElement} */ (childNode))) childNode.remove();
+    }
+    nextChildren.forEach((childNode,index)=>{
+      const before=parent.children[index] || null;
+      if (before===childNode) return;
+      if (childNode.parentNode===parent && typeof parent.moveBefore==='function') parent.moveBefore(childNode,before);
+      else parent.insertBefore(childNode,before);
+    });
+  }
   /** @param {SystemReading} reading */
   function paint(reading) {
     dirty=false;
@@ -183,54 +226,149 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     count.textContent=String(rows.length);
     group.setAttribute('aria-pressed',String(grouped));
     group.classList.toggle('on',grouped);
-    header.replaceChildren(el('span','',grouped?t('applications'):t('processes')));
-    table.classList.toggle('sm-gpu',columns.includes('gpu'));
-    for (const f of columns) {
-      const tab=keyed(button(f===sort?'sm-sorted':'',caption(f)+(f===sort?' ↓':''),()=>setSort(f)),'sort:'+f);
-      if (f==='cpu') tab.setAttribute('aria-description',windowsHost?t('cpuShare'):'1 CPU = 100%');
-      if (windowsHost && (f==='read' || f==='write')) tab.setAttribute('aria-description',t('ioNote'));
-      header.append(tab);
+    const headerKey=JSON.stringify([grouped,columns,sort,document.documentElement.lang]);
+    if (header.dataset.headerKey!==headerKey) {
+      header.dataset.headerKey=headerKey;
+      header.replaceChildren(el('span','',grouped?t('applications'):t('processes')));
+      table.classList.toggle('sm-gpu',columns.includes('gpu'));
+      for (const f of columns) {
+        const tab=keyed(button(f===sort?'sm-sorted':'','',()=>setSort(f)),'sort:'+f);
+        const total=el('b','sm-col-total',columnTotal(f,reading));
+        total.dataset.field=f;
+        tab.append(total,el('span','',caption(f)+(f===sort?' ↓':'')));
+        if (f==='cpu') tab.setAttribute('aria-description',windowsHost?t('cpuShare'):'1 CPU = 100%');
+        if (windowsHost && (f==='read' || f==='write')) tab.setAttribute('aria-description',t('ioNote'));
+        header.append(tab);
+      }
+    } else {
+      updateHeaderTotals(reading);
     }
     table.style.setProperty('--rank',colors[sort]);
     const visible=rows.slice(0,limit);
     requestedIcons=visible.filter(r=>!icons.has(r.root ?? identity(r))).slice(0,12).map(r=>r.pid);
+    const existingRows=new Map(
+      /** @type {HTMLElement[]} */ ([...list.children]).filter(node=>node.dataset.key).map(node=>[node.dataset.key || '',node])
+    );
+    const colsKey=columns.join(',');
     /** @type {HTMLElement[]} */
     const items=[];
     for (const task of visible) {
       const id=identity(task);
-      const line=keyed(button('sm-task sm-columns','',()=>{
-        selected=on?'':id; child='';whole=false;metric=sort;render();
-      }),'row:'+id);
+      const rowKey=(grouped?'app:':'pid:')+id;
       const on=active===task && !whole;
+      const iconUrl=icons.get(task.root ?? id) || '';
+      const nameSig=JSON.stringify([task.name,iconUrl,task.members?.length || 0,grouped ? '' : task.pid]);
+      let line=/** @type {HTMLButtonElement|undefined} */ (existingRows.get(rowKey));
+      if (!line || line.dataset.cols!==colsKey) {
+        line=keyed(button('sm-task sm-columns','',()=>{}),'row:'+id);
+        line.dataset.key=rowKey;
+        line.dataset.cols=colsKey;
+        const name=processName({...task,icon:iconUrl || undefined});
+        if (task.members && task.members.length>1) name.append(el('small','sm-dim','×'+task.members.length));
+        if (!grouped) name.append(el('small','sm-dim',task.pid));
+        name.dataset.sig=nameSig;
+        line.append(name);
+        for (const f of columns) {
+          const cell=el('span','');
+          cell.dataset.field=f;
+          line.append(cell);
+        }
+      } else {
+        const oldName=/** @type {HTMLElement|null} */ (line.children[0] || null);
+        if (!oldName || oldName.dataset.sig!==nameSig) {
+          const nextName=processName({...task,icon:iconUrl || undefined});
+          if (task.members && task.members.length>1) nextName.append(el('small','sm-dim','×'+task.members.length));
+          if (!grouped) nextName.append(el('small','sm-dim',task.pid));
+          nextName.dataset.sig=nameSig;
+          oldName?.replaceWith(nextName);
+        }
+      }
+      line.onclick=()=>{
+        selected=on?'':id; child='';whole=false;metric=sort;render();
+      };
       line.setAttribute('aria-pressed',String(on));
-      const name=processName({...task,icon:icons.get(task.root ?? id)});
-      if (task.members && task.members.length>1) name.append(el('small','sm-dim','×'+task.members.length));
-      if (!grouped) name.append(el('small','sm-dim',task.pid));
-      line.append(name);
-      for (const f of columns) {
-        const cell=el('span',f===sort?'sm-sorted':'',share(f,task[f]));
+      for (let i=0;i<columns.length;i++) {
+        const f=columns[i];
+        const cell=/** @type {HTMLElement} */ (line.children[i+1]);
+        const cls=((f===sort?'sm-sorted':'')+heatClass(f,task[f],reading.total)).trim();
+        if (cell.className!==cls) cell.className=cls;
+        setText(cell,share(f,task[f]));
         if (f===sort) cell.style.setProperty('--load',(Number(rows[0][f])>0?100*Number(task[f])/Number(rows[0][f]):0)+'%');
-        line.append(cell);
+        else cell.style.removeProperty('--load');
       }
       items.push(line);
     }
-    if (!items.length) items.push(el('span','sm-dim',t(query?'noMatch':'waiting')));
-    if (limit<rows.length) items.push(keyed(button('sm-option','+ '+t('more'),()=>{limit+=12;render();}),'more'));
-    const offset=list.scrollTop;
-    list.replaceChildren(...items);
-    list.scrollTop=offset;
+    if (!items.length) {
+      const emptyKey='empty:'+(query?'noMatch':'waiting');
+      const existingEmpty=existingRows.get(emptyKey);
+      const node=existingEmpty || el('span','sm-dim',t(query?'noMatch':'waiting'));
+      node.dataset.key=emptyKey;
+      setText(node,t(query?'noMatch':'waiting'));
+      items.push(node);
+    }
+    if (limit<rows.length) {
+      const more=/** @type {HTMLButtonElement|undefined} */ (existingRows.get('more')) ||
+        keyed(button('sm-option','+ '+t('more'),()=>{limit+=12;render();}),'more');
+      more.dataset.key='more';
+      setText(more,'+ '+t('more'));
+      items.push(more);
+    }
+    placeNodes(list,items);
     showDetail(reading,active);
+  }
+  /** @param {SystemReading} reading */
+  function deviceKey(reading) {
+    const fallbackGpu=Boolean(device?.info && !device.info.gpus && !device.info.gpu && Number.isFinite(reading.gpu));
+    return JSON.stringify([
+      device ? (device.info ? device.at : 'none') : 'pending',
+      Boolean(reading.storage),
+      fallbackGpu,
+      sensors?.gpuCores ?? null,
+      sensors?.fast ?? null,
+      sensors?.efficient ?? null,
+      document.documentElement.lang
+    ]);
+  }
+  function refreshDeviceInfo() {
+    if (!device || Date.now()-device.at>=60000) {
+      if (!pending) {
+        pending=readDevice().catch(()=>null).then(info=>{
+          pending=null;
+          device={info,at:Date.now()};
+          if (root.isConnected && !whole && !selected) render(true);
+        });
+      }
+    }
   }
   /** @param {SystemReading} reading @param {Row} [active] */
   function showDetail(reading,active) {
+    if (!whole && !active) {
+      refreshDeviceInfo();
+      const key=deviceKey(reading);
+      if (container?.classList.contains('sm-device') && container.dataset.deviceKey===key) {
+        updateMeters?.();
+        return;
+      }
+    }
+    if (!whole && active && container?.classList.contains('sm-inspector')) {
+      const updated=inspect(active,reading,container);
+      if (updated===container) return;
+    }
+    const prevScroll=container?.classList.contains('sm-device') ? container.scrollTop : 0;
     updateMeters=null;
     const next=whole?focus(reading):active?inspect(active,reading):devicePanel(reading);
+    if (!whole && !active) next.dataset.deviceKey=deviceKey(reading);
     if (whole) {
-      const back=keyed(button('sm-option','‹ '+t('deviceInfo'),()=>{whole=false;render();}),'back');
+      const back=keyed(button('sm-option','‹ '+t('deviceInfo'),()=>{
+        whole=false;
+        render(true);
+        onStateChange?.();
+      }),'back');
       next.querySelector('.sm-title')?.prepend(back);
     }
     if (container) container.replaceWith(next); else root.append(next);
     container=next;
+    if (prevScroll && next.classList.contains('sm-device')) next.scrollTop=prevScroll;
   }
   /** @type {{info:DeviceInfo|null, at:number}|undefined} */
   let device;
@@ -248,15 +386,7 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     name.append(icon('sysFleet'),el('b','',t('deviceInfo')));
     heading.append(name);
     panel.append(heading);
-    if (!device || Date.now()-device.at>=60000) {
-      if (!pending) {
-        pending=readDevice().catch(()=>null).then(info=>{
-          pending=null;
-          device={info,at:Date.now()};
-          if (root.isConnected && !whole && !selected) render();
-        });
-      }
-    }
+    refreshDeviceInfo();
     if (!device?.info) {
       panel.append(el('span','sm-dim',t(device?'unavailable':'waiting')));
       return panel;
@@ -350,72 +480,128 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
       };
     }
     const memory=capacity('sysRam',n=>fmt('ram',n));
-    if (reading.storage) {
-      const disk=capacity('sysStorage',n=>fmt('storage',n));
-      disk(reading.storage.total-reading.storage.free,reading.storage.total);
-    }
+    const disk=reading.storage ? capacity('sysStorage',n=>fmt('storage',n)) : null;
+    const unit=(/** @type {number} */ value,/** @type {'day'|'hour'|'minute'} */ kind)=>
+      new Intl.NumberFormat(document.documentElement.lang || undefined,{style:'unit',unit:kind}).format(value);
+    const uptimeValue=el('b','');
+    const footer=el('div','sm-between sm-dim');
+    footer.append(el('span','',t('uptime')),uptimeValue);
+    panel.append(footer);
     updateMeters=()=>{
       if (!row) return;
       cpu();
       gpu?.();
       memory(row.ram,row.total || info.memory);
+      if (disk && row.storage) disk(row.storage.total-row.storage.free,row.storage.total);
+      const minutesUp=Math.floor((info.uptime+(Date.now()-at)/1000)/60);
+      const hours=Math.floor(minutesUp/60);
+      const elapsed=[hours>=24 && unit(Math.floor(hours/24),'day'),hours%24 && unit(hours%24,'hour'),unit(minutesUp%60,'minute')];
+      const nextUptime=elapsed.filter(Boolean).join(' ');
+      if (uptimeValue.textContent!==nextUptime) uptimeValue.textContent=nextUptime;
     };
     updateMeters();
-    const minutesUp=Math.floor((info.uptime+(Date.now()-at)/1000)/60);
-    const footer=el('div','sm-between sm-dim');
-    const unit=(/** @type {number} */ value,/** @type {string} */ unit)=>new Intl.NumberFormat(document.documentElement.lang || undefined,{style:'unit',unit}).format(value);
-    const hours=Math.floor(minutesUp/60);
-    const elapsed=[hours>=24 && unit(Math.floor(hours/24),'day'),hours%24 && unit(hours%24,'hour'),unit(minutesUp%60,'minute')];
-    footer.append(el('span','',t('uptime')),el('b','',elapsed.filter(Boolean).join(' ')));
-    panel.append(footer);
     return panel;
   }
-  /** @param {Row} app @param {SystemReading} reading */
-  function inspect(app,reading) {
-    const panel=el('div','sm-card sm-inspector');
+  /** @param {Row} app @param {SystemReading} reading @param {HTMLElement|null} [existing] */
+  function inspect(app,reading,existing=null) {
     const task=app?.members?.find(r=>identity(r)===child) || app;
-    const head=el('div','sm-between');
-    head.append(processName({...task,icon:icons.get(task.root ?? identity(task))}));
-    if (task!==app) head.append(keyed(button('sm-option','‹ '+app.name,()=>{child='';render();}),'parent'));
-    else {
-      head.append(el('small','sm-dim',task.members?t('processes')+' · '+task.members.length:'PID '+task.pid));
-      const close=keyed(button('sm-option','×',()=>{selected=child='';render();}),'close');
-      close.ariaLabel=t('deviceInfo');
-      head.append(close);
-    }
-    const line=el('div','sm-between');
-    const tabs=el('div','sm-range');
     if (!columns.includes(metric)) metric='cpu';
-    for (const f of columns) tabs.append(keyed(button('sm-option '+(f===metric?'on':''),caption(f),()=>{metric=f;render();}),'metric:'+f));
+    const taskId=identity(task);
+    const appId=identity(app);
+    const inspectKey=JSON.stringify([appId,taskId,Boolean(task.members),columns.join(','),document.documentElement.lang]);
+    const reuse=Boolean(existing && existing.dataset.inspectKey===inspectKey);
+    const panel=reuse && existing ? existing : el('div','sm-card sm-inspector');
+    panel.dataset.inspectKey=inspectKey;
     panel.style.setProperty('--ink',colors[metric]);
-    line.append(el('strong','',share(metric,task[metric])),tabs);
-    const data=history.points(task,Boolean(task.members),metric,reading.at-minutes*60000);
-    panel.append(head,line,chart(data,reading));
-    const values=data.map(p=>p.value).filter(Number.isFinite);
-    const stats=el('div','sm-between sm-dim');
-    stats.append(el('span','',t('avg')),el('b','',share(metric,values.length?values.reduce((a,b)=>a+b,0)/values.length:null)),
-      el('span','',t('peak')),el('b','',share(metric,values.length?Math.max(...values):null)));
-    panel.append(stats);
-    if (task.members) {
-      const title=el('div','sm-between sm-dim');
-      title.append(el('b','',t('process')),el('span','',caption(metric)));
-      const members=el('div','sm-members');
-      for (const r of [...task.members].sort(by(metric))) {
-        const item=keyed(button('sm-member','',()=>{child=identity(r);render();}),'member:'+identity(r));
-        item.append(el('span','sm-process-text',r.name),el('small','sm-dim','PID '+r.pid),el('b','',share(metric,r[metric])));
-        members.append(item);
+
+    const iconUrl=icons.get(task.root ?? taskId) || '';
+    const headCount=task!==app ? '' : (task.members ? t('processes')+' · '+task.members.length : 'PID '+task.pid);
+    if (!reuse) {
+      const head=el('div','sm-between sm-inspect-head');
+      const nameNode=processName({...task,icon:iconUrl || undefined});
+      nameNode.dataset.sig=task.name+'|'+iconUrl;
+      head.append(nameNode);
+      if (task!==app) head.append(keyed(button('sm-option','‹ '+app.name,()=>{child='';render();}),'parent'));
+      else {
+        head.append(el('small','sm-dim sm-inspect-count',headCount));
+        const close=keyed(button('sm-option','×',()=>{selected=child='';render();}),'close');
+        close.ariaLabel=t('deviceInfo');
+        head.append(close);
       }
-      panel.append(title,members);
-  const offset=container?.querySelector('.sm-members')?.scrollTop;
-      if (offset) queueMicrotask(()=>{members.scrollTop=offset;});
+      const line=el('div','sm-between sm-inspect-line');
+      const tabs=el('div','sm-range');
+      for (const f of columns) tabs.append(keyed(button('sm-option'+(f===metric?' on':''),caption(f),()=>{metric=f;render();}),'metric:'+f));
+      line.append(el('strong','sm-inspect-val',''),tabs);
+      const stats=el('div','sm-between sm-dim sm-inspect-stats');
+      stats.append(el('span','',t('avg')),el('b','sm-stat-avg',''),el('span','',t('peak')),el('b','sm-stat-peak',''));
+      panel.append(head,line,el('div','sm-app-chart'),stats);
+      if (task.members) {
+        const titleRow=el('div','sm-between sm-dim sm-members-head');
+        titleRow.append(el('b','',t('process')),el('span','sm-members-metric',''));
+        panel.append(titleRow,el('div','sm-members'));
+      } else {
+        const summary=el('div','sm-inspect-data');
+        for (const f of columns) {
+          const cell=el('div','sm-dim',caption(f));
+          const val=el('b','');
+          val.dataset.field=f;
+          cell.append(val);
+          summary.append(cell);
+        }
+        panel.append(summary);
+      }
     } else {
-      const summary=el('div','sm-inspect-data');
-      for (const f of columns) {
-        const cell=el('div','sm-dim',caption(f));
-        cell.append(el('b','',share(f,task[f])));
-        summary.append(cell);
+      const head=panel.querySelector('.sm-inspect-head');
+      const oldName=/** @type {HTMLElement|null} */ (head?.children[0] || null);
+      if (oldName && oldName.dataset.sig!==task.name+'|'+iconUrl) {
+        const nextName=processName({...task,icon:iconUrl || undefined});
+        nextName.dataset.sig=task.name+'|'+iconUrl;
+        oldName.replaceWith(nextName);
       }
-      panel.append(summary);
+      const countNode=panel.querySelector('.sm-inspect-count');
+      if (countNode) setText(countNode,headCount);
+      for (const tab of /** @type {NodeListOf<HTMLElement>} */ (panel.querySelectorAll('.sm-inspect-line .sm-option'))) {
+        tab.classList.toggle('on',tab.dataset.focus==='metric:'+metric);
+      }
+    }
+
+    setText(/** @type {Node} */ (panel.querySelector('.sm-inspect-val')),share(metric,task[metric]));
+    const data=history.points(task,Boolean(task.members),metric,reading.at-minutes*60000);
+    panel.querySelector('.sm-app-chart')?.replaceWith(chart(data,reading));
+    const values=data.map(p=>p.value).filter(Number.isFinite);
+    setText(/** @type {Node} */ (panel.querySelector('.sm-stat-avg')),share(metric,values.length?values.reduce((a,b)=>a+b,0)/values.length:null));
+    setText(/** @type {Node} */ (panel.querySelector('.sm-stat-peak')),share(metric,values.length?Math.max(...values):null));
+
+    if (task.members) {
+      const metricLbl=panel.querySelector('.sm-members-metric');
+      if (metricLbl) setText(metricLbl,caption(metric));
+      const members=/** @type {HTMLElement} */ (panel.querySelector('.sm-members'));
+      const existingMembers=new Map(
+        /** @type {HTMLElement[]} */ ([...members.children]).filter(n=>n.dataset.key).map(n=>[n.dataset.key || '',n])
+      );
+      /** @type {HTMLElement[]} */
+      const memberNodes=[];
+      for (const r of [...task.members].sort(by(metric))) {
+        const mId=identity(r);
+        let item=/** @type {HTMLButtonElement|undefined} */ (existingMembers.get(mId));
+        if (!item) {
+          item=keyed(button('sm-member','',()=>{}),'member:'+mId);
+          item.dataset.key=mId;
+          item.append(el('span','sm-process-text',''),el('small','sm-dim',''),el('b',''));
+        }
+        item.onclick=()=>{child=mId;render();};
+        setText(item.children[0],r.name);
+        setText(item.children[1],'PID '+r.pid);
+        setText(item.children[2],share(metric,r[metric]));
+        memberNodes.push(item);
+      }
+      placeNodes(members,memberNodes);
+    } else {
+      const summary=panel.querySelector('.sm-inspect-data');
+      for (const f of columns) {
+        const cell=summary?.querySelector('[data-field="'+f+'"]');
+        if (cell) setText(cell,share(f,task[f]));
+      }
     }
     return panel;
   }
@@ -457,15 +643,17 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     request(){return {revision,icons:requestedIcons};},
     /** @param {string} key */
     select(key){selected=child='';whole=true;selectMetric(key);dirty=true;},
+    close(){whole=false;if (row) render(true);},
     whole:()=>whole,
     /** @param {SystemReading} reading @param {number} range */
     view(reading,range){
       if (minutes!==range || row?.deviceId!==reading.deviceId) dirty=true;
-      const storageChanged=row?.storage?.free!==reading.storage?.free || row?.storage?.total!==reading.storage?.total;
+      const structureChanged=Boolean(row?.storage)!==Boolean(reading.storage) ||
+        Boolean(Number.isFinite(row?.gpu))!==Boolean(Number.isFinite(reading.gpu));
       row=reading;minutes=range;
       if (dirty || root.lang!==document.documentElement.lang) {root.lang=document.documentElement.lang; render();}
-      else if (whole || (updateMeters && storageChanged)) render(true);
-      else updateMeters?.();
+      else if (whole || (updateMeters && structureChanged)) { updateHeaderTotals(reading); render(true); }
+      else { updateHeaderTotals(reading); updateMeters?.(); }
       return root;
     }
   };

@@ -2,6 +2,37 @@
 'use strict';
 
 const metrics = /** @type {const} */ (['cpu','ram','gpu','rx','tx','read','write','total']);
+/** @typedef {{system?:string, arch?:string, cpu?:string, gpu?:string, threads?:number, uptime?:number}} DeviceSummary */
+/** @param {unknown} value @param {number} max */
+function safeText(value, max) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > max || /[\r\n]/.test(trimmed)) return null;
+  return trimmed;
+}
+/** @param {unknown} input @returns {DeviceSummary | null | undefined} */
+function safeInfo(input) {
+  if (input == null) return undefined;
+  if (typeof input !== 'object' || Array.isArray(input)) return null;
+  const obj = /** @type {Record<string, unknown>} */ (input);
+  /** @type {DeviceSummary} */
+  const out = {};
+  for (const [key, max] of /** @type {const} */ ([['system', 120], ['arch', 32], ['cpu', 120], ['gpu', 120]])) {
+    if (obj[key] == null) continue;
+    const text = safeText(obj[key], max);
+    if (!text) return null;
+    out[key] = text;
+  }
+  if (obj.threads != null) {
+    if (typeof obj.threads !== 'number' || !Number.isSafeInteger(obj.threads) || obj.threads < 1 || obj.threads > 4096) return null;
+    out.threads = obj.threads;
+  }
+  if (obj.uptime != null) {
+    if (typeof obj.uptime !== 'number' || !Number.isFinite(obj.uptime) || obj.uptime < 0 || obj.uptime > 1e10) return null;
+    out.uptime = Math.floor(obj.uptime);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 /** @param {unknown} input */
 function reading(input) {
   if (!input || typeof input !== 'object') return null;
@@ -17,13 +48,23 @@ function reading(input) {
     values[key] = n ?? null;
   }
   if (!values.total || values.ram == null || values.ram > values.total) return null;
+  const info = safeInfo(obj.info);
+  if (info === null) return null;
   // Only aggregate capacity crosses the Hub boundary, never paths or volume names.
-  if (obj.storage == null) return { deviceId, ...values };
-  if (typeof obj.storage !== 'object') return null;
-  const {total,free} = /** @type {Record<string,unknown>} */ (obj.storage);
-  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total <= 0 ||
-      typeof free !== 'number' || !Number.isSafeInteger(free) || free < 0 || free > total) return null;
-  return { deviceId, ...values, storage:{total,free} };
+  let storage;
+  if (obj.storage != null) {
+    if (typeof obj.storage !== 'object') return null;
+    const {total,free} = /** @type {Record<string,unknown>} */ (obj.storage);
+    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total <= 0 ||
+        typeof free !== 'number' || !Number.isSafeInteger(free) || free < 0 || free > total) return null;
+    storage = {total,free};
+  }
+  return {
+    deviceId,
+    ...values,
+    ...(storage ? {storage} : {}),
+    ...(info ? {info} : {})
+  };
 }
 
 // Per Hub instance, independent of accounting, durable storage and public stats.

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import storage from '../../shared/system/storage.js';
 import monitor from '../../shared/system/monitor.js';
+import { createHostInfo } from '../../shared/system/hostInfo.js';
 import sessionLive from '../../shared/sessionLive.js';
 import dashboardModel from '../renderer/dashboard/dashboardModel.js';
 import { processIcons } from './processIcons.mts';
@@ -37,7 +38,17 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const sampler = samplerClient({idleMs: monitor.UNWATCHED_PUBLISH_MS+5000, onIdle: () => icons.clear()});
   const icons = processIcons(electron, sampler.iconKeys);
   const sensors = sensorReader();
-  const readDevice = deviceReader(app, sampler);
+  const readDeviceRaw = deviceReader(app, sampler);
+  let cachedGpuName: string | undefined;
+  let cachedSystemName: string | undefined;
+  const readDevice = async () => {
+    const info = await readDeviceRaw();
+    const gpu = info?.gpus?.[0]?.name || info?.gpu;
+    if (gpu) cachedGpuName = gpu;
+    if (info?.system) cachedSystemName = info.system;
+    return info;
+  };
+  const readShareInfo = createHostInfo({ gpu: () => cachedGpuName, system: () => cachedSystemName });
   const tables = new WeakMap<object,Awaited<ReturnType<typeof sampler.table>>>();
   const allowed = new Set([dashboard,widget,dock]);
   const activityCache = new WeakMap<ActivityStats, Map<string, { count: number; expiresAt: number }>>();
@@ -88,7 +99,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     const savedTarget = deps.settings().systemShareTarget;
     return {url,secret,deviceId,shareTarget,hasSavedApproval:Boolean(savedTarget),share:shareTarget!==null && savedTarget===shareTarget};
   }
-  const service = monitor.createMonitor(config,deps.transport,() => sampler);
+  const service = monitor.createMonitor(config,deps.transport,() => sampler,readShareInfo);
   service.configure();
   let publishedGeneration = service.currentGeneration();
   function prefs({share,shareTarget,hasSavedApproval} = config(), generation = service.currentGeneration()) {
@@ -170,8 +181,10 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       if (closed) return null;
       // Sampling, table and icon reads can outlive a change of Hub or device.
       if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
-      const local = request?.needStorage === true && snapshot.local
+      const localBase = request?.needStorage === true && snapshot.local
         ? {...snapshot.local, storage:storage.current()} : snapshot.local;
+      const local = localBase && request?.fleet === true && source === dashboard
+        ? {...localBase, info:readShareInfo()} : localBase;
       const activity = source === dock && request?.fleet === true && request.fleetActivity === true
         ? { activeSessionsByDevice:fleetActivity(snapshot.localDeviceId, snapshot.remote.map(row => row.deviceId)) } : {};
       return {...snapshot,local,...details,...activity};

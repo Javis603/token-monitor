@@ -11,6 +11,7 @@ const { setImmediate: settle } = require('node:timers/promises');
 const { Element: FixtureElement } = require('../helpers/notchPanel');
 
 const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/systemMonitor/index.js'), 'utf8');
+const chartsSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/systemMonitor/charts.js'), 'utf8');
 
 class SystemElement extends FixtureElement {
   /** @param {string} selector */
@@ -55,24 +56,28 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
     document: {
       hidden: false,
       get activeElement() { return pane?.ownerDocument?.activeElement; },
-      documentElement: { lang: 'en' },
+      documentElement: { lang: 'en', dataset: {} },
       getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : id === 'monitor-share' ? (typeof share === 'function' ? share() : share) : null,
       querySelectorAll: () => [],
       createElement: (/** @type {string} */ tag) => tag === 'system-meter' ? new SystemMeter() : new SystemElement(tag, pane?.ownerDocument),
       createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => new FixtureElement(tag, null),
       addEventListener() {}
     },
+    performance: { now: Date.now },
+    devicePixelRatio: 2,
     window: {
-      createSystemCharts: () => ({ graph: () => new FixtureElement('svg', null) }),
-      createProcessPanel() {
+      TokenMonitorMotionPreference: { shouldReduceMotion: () => false },
+      createProcessPanel(/** @type {{selectMetric?:(key:string)=>void}} */ host) {
         const panel = new FixtureElement('section', null);
         panel.className = 'process-panel';
         let revision = 0;
+        let whole = false;
         return {
           request: () => ({ revision }),
-          select() {},
-          reset() { revision = 0; },
-          whole: () => false,
+          select(/** @type {string} */ key) { whole = true; host?.selectMetric?.(key); },
+          close() { whole = false; },
+          reset() { revision = 0; whole = false; },
+          whole: () => whole,
           update(/** @type {{revision:number}} */ next) { revision = next.revision; },
           view() {
             panel.textContent = String(revision);
@@ -89,6 +94,12 @@ function renderer(tokenMonitor, pane = null, share = null, motion = new EventTar
     setTimeout: pane || share ? setTimeout : () => {},
     clearTimeout
   });
+  vm.runInContext(chartsSource, context);
+  const realCharts = context.window.createSystemCharts;
+  context.window.createSystemCharts = (/** @type {any} */ host) => {
+    const charts = realCharts(host);
+    return { ...charts, graph: () => new FixtureElement('svg', null) };
+  };
   vm.runInContext(source, context);
   context.window.SystemMonitor.start();
   return context.window.SystemMonitor;
@@ -947,4 +958,265 @@ test('Dashboard Fleet shows the last update only after a peer stops reporting', 
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(card('peer').querySelector('.sm-peer-status').textContent, 'system.unavailable');
+});
+
+test('Fleet matrix uses sparklines for CPU/GPU, bar-free capacity cells for RAM/Storage, heat tints, and 6-KPI/column sorting', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new SystemElement('section', null);
+  const now = Date.now();
+  const local = {
+    deviceId: 'local', at: now, cpu: 19, gpu: 25, ram: 25 * 2 ** 30, total: 48 * 2 ** 30,
+    rx: 500e3, tx: 10e3, read: 0, write: 500e3, storage: { total: 2000e9, free: 500e9 }
+  };
+  const hotPeer = {
+    deviceId: 'hot', at: now, cpu: 88, gpu: 82, ram: 14 * 2 ** 30, total: 16 * 2 ** 30,
+    rx: 400e3, tx: 4e6, read: 120e6, write: 3e6, storage: { total: 500e9, free: 45e9 }
+  };
+  const machines = [
+    { deviceId: 'local', name: 'Workstation', isLocal: true, activeSessionCount: 0, liveTokPerSec: 0 },
+    { deviceId: 'hot', name: 'MacBook', activeSessionCount: 2, liveTokPerSec: 98 }
+  ];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      return {
+        generation: 1, localDeviceId: 'local', local, remote: [hotPeer],
+        history: [{ ...local, at: now - 3000 }, { ...hotPeer, at: now - 3000 }]
+      };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', machines);
+  await settle();
+
+  const kpis = pane.querySelectorAll('.sm-fleet-kpis .sm-kpi');
+  assert.equal(kpis.length, 6);
+  assert.match(kpis[0].textContent, /88%/);
+  assert.match(kpis[1].textContent, /82%/);
+  assert.match(kpis[5].textContent, /98/);
+  assert.doesNotMatch(kpis[5].textContent, /system\.storage/);
+
+  const row = (/** @type {string} */ id) =>
+    pane.querySelectorAll('button.sm-card').find((/** @type {HTMLElement} */ node) => node.dataset.key === id);
+  const hotMetrics = row('hot').querySelectorAll('.sm-peer-metric');
+  assert.equal(hotMetrics.length, 4);
+  assert.deepEqual(hotMetrics.map((/** @type {HTMLElement} */ m) => m.dataset.metric), ['sysCpu', 'sysGpu', 'sysRam', 'sysStorage']);
+  // No progress bars anywhere in the Fleet matrix; CPU/GPU use inline sparklines, RAM/Storage use clean two-line figures + heat.
+  assert.equal(row('hot').querySelector('.sm-track'), null);
+  assert.ok(hotMetrics[0].querySelector('.sm-metric-spark'));
+  assert.ok(hotMetrics[0].classList.contains('sm-heat-high'));
+  assert.ok(hotMetrics[1].querySelector('.sm-metric-spark'));
+  assert.ok(hotMetrics[1].classList.contains('sm-heat-med'));
+  assert.ok(hotMetrics[2].classList.contains('sm-heat-med'));
+  assert.ok(hotMetrics[3].classList.contains('sm-heat-med'));
+  assert.ok(row('hot').querySelector('.sm-peer-ai').classList.contains('sm-heat-ai'));
+  assert.equal(row('local').querySelector('.sm-peer-ai').classList.contains('sm-heat-ai'), false);
+
+  // Clicking a KPI card sorts by that metric; clicking again restores default order.
+  kpis[0].onclick();
+  assert.equal(pane.querySelectorAll('button.sm-card')[0].dataset.key, 'hot');
+  pane.querySelectorAll('.sm-fleet-kpis .sm-kpi')[0].onclick();
+  assert.equal(pane.querySelectorAll('button.sm-card')[0].dataset.key, 'local');
+
+  // Column headers also sort and disable while paused.
+  const gpuCol = pane.querySelectorAll('.sm-fleet-header .sm-col-sort')[2];
+  gpuCol.onclick();
+  assert.equal(pane.querySelectorAll('button.sm-card')[0].dataset.key, 'hot');
+  pane.querySelector('.sm-pause').onclick();
+  assert.ok(pane.querySelectorAll('.sm-fleet-kpis .sm-kpi').every((/** @type {HTMLButtonElement} */ btn) => btn.disabled));
+  assert.ok(pane.querySelectorAll('.sm-fleet-header .sm-col-sort').every((/** @type {HTMLButtonElement} */ btn) => btn.disabled));
+});
+
+test('single-device tiles show live sensor sub-telemetry and clear it when sensors disappear', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new FixtureElement('section', null);
+  let withSensors = true;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const local = { deviceId: 'local', at: Date.now(), cpu: 30, gpu: 40, ram: 8 * 2 ** 30, total: 32 * 2 ** 30, rx: 100, tx: 50 };
+      return {
+        generation: 1, localDeviceId: 'local', local, history: [], remote: [],
+        sensors: withSensors ? { cpuTemp: 58, cpuGHz: 4.85, cpuPower: 74.2, gpuTemp: 46, gpuPower: 38.5 } : null
+      };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', []);
+  await settle();
+  const tiles = () => pane.querySelectorAll('.sm-tile');
+  assert.match(tiles()[0].querySelector('.sm-tile-sub').textContent, /4\.85 GHz · 74\.2 W/);
+  assert.match(tiles()[1].querySelector('.sm-tile-sub').textContent, /38\.5 W/);
+  assert.match(tiles()[2].querySelector('.sm-tile-sub').textContent, /24 GiB/);
+  withSensors = false;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(tiles()[0].querySelector('.sm-tile-sub').textContent, '');
+  assert.equal(tiles()[1].querySelector('.sm-tile-sub').textContent, '');
+});
+
+test('Fleet shows hardware chip subtitle and dual-trace I/O KPI, and remote drill-down renders symmetric device info', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new SystemElement('section', null);
+  const now = Date.now();
+  const local = {
+    deviceId: 'local', at: now, cpu: 19, gpu: 25, ram: 25 * 2 ** 30, total: 48 * 2 ** 30,
+    rx: 500e3, tx: 10e3, read: 0, write: 500e3, storage: { total: 2000e9, free: 500e9 },
+    info: { system: 'Windows 11 26H2', arch: 'x64', cpu: 'AMD Ryzen 9 9950X3D 16-Core Processor', threads: 32, gpu: 'NVIDIA GeForce RTX 4090', uptime: 213400 }
+  };
+  const remoteRow = {
+    deviceId: 'macbook-m5', at: now, cpu: 66, gpu: 81, ram: 13 * 2 ** 30, total: 16 * 2 ** 30,
+    rx: 400e3, tx: 3.8e6, read: 124e6, write: 3.2e6, storage: { total: 500e9, free: 48.9e9 },
+    info: { system: 'macOS 27.3', arch: 'arm64', cpu: 'Apple M5', threads: 10, gpu: 'Apple M5 GPU', uptime: 532800 }
+  };
+  const machines = [
+    { deviceId: 'local', name: '9950x3d', deviceKind: 'desktop', platformLabel: 'Windows 11 26H2', isLocal: true, liveTokPerSec: 0 },
+    { deviceId: 'macbook-m5', name: 'macbook-m5', deviceKind: 'laptop', platformLabel: 'macOS 27.3', activeSessionCount: 2, liveTokPerSec: 98 }
+  ];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      return {
+        generation: 1, localDeviceId: 'local', local, remote: [remoteRow],
+        history: [{ ...local, at: now - 3000 }, { ...remoteRow, at: now - 3000 }]
+      };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', machines);
+  await settle();
+
+  const localCard = pane.querySelectorAll('button.sm-card')[0];
+  const m5Card = pane.querySelectorAll('button.sm-card')[1];
+  assert.equal(localCard.querySelector('.sm-peer-hw').textContent, 'Ryzen 9 9950X3D · RTX 4090');
+  assert.equal(m5Card.querySelector('.sm-peer-hw').textContent, 'Apple M5 · 10T');
+  // Network and Disk I/O each have their own dual-trace KPI card (rx/tx and read/write).
+  const kpis = pane.querySelectorAll('.sm-fleet-kpis .sm-kpi');
+  assert.equal(kpis[3].querySelectorAll('.sm-kpi-dual .sm-kpi-spark').length, 2);
+  assert.equal(kpis[4].querySelectorAll('.sm-kpi-dual .sm-kpi-spark').length, 2);
+
+  // Drill down into remote macbook-m5: symmetric 2-column workbench with Device Info card.
+  m5Card.onclick();
+  await settle();
+  const wb = pane.querySelector('.sm-remote-workbench');
+  assert.ok(wb, 'remote view uses symmetric workbench container');
+  assert.ok(wb.querySelector('.sm-focus'));
+  const infoCard = wb.querySelector('.sm-remote-device');
+  assert.ok(infoCard);
+  assert.match(infoCard.textContent, /macOS 27\.3/);
+  assert.match(infoCard.textContent, /arm64/);
+  assert.match(infoCard.textContent, /Apple M5/);
+  assert.match(infoCard.textContent, /Apple M5 GPU/);
+  assert.match(pane.querySelectorAll('.sm-tile')[0].querySelector('.sm-tile-sub').textContent, /Apple M5 · 10T/);
+  assert.match(pane.querySelectorAll('.sm-tile')[1].querySelector('.sm-tile-sub').textContent, /Apple M5 GPU/);
+});
+
+test('Fleet ticks reuse KPI and peer sparkline stages in place without rebuilding SVG nodes', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 120000 });
+  const pane = new SystemElement('section', null);
+  let cpu = 22;
+  let remoteAt = 115000;
+  let remoteCpu = 60;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const now = Date.now();
+      const local = { deviceId: 'local', at: now, cpu, gpu: 15, ram: 8 * 2 ** 30, total: 32 * 2 ** 30, rx: 100, tx: 50, read: 200, write: 100 };
+      const remote = [{ deviceId: 'peer', at: remoteAt, cpu: remoteCpu, gpu: 40, ram: 10 * 2 ** 30, total: 16 * 2 ** 30, rx: 50, tx: 20, read: 0, write: 0 }];
+      return {
+        generation: 1, localDeviceId: 'local', local, remote,
+        history: [{ ...local, at: now - 1000 }, { ...remote[0], at: remoteAt - 5000 }]
+      };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', [
+    { deviceId: 'local', name: 'Workstation', isLocal: true, liveTokPerSec: 10 },
+    { deviceId: 'peer', name: 'MacBook', liveTokPerSec: 40 }
+  ]);
+  await settle();
+
+  const kpiStage = pane.querySelector('.sm-fleet-kpis .sm-kpi .sm-spark-stage');
+  const peerCard = pane.querySelectorAll('button.sm-card')[1];
+  const peerCpuStage = peerCard.querySelector('.sm-metric-plot .sm-spark-stage');
+  const peerNetStage = peerCard.querySelector('.sm-transfer-plot .sm-spark-stage');
+  assert.ok(kpiStage && peerCpuStage && peerNetStage);
+
+  cpu = 35;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-fleet-kpis .sm-kpi .sm-spark-stage'), kpiStage, 'KPI sparkline stage is reused in place');
+  assert.equal(pane.querySelectorAll('button.sm-card')[1], peerCard, 'peer card button is reused in place');
+  assert.equal(peerCard.querySelector('.sm-metric-plot .sm-spark-stage'), peerCpuStage, 'peer metric sparkline stage is reused in place');
+  assert.equal(peerCard.querySelector('.sm-transfer-plot .sm-spark-stage'), peerNetStage, 'peer transfer stage is reused in place');
+  assert.equal(peerCpuStage.dataset.at, String(remoteAt));
+
+  remoteAt += 5000;
+  remoteCpu = 72;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(peerCard.querySelector('.sm-metric-plot .sm-spark-stage'), peerCpuStage, 'remote slide updates existing stage in place');
+  assert.equal(peerCpuStage.dataset.at, String(remoteAt));
+  assert.match(peerCard.textContent, /72%/);
+});
+
+test('clicking the active local metric tile toggles back to Device Info while clicking another switches metrics', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new SystemElement('section', null);
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const local = { deviceId: 'local', at: Date.now(), cpu: 30, gpu: 20, ram: 8 * 2 ** 30, total: 32 * 2 ** 30, rx: 10, tx: 5 };
+      return { generation: 1, localDeviceId: 'local', local, history: [local], remote: [] };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', []);
+  await settle();
+
+  const tiles = () => pane.querySelectorAll('.sm-tile');
+  assert.equal(tiles()[0].getAttribute('aria-pressed'), 'false');
+
+  // First click on CPU opens expanded CPU view.
+  tiles()[0].onclick();
+  assert.equal(tiles()[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(tiles()[1].getAttribute('aria-pressed'), 'false');
+
+  // Clicking GPU switches to GPU expanded view.
+  tiles()[1].onclick();
+  assert.equal(tiles()[0].getAttribute('aria-pressed'), 'false');
+  assert.equal(tiles()[1].getAttribute('aria-pressed'), 'true');
+
+  // Clicking GPU again toggles back to Device Info (no tile pressed).
+  tiles()[1].onclick();
+  assert.equal(tiles()[0].getAttribute('aria-pressed'), 'false');
+  assert.equal(tiles()[1].getAttribute('aria-pressed'), 'false');
+});
+
+test('remote device info panel updates in place and preserves scrollTop across Hub readings', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 120000 });
+  const pane = new SystemElement('section', null);
+  let at = 115000;
+  let cpu = 42;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const remote = [{
+        deviceId: 'peer', at, cpu, gpu: 30, ram: 8 * 2 ** 30, total: 16 * 2 ** 30,
+        storage: { total: 500e9, free: 100e9 },
+        info: { system: 'macOS 27.3', arch: 'arm64', cpu: 'Apple M5', threads: 10, gpu: 'Apple M5 GPU', uptime: 3600 }
+      }];
+      return { generation: 1, localDeviceId: 'local', local: null, history: [], remote };
+    }
+  }, pane);
+  monitor.dashboard(true, 'peer', [{ deviceId: 'peer', name: 'macbook-m5' }]);
+  await settle();
+
+  const remoteInfo = pane.querySelector('.sm-remote-device');
+  assert.ok(remoteInfo);
+  remoteInfo.scrollTop = 92;
+
+  at += 5000;
+  cpu = 77;
+  t.mock.timers.tick(1000);
+  await settle();
+
+  assert.equal(pane.querySelector('.sm-remote-device'), remoteInfo, 'remote device info card stays mounted across Hub readings');
+  assert.equal(remoteInfo.scrollTop, 92, 'remote device info scrollTop is preserved');
+  assert.match(remoteInfo.textContent, /77%/);
 });

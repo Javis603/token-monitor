@@ -12,8 +12,8 @@ const { createSampler } = require('./sampler');
  *   rank():Ranking|Promise<Ranking>, stopRanking():void, close():void}} Sampler */
 // A Hub that reports no recent fleet reader receives readings this often.
 const UNWATCHED_PUBLISH_MS = 30000;
-/** @param {()=>Config} config @param {typeof fetch} transport @param {()=>Sampler} factory */
-function createMonitor(config, transport = fetch, factory = createSampler) {
+/** @param {()=>Config} config @param {typeof fetch} [transport] @param {()=>Sampler} [factory] @param {()=>import('./readings').DeviceSummary|null|undefined} [readInfo] */
+function createMonitor(config, transport = fetch, factory = createSampler, readInfo) {
   /** @type {Sampler|undefined} */
   let sampler;
   /** @type {Ranking} */
@@ -147,7 +147,8 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     if (!c.share || !c.secret || !c.url || performance.now()-lastPut < (unwatched ? UNWATCHED_PUBLISH_MS-500 : 9500)) return;
     lastPut = performance.now();
     const row = await sample(c, true);
-    const safe = row && reading({...row,storage:storage.current()});
+    const info = readInfo?.();
+    const safe = row && reading({...row,storage:storage.current(),...(info ? {info} : {})});
     // Settings saved while sampling may have changed the Hub or device.
     if (safe && context() === c && c.share) void exchange(c,'PUT',safe);
   }
