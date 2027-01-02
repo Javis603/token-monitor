@@ -18,6 +18,7 @@ type InviteDeps = Omit<RecapInviteDeps, 'getSettings' | 'recordYear' | 'onSettle
 /** One dialog and one Home slot, shared by both invitations. */
 export function createWidgetInvites(deps: InviteDeps) {
   // A fresh launch or a new day gives the other invitation another chance.
+  let onboardingDay = '';
   let recapDay = '';
   let leaderboardDay = '';
   // A failed save replaces the settings object. Keep only the unsaved fields
@@ -66,10 +67,16 @@ export function createWidgetInvites(deps: InviteDeps) {
     }
   });
 
+  function deferForOnboarding() {
+    onboardingDay = deps.getTodayKey();
+  }
+
   async function due(): Promise<WidgetOffer | null> {
     flushPending();
+    if (onboardingDay === deps.getTodayKey()) return null;
     const annual = await recap.due();
     const today = deps.getTodayKey();
+    if (onboardingDay === today) return null;
     if (annual && !(annual.as === 'dialog' && leaderboardDay === today)) {
       recapDay = today;
       return { kind: 'recap', ...annual };
@@ -94,7 +101,7 @@ export function createWidgetInvites(deps: InviteDeps) {
     deps.onSettled('leaderboard');
   }
 
-  return { due, recap, leaderboardShown, leaderboardSeen, flushPending };
+  return { due, deferForOnboarding, recap, leaderboardShown, leaderboardSeen, flushPending };
 }
 
 export function registerWidgetInviteIpc(ipcMain: Pick<IpcMain, 'handle' | 'on'>, invites: ReturnType<typeof createWidgetInvites>): void {

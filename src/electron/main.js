@@ -7851,6 +7851,7 @@ app.whenReady().then(() => {
   });
   applyMacActivationPolicy();
   onboardingDeferredInitialReveal = onboardingDecision.show;
+  if (onboardingDeferredInitialReveal) widgetInvites.deferForOnboarding();
   suppressInitialMainWindowReveal = onboardingDecision.show;
   startMainWindow();
   suppressInitialMainWindowReveal = false;
@@ -9077,6 +9078,8 @@ app.whenReady().then(() => {
         pushSettingsToRenderer();
       },
       onComplete: (selection, context) => {
+        // Startup onboarding can finish on a different local day than it opened.
+        if (onboardingDeferredInitialReveal) widgetInvites.deferForOnboarding();
         const previousPreview = onboardingPreviewOverrides;
         clearOnboardingPreviewOverrides({ resync: false });
         const { patch, showMainWindowAfterExit } = buildOnboardingCompletionPatch(selection, settings, {
@@ -9103,6 +9106,7 @@ app.whenReady().then(() => {
         }
       },
       onCancel: ({ mode: cancelMode, language, nativeClose }) => {
+        if (onboardingDeferredInitialReveal) widgetInvites.deferForOnboarding();
         clearOnboardingPreviewOverrides({ resync: true });
         if (cancelMode === 'first-launch') {
           try {

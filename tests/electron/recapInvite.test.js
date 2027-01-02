@@ -354,6 +354,73 @@ test('the annual dialog and its Later card take priority, without a second dialo
   assert.deepEqual(await next.due(), { kind: 'leaderboard', as: 'dialog' });
 });
 
+test('first-launch onboarding defers recap and leaderboard dialogs and cards without saving a choice', async () => {
+  for (const options of [
+    { activeDays: 10, settings: {} },
+    { activeDays: 10, settings: { recapLaterYear: '2026' } },
+    { activeDays: 0, settings: {} },
+    { activeDays: 0, settings: { leaderboardInvite: 'later' } }
+  ]) {
+    const { settings, state, start } = invitations();
+    Object.assign(settings, options.settings);
+    state.activeDays = options.activeDays;
+    const saved = { ...settings };
+    const running = start();
+    running.deferForOnboarding();
+
+    assert.equal(await running.due(), null);
+    assert.equal(await running.due(), null);
+    assert.deepEqual(settings, saved);
+    assert.equal(state.saves, 0);
+  }
+});
+
+test('a new launch or local day after onboarding restores recap priority', async () => {
+  for (const restart of [false, true]) {
+    const { state, start } = invitations();
+    const first = start();
+    first.deferForOnboarding();
+    assert.equal(await first.due(), null);
+
+    if (!restart) state.day = '2026-12-25';
+    const resumed = restart ? start() : first;
+    assert.deepEqual(await resumed.due(), { kind: 'recap', year: '2026', as: 'dialog' });
+    resumed.recap.seen();
+    assert.equal(await resumed.due(), null);
+
+    if (!restart) state.day = '2026-12-26';
+    assert.deepEqual(await (restart ? start() : resumed).due(), { kind: 'leaderboard', as: 'dialog' });
+  }
+});
+
+test('first-launch onboarding that crosses midnight defers offers on the completion day', async () => {
+  const { state, start } = invitations();
+  const running = start();
+  running.deferForOnboarding();
+  assert.equal(await running.due(), null);
+
+  state.day = '2026-12-25';
+  const checking = running.due();
+  running.deferForOnboarding();
+  assert.equal(await checking, null);
+  assert.equal(await running.due(), null);
+  assert.equal(state.saves, 0);
+
+  state.day = '2026-12-26';
+  assert.deepEqual(await running.due(), { kind: 'recap', year: '2026', as: 'dialog' });
+});
+
+test('the recap still opens manually on the first-launch onboarding day', async () => {
+  const { settings, start } = invitations();
+  const running = start();
+  running.deferForOnboarding();
+  assert.equal(await running.due(), null);
+
+  assert.equal(running.recap.open(), true);
+  assert.equal(settings.recapSeenYear, '2026');
+  assert.equal(await running.due(), null);
+});
+
 test('closing the App during the leaderboard introduction leaves a card, never a second dialog', async () => {
   const { settings, state, start } = invitations();
   state.day = '2026-10-10';
