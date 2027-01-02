@@ -269,6 +269,18 @@ test('every bundled locale defines every English key', () => {
   }
 });
 
+test('no bundled locale shows the engine\'s upstream name', () => {
+  const englishKeys = Object.keys(MESSAGES.en).sort();
+  assert.equal(Object.keys(MESSAGES).length, 7);
+  for (const [locale, messages] of Object.entries(MESSAGES)) {
+    const stale = Object.entries(messages).filter(([key, value]) => /tokscale/i.test(`${key} ${value}`));
+    assert.deepEqual(stale, [], locale);
+    const extra = Object.keys(messages).filter((key) => !englishKeys.includes(key));
+    assert.deepEqual(extra, [], `${locale} should not define keys English lacks`);
+    assert.match(messages['settings.tools.health.repairConfirm'], /Antigravity[\s\S]*sync\.lock/, locale);
+  }
+});
+
 test('every language option has a dictionary, normalizes to itself, and is reachable via auto-detect', () => {
   for (const { value } of LANGUAGE_OPTIONS) {
     assert.equal(normalizeLanguage(value), value, `${value} should normalize to itself`);

@@ -1261,36 +1261,6 @@ span.settings-note.settings-item-desc {
 .maintenance-header {
   min-height: 14px;
 }
-.maintenance-version-grid {
-  display: grid;
-  min-width: 0;
-  gap: 6px;
-  padding: 2px 0;
-}
-.maintenance-version-item {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--muted);
-  font-size: 0.625rem;
-  line-height: 1.35;
-}
-.maintenance-version-item strong {
-  min-width: 0;
-  color: var(--text);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  line-height: inherit;
-  overflow-wrap: anywhere;
-  text-align: right;
-}
-.maintenance-version-item small {
-  color: inherit;
-  font-size: 0.5625rem;
-}
 .maintenance-actions {
   margin-top: 8px !important;
 }

@@ -94,7 +94,7 @@ test('builder copies only the matching verified executable, manifest and licensi
   }
 });
 
-test('collector import needs no binary and packaged resolution ignores overrides and the working directory', t => {
+test('collector import needs no binary and packaged resolution ignores overrides and reports to diagnostics', t => {
   const { dir } = fixture(t);
   const resolver = require.resolve('../../src/shared/engine/resolver');
   const collector = require.resolve('../../src/shared/collector');
@@ -112,6 +112,14 @@ test('collector import needs no binary and packaged resolution ignores overrides
   fs.writeFileSync(file, 'right', { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'engine/manifest.json'), JSON.stringify({ engineHash: 'a'.repeat(64) }));
   assert.equal(run(), file);
+  fs.writeFileSync(path.join(dir, 'engine/version.json'), JSON.stringify('1.2.3'));
+  const environment = JSON.parse(execFileSync(process.execPath, ['-e', `
+    process.resourcesPath = process.cwd();
+    const { getTokscaleStatus } = require(${JSON.stringify(collector)});
+    const { diagnosticTokscaleInfo } = require(${JSON.stringify(require.resolve('../../src/electron/diagnosticSnapshot'))});
+    console.log(JSON.stringify(diagnosticTokscaleInfo(getTokscaleStatus)));
+  `], { cwd: dir, encoding: 'utf8' }));
+  assert.deepEqual(environment, { version: '1.2.3', source: 'bundled', build: 'a'.repeat(64) });
 });
 
 function setEnv(t, values) {

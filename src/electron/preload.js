@@ -252,7 +252,6 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   },
   exportNow: () => ipcRenderer.invoke('export:now'),
   pickExportDir: () => ipcRenderer.invoke('export:pickAutoDir'),
-  getTokscaleStatus: () => ipcRenderer.invoke('tokscale:getStatus'),
   getAppUpdateState: () => ipcRenderer.invoke('appUpdate:getState'),
   checkAppUpdateNow: () => ipcRenderer.invoke('appUpdate:checkNow'),
   downloadAppUpdate: () => ipcRenderer.invoke('appUpdate:download'),
