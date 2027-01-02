@@ -11416,6 +11416,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 
 .plugin-author-settings .plugin-author-editor { min-width: 0; overflow: auto; }
 .plugin-credential-form { display: grid; gap: 8px; }
+.plugin-credential-steps { display: block; overflow-wrap: anywhere; }
+.plugin-credential-step { display: block; }
 .plugin-credential-summary { align-items: center; }
 .plugin-credential-summary > .settings-note, .plugin-credential-error { margin: 0; }
 /* Window display surfaces: top 5-tile switcher + card-grouped controls. */

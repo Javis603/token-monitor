@@ -179,3 +179,19 @@ test('a failed verification retry belongs only to its saved revision', async () 
   assert.deepEqual(calls,['credentials.status','credentials.verify','credentials.status']);
   editor.dispose();
 });
+
+test('credential fields render localized placeholder and numbered setup steps', async () => {
+  const document={createElement:tag=>{const n=new Element(tag);if(['input','textarea'].includes(tag))n.value='';return n;}};
+  let saved={revision:1,fields:{token:false},configured:false,declaration:{fields:[{id:'token',label:{en:'Session JSON','zh-CN':'会话 JSON'},control:'textarea',required:true,placeholder:{en:'Paste session JSON','zh-CN':'粘贴会话 JSON'},steps:[{en:'Open the console','zh-CN':'打开控制台'},{en:'Press F12 -> Application -> Local Storage','zh-CN':'按 F12 → Application → Local Storage'}]}]}};
+  const root=new Element(),localize=value=>value&&typeof value==='object'?(value['zh-CN']||value.en||Object.values(value)[0]||''):String(value??'');
+  const editor=await create({document,t:key=>key,localize,call:async()=>saved}).mount(root,{moduleId:'one'});
+  const textarea=root.querySelector('textarea');
+  assert.equal(textarea.placeholder,'粘贴会话 JSON');
+  const steps=root.querySelector('.plugin-credential-steps');
+  assert.ok(steps,'setup steps render');
+  assert.deepEqual(steps.children.map(line=>line.textContent),['1. 打开控制台','2. 按 F12 → Application → Local Storage']);
+  saved={...saved,revision:2,fields:{token:true},configured:true};
+  await editor.update({visible:true});
+  assert.equal(root.querySelector('textarea').placeholder,'plugins.credentials.present');
+  editor.dispose();
+});

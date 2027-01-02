@@ -11,12 +11,24 @@ function normalizeCredentials(raw) {
   const ids = new Set();
   const fields = raw.fields.map(field => {
     const label = normalizeLocalized(field?.label, 80);
+    const placeholder = field?.placeholder === undefined ? null : normalizeLocalized(field.placeholder, 120);
     if (!object(field) || typeof field.id !== 'string' || !FIELD_ID.test(field.id) || ids.has(field.id) || !label
-      || Object.keys(field).some(key => !['id', 'label', 'control', 'required'].includes(key))
+      || Object.keys(field).some(key => !['id', 'label', 'control', 'required', 'placeholder', 'steps'].includes(key))
       || field.required !== undefined && typeof field.required !== 'boolean'
-      || field.control !== undefined && !['input', 'textarea'].includes(field.control)) throw Error('invalid credential field');
+      || field.control !== undefined && !['input', 'textarea'].includes(field.control)
+      || field.placeholder !== undefined && !placeholder) throw Error('invalid credential field');
+    let steps = null;
+    if (field.steps !== undefined) {
+      if (!Array.isArray(field.steps) || !field.steps.length || field.steps.length > 8) throw Error('invalid credential field');
+      steps = Object.freeze(field.steps.map(step => {
+        const text = normalizeLocalized(step, 240);
+        if (!text) throw Error('invalid credential field');
+        return text;
+      }));
+    }
     ids.add(field.id);
-    return Object.freeze({ id: field.id, label, control: field.control || 'input', required: field.required === true });
+    return Object.freeze({ id: field.id, label, control: field.control || 'input', required: field.required === true,
+      ...(placeholder ? { placeholder } : {}), ...(steps ? { steps } : {}) });
   });
   return Object.freeze({ validation: raw.validation === true, fields: Object.freeze(fields) });
 }
