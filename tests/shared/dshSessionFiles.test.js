@@ -645,6 +645,7 @@ test('readDshSessionState rolls back state from a checksum-corrupt Zstd frame an
       [
         JSON.stringify({ type: 'session/title', data: { title: 'Corrupt Title' } }),
         JSON.stringify({ type: 'turn/end', data: { turn: 1 } }),
+        JSON.stringify({ type: 'assistant/message', data: { text: 'x'.repeat(150_000) } }),
         ''
       ].join('\n'),
       'utf8'
