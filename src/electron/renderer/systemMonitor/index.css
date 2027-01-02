@@ -21,10 +21,12 @@ system-meter[hidden], #systemPane.hidden { display:none!important; }
 .sm-dim,.sm-axis,.sm-max,.sm-value small,.sm-stats { color:var(--muted); font-size:12px; }
 .sm-heading svg,.sm-title svg { flex:none; }
 .sm-heading .device-kind-icon { width:16px; height:16px; }
+.sm-local-tag { padding:2px 7px; border-radius:999px; background:var(--sm-line); color:var(--readable-muted); white-space:nowrap; }
 .sm-range { padding:3px; background:rgba(0,0,0,.16); border-radius:9px; gap:2px; }
 #systemPane .sm-option { border:0; border-radius:7px; background:none; padding:6px 10px; font-size:12px; white-space:nowrap; }
 #systemPane .sm-option:is(:enabled:hover,.on) { background:var(--sm-line); }
 .sm-body { display:flex; flex-direction:column; gap:16px; width:100%; }
+.sm-stale-reading { margin:0; font-size:12px; color:light-dark(#80520f,#ebbf72); }
 .sm-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; min-width:0; }
 .sm-card { background:var(--sm-fill); border:1px solid var(--sm-line); border-radius:17px; padding:18px; min-width:0; }
 #systemPane button.sm-card:hover { background:color-mix(in srgb,var(--ink,currentColor) 7%,var(--sm-fill)); }

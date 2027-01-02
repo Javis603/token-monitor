@@ -605,8 +605,9 @@
     if (!all && scope==='all' && selected===localId) selected='';
     const id = scope!=='all'?scope:selected || (!all?localId:'');
     const current = devices().find(p=>p.deviceId===id);
-    // Hub age estimates can jitter slightly between polls of the same reading.
-    const remote = current && id!==localId;
+    const remote = Boolean(id && id!==localId);
+    // Use the recorded timestamp to avoid Hub age jitter between polls.
+    // When a peer stops reporting, its buffered readings are still available for inspection.
     const row = remote ? history(id).at(-1) : current;
     const machine=machines.find(m=>m.deviceId===id) || (id===localId ? machines.find(m=>m.isLocal) : undefined);
     if (all && selected) {
@@ -619,7 +620,7 @@
       const count=fleetIds(devices().map(m=>m.deviceId),true).size;
       name.append(el('small','sm-dim',translate('dashboard.fleet.machineCount',{count})));
     }
-    if (row) name.append(el('small','sm-dim sm-device-updated',id===localId?t('local'):updatedAgo(row.at)));
+    if (row && !remote) name.append(el('small','sm-dim sm-local-tag',t('local')));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
       const count=machine.activeSessionCount || 0;
@@ -642,6 +643,16 @@
     const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
       row?.deviceId, !id && snapshot.failed]);
     const previous = pane.dataset.shape===shape ? pane.querySelector('.sm-body') : null;
+    const oldNotice = previous?.querySelector('.sm-stale-reading');
+    if (remote && row && !current) {
+      const content = previous || body;
+      const notice = oldNotice || el('p','sm-stale-reading');
+      const time = new Date(row.at).toLocaleString(document.documentElement.lang,{dateStyle:'short',timeStyle:'medium'});
+      setText(notice,translate('system.staleReading',{time}));
+      if (!oldNotice) content.insertBefore(notice,content.firstChild);
+    } else {
+      oldNotice?.remove();
+    }
     const from = remote && previous ? Number(previous.getAttribute('data-reading')) : undefined;
     if (!id) body.append(fleet('dashboard'));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
@@ -670,9 +681,6 @@
       const oldIcon = oldName?.querySelector('.device-kind-icon');
       const nextIcon = name.querySelector('.device-kind-icon');
       if (oldIcon && nextIcon && oldIcon.className !== nextIcon.className) oldIcon.className = nextIcon.className;
-      const oldUpdated = oldName?.querySelector('.sm-device-updated');
-      const nextUpdated = name.querySelector('.sm-device-updated');
-      if (oldUpdated && nextUpdated) setText(oldUpdated,nextUpdated.textContent || '');
       if (oldName?.textContent!==name.textContent) {
         const openSessions = oldName?.querySelector('.sm-session-list:popover-open');
         const nextSessions = name.querySelector('.sm-session-list');

@@ -833,16 +833,16 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
   assert.match(drillHeading.querySelector('.sm-option').textContent, /system\.fleet/);
   assert.equal(drillHeading.querySelector('.device-kind-icon').className, 'device-kind-icon device-kind-server');
   assert.equal(drillHeading.querySelector('b').textContent, 't3os');
-  assert.equal(drillHeading.querySelector('.sm-device-updated').textContent, 'settings.age.justNow');
+  assert.doesNotMatch(drillHeading.textContent, /settings\.age\.justNow|system\.updatedAgo/);
 
-  // Device metadata and the relative age update without replacing the heading controls.
+  // Device metadata updates without replacing the heading controls.
   machines[1] = { ...machines[1], deviceKind: 'cloud' };
   monitor.dashboard(true, 'all', machines);
   t.mock.timers.tick(1000);
   await settle();
   assert.equal(pane.querySelector('.sm-heading'), drillHeading);
   assert.equal(pane.querySelector('.sm-heading .device-kind-icon').className, 'device-kind-icon device-kind-cloud');
-  assert.equal(drillHeading.querySelector('.sm-device-updated').textContent, 'system.updatedAgo');
+  assert.doesNotMatch(drillHeading.textContent, /system\.updatedAgo/);
 
   // Selecting the device directly in the header selector hides the duplicate heading and back button.
   monitor.dashboard(true, 't3os', machines);
@@ -852,4 +852,51 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
   assert.equal(scopedHeading.querySelector('b'), null);
   assert.equal(scopedHeading.querySelector('.sm-option'), null);
   assert.doesNotMatch(scopedHeading.textContent, /t3os/);
+
+  monitor.dashboard(true, 'local', machines);
+  await settle();
+  assert.equal(pane.querySelector('.sm-local-tag').textContent, 'system.local');
+});
+
+test('Dashboard labels buffered peer readings only while the peer stops reporting', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const pane = new FixtureElement('section', null);
+  const machines = [{ deviceId: 'peer', name: 'Peer' }];
+  const reading = { deviceId: 'peer', at: Date.now(), cpu: 25, ram: 2, total: 8 };
+  /** @type {typeof reading[]} */
+  let remote = [reading];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      return { generation: 1, localDeviceId: 'local', local: null, history: [], remote };
+    }
+  }, pane);
+  monitor.dashboard(true, 'peer', machines);
+  await settle();
+  const toolbar = pane.querySelector('.sm-toolbar');
+  const chart = pane.querySelector('.sm-focus');
+  assert.ok(chart);
+  assert.equal(pane.querySelector('.sm-stale-reading'), null);
+
+  remote = [];
+  t.mock.timers.setTime(reading.at + 45000);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-toolbar'), toolbar);
+  assert.equal(pane.querySelector('.sm-focus'), chart);
+  assert.equal(pane.querySelector('.sm-stale-reading').textContent, 'system.staleReading');
+
+  remote = [{ ...reading, at: Date.now(), cpu: 34 }];
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-toolbar'), toolbar);
+  assert.equal(pane.querySelector('.sm-stale-reading'), null);
+  assert.match(pane.querySelector('.sm-body').textContent, /34%/);
+
+  remote = [];
+  t.mock.timers.setTime(reading.at + 960000);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-stale-reading'), null);
+  assert.equal(pane.querySelector('.sm-body').textContent, 'system.unavailable');
 });
