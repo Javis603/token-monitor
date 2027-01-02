@@ -29,10 +29,21 @@ function createApi(koffi) {
 /** @type {ReturnType<typeof createApi> | undefined} */
 let cachedApi;
 
+// Best effort: the Dashboard must still open when the native bridge cannot load.
+function loadApi(loadKoffi = () => require('koffi')) {
+  if (cachedApi !== undefined) return cachedApi;
+  try {
+    cachedApi = createApi(loadKoffi());
+  } catch {
+    cachedApi = null;
+  }
+  return cachedApi;
+}
+
 /** @param {import('electron').BrowserWindow} win */
-function keepInactiveAppearance(win, { platform = process.platform, api = undefined } = /** @type {{ platform?: string, api?: ReturnType<typeof createApi> }} */ ({})) {
+function keepInactiveAppearance(win, { platform = process.platform, loadKoffi = undefined } = /** @type {{ platform?: string, loadKoffi?: () => any }} */ ({})) {
   if (platform !== 'darwin') return;
-  const native = api === undefined ? (cachedApi ??= createApi(require('koffi'))) : api;
+  const native = loadApi(loadKoffi);
   if (!native) return;
   const resign = () => {
     if (!win.isDestroyed()) native.resign(win.getNativeWindowHandle().readBigUInt64LE());
@@ -43,4 +54,4 @@ function keepInactiveAppearance(win, { platform = process.platform, api = undefi
   win.on('sheet-end', resign);
 }
 
-module.exports = { createApi, keepInactiveAppearance };
+module.exports = { keepInactiveAppearance };
