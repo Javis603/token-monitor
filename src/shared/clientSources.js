@@ -279,7 +279,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
       .map(([id, dir]) => [id, dir, null, true]));
   const codexHome = nonBlankEnvPath('CODEX_HOME', path.join(home, '.codex'), env);
   const orcaCodexHomes = enabled.has('codex')
-    ? discoverOrcaCodexHomes({ ...options, homeDir: home, env, platform })
+    ? discoverOrcaCodexHomes({ ...options, homeDir: profile, env, platform })
     : [];
   add(
     'codex',

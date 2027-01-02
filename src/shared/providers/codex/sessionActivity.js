@@ -75,14 +75,21 @@ function discoverFilesUncached(options, activity, summary, watchedSignatures = n
       if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !catalogActive
         && ![...activity.keys()].some((nativeId) => id.includes(nativeId))) return;
       const sourceSignature = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      const nativeId = nativeIdForFile(real);
+      if (!nativeId) {
+        watchedSignatures?.set(file, sourceSignature);
+        return;
+      }
       const existingMtime = mtimes.get(id);
       if (existingMtime !== undefined && stat.mtimeMs <= existingMtime) {
         watchedSignatures?.set(file, sourceSignature);
         return;
       }
-      const nativeId = nativeIdForFile(real);
       const reading = activity.get(nativeId);
-      if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !['running', 'waiting'].includes(reading?.state)) return;
+      if (now - stat.mtimeMs > RUNNING_WINDOW_MS && !['running', 'waiting'].includes(reading?.state)) {
+        watchedSignatures?.set(file, sourceSignature);
+        return;
+      }
       const previous = files.get(id);
       if (previous) watchedSignatures?.set(previous.sourcePath, previous.sourceSignature);
       mtimes.set(id, stat.mtimeMs);

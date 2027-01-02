@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const test = require('node:test');
@@ -14,12 +15,17 @@ const { readSessionActivity } = require('../../src/shared/providers/codex/sessio
 const { installSourceEnvGuard } = require('../helpers/sourceEnv');
 const { installInProcessWatchHost } = require('../helpers/watchHost');
 
+/** @type {typeof import('node:sqlite') | null} */
 let sqlite;
 try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
 
 installSourceEnvGuard(test);
 installInProcessWatchHost(test);
 
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {string} prefix
+ */
 function makeTempHome(t, prefix) {
   const tempRoot = fs.realpathSync.native(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(tempRoot, prefix));
@@ -55,10 +61,23 @@ test('clientSourceRoots watches Orca Codex sessions and archived_sessions as opt
   const orcaCodexHome = path.join(home, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
   fs.mkdirSync(path.join(orcaCodexHome, 'sessions'), { recursive: true });
 
-  const roots = clientSourceRoots('codex', { homeDir: home, env: {}, platform: 'win32' });
+  const roots = /** @type {Record<string, Array<{ dir: string, optional?: boolean }>>} */ (
+    clientSourceRoots('codex', { homeDir: home, env: {}, platform: 'win32' })
+  );
   const codexDirs = (roots.codex || []).map((r) => ({ dir: r.dir, optional: r.optional }));
   assert.ok(codexDirs.some((r) => r.dir === path.join(orcaCodexHome, 'sessions') && r.optional === true));
   assert.ok(codexDirs.some((r) => r.dir === path.join(orcaCodexHome, 'archived_sessions') && r.optional === true));
+
+  // Redirected Windows HOME without APPDATA must still watch the original profile's Orca home.
+  const redirected = /** @type {Record<string, Array<{ dir: string, optional?: boolean }>>} */ (
+    clientSourceRoots('codex', {
+      homeDir: home,
+      env: { HOME: path.join(home, 'redirected-home') },
+      platform: 'win32'
+    })
+  );
+  const redirectedDirs = (redirected.codex || []).map((r) => ({ dir: r.dir, optional: r.optional }));
+  assert.ok(redirectedDirs.some((r) => r.dir === path.join(orcaCodexHome, 'sessions') && r.optional === true));
 });
 
 test('tokscaleExtraDirsEnv adds Orca Codex home while deduplicating primary, custom, inherited, and comma paths', () => {
@@ -191,6 +210,7 @@ test('configFingerprint and startCollector force full reconciliation when an Orc
   // and verify the next interval tick performs a full reconciliation instead of delta-only.
   const liveHome = makeTempHome(t, 'orca-codex-live-');
   const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  /** @type {{ stop: () => void, whenIdle: () => Promise<void> } | undefined} */
   let handle;
   t.after(async () => {
     try {
@@ -202,14 +222,16 @@ test('configFingerprint and startCollector force full reconciliation when an Orc
     }
   });
   process.env.TOKEN_MONITOR_SHARED_DIR = path.join(liveHome, 'shared');
+  /** @type {any[]} */
   const updates = [];
+  /** @type {boolean[]} */
   const fullMonthFlags = [];
   let hasOrca = false;
   handle = startCollector({
     clients: 'codex', homeDir: liveHome, env: {}, projectsEnabled: false, historyEnabled: false,
     dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: false, wslScanEnabled: false,
     osInfo: {}, allTimeSince: '2024-01-01', watchEnabled: false, intervalMs: 50,
-    runTokscale: async ({ flags }) => {
+    runTokscale: async (/** @type {{ flags: string[] }} */ { flags }) => {
       if (flags.includes('--month')) fullMonthFlags.push(hasOrca);
       const todayIso = new Date().toISOString();
       const yesterdayIso = new Date(Date.now() - 86_400_000).toISOString();
@@ -222,7 +244,7 @@ test('configFingerprint and startCollector force full reconciliation when an Orc
       }
       return { entries };
     },
-    onUpdate: (summary) => updates.push(summary)
+    onUpdate: (/** @type {any} */ summary) => updates.push(summary)
   });
 
   await handle.whenIdle();
@@ -260,6 +282,7 @@ test('readSessionActivity discovers pre-token Orca Codex rollouts automatically'
   fs.utimesSync(rolloutFile, now, now);
 
   const dbPath = path.join(orcaHome, 'state_5.sqlite');
+  assert.ok(sqlite);
   const db = new sqlite.DatabaseSync(dbPath);
   try {
     db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, updated_at INTEGER, title TEXT)');
@@ -275,13 +298,13 @@ test('readSessionActivity discovers pre-token Orca Codex rollouts automatically'
     month: { sessions: {} },
     allTime: { sessions: {} }
   };
-  const activity = await readSessionActivity(summary, {
+  const activity = /** @type {{ sessions: Record<string, any> }} */ (await readSessionActivity(summary, {
     homeDir: home,
     env: {},
     platform: process.platform,
     now,
     sqlite
-  });
+  }));
   const nativeRow = activity.sessions[`codex:${sessionId}`];
   assert.ok(nativeRow, 'pre-token Orca Codex session must be discovered automatically without customScanPaths.codex');
   assert.equal(nativeRow.native, true);
@@ -297,6 +320,12 @@ test('readSessionActivity keeps the newer copy when primary and Orca share a ses
   const dd = String(now.getDate()).padStart(2, '0');
   const nativeId = '019b7a11-0000-7000-8000-000000000100';
   const sessionId = `rollout-${yyyy}-${mm}-${dd}T12-00-00-${nativeId}`;
+  /**
+   * @param {string} root
+   * @param {string} eventType
+   * @param {Date} mtime
+   * @param {string} workspace
+   */
   const writeRollout = (root, eventType, mtime, workspace) => {
     const dir = path.join(root, 'sessions', yyyy, mm, dd);
     fs.mkdirSync(dir, { recursive: true });
@@ -316,9 +345,9 @@ test('readSessionActivity keeps the newer copy when primary and Orca share a ses
   const orca1 = path.join(home1, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
   writeRollout(primary1, 'task_started', now, path.join(home1, 'primary-ws'));
   writeRollout(orca1, 'task_complete', older, path.join(home1, 'orca-ws'));
-  const res1 = await readSessionActivity(summary, {
+  const res1 = /** @type {{ sessions: Record<string, any> }} */ (await readSessionActivity(summary, {
     homeDir: home1, env: {}, platform: process.platform, now, sqlite: null
-  });
+  }));
   assert.ok(res1.sessions[`codex:${sessionId}`], 'older Orca copy must not replace newer primary running rollout');
   assert.equal(res1.sessions[`codex:${sessionId}`].turnEnded, false);
 
@@ -328,9 +357,9 @@ test('readSessionActivity keeps the newer copy when primary and Orca share a ses
   const orca2 = path.join(home2, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
   writeRollout(primary2, 'task_complete', older, path.join(home2, 'primary-ws'));
   writeRollout(orca2, 'task_started', now, path.join(home2, 'orca-ws'));
-  const res2 = await readSessionActivity(summary, {
+  const res2 = /** @type {{ sessions: Record<string, any> }} */ (await readSessionActivity(summary, {
     homeDir: home2, env: {}, platform: process.platform, now, sqlite: null
-  });
+  }));
   assert.ok(res2.sessions[`codex:${sessionId}`], 'newer Orca running rollout must replace older primary ended copy');
   assert.equal(res2.sessions[`codex:${sessionId}`].turnEnded, false);
 
@@ -344,9 +373,9 @@ test('readSessionActivity keeps the newer copy when primary and Orca share a ses
   writeRollout(primary3, 'task_complete', t1, path.join(home3, 'primary-ws'));
   writeRollout(orca3, 'task_complete', t0, path.join(home3, 'orca-ws'));
   const cachedSummary = { today: { sessions: {} }, month: { sessions: {} }, allTime: { sessions: {} } };
-  const initial = await readSessionActivity(cachedSummary, {
+  const initial = /** @type {{ sessions: Record<string, any> }} */ (await readSessionActivity(cachedSummary, {
     homeDir: home3, env: {}, platform: process.platform, now, sqlite: null
-  });
+  }));
   assert.equal(initial.sessions[`codex:${sessionId}`], undefined, 'completed sessions should not surface as active');
 
   // Resume the older Orca copy 2 seconds later (within RENEW_INTERVAL_MS).
@@ -354,9 +383,34 @@ test('readSessionActivity keeps the newer copy when primary and Orca share a ses
   const orcaFile = path.join(orca3, 'sessions', yyyy, mm, dd, `${sessionId}.jsonl`);
   fs.appendFileSync(orcaFile, JSON.stringify({ timestamp: resumedAt.toISOString(), type: 'event_msg', payload: { type: 'task_started' } }) + '\n');
   fs.utimesSync(orcaFile, resumedAt, resumedAt);
-  const refreshed = await readSessionActivity(cachedSummary, {
+  const refreshed = /** @type {{ sessions: Record<string, any> }} */ (await readSessionActivity(cachedSummary, {
     homeDir: home3, env: {}, platform: process.platform, now: resumedAt, sqlite: null
-  });
+  }));
   assert.ok(refreshed.sessions[`codex:${sessionId}`], 'resumed rejected duplicate must invalidate cache immediately');
   assert.equal(refreshed.sessions[`codex:${sessionId}`].turnEnded, false);
+
+  // Case 4: Newer primary copy with an incomplete session_meta header must not
+  // hide an older valid Orca copy, and completing the header invalidates cache.
+  const home4 = makeTempHome(t, 'orca-codex-dup-incomplete-');
+  const primary4 = path.join(home4, '.codex');
+  const orca4 = path.join(home4, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
+  const incompleteDir = path.join(primary4, 'sessions', yyyy, mm, dd);
+  fs.mkdirSync(incompleteDir, { recursive: true });
+  const incompleteFile = path.join(incompleteDir, `${sessionId}.jsonl`);
+  fs.writeFileSync(incompleteFile, '{"timestamp":"' + now.toISOString() + '","type":"session_meta","payload":{"id":"');
+  fs.utimesSync(incompleteFile, now, now);
+  writeRollout(orca4, 'task_started', older, path.join(home4, 'orca-ws'));
+  const incompleteSummary = { today: { sessions: {} }, month: { sessions: {} }, allTime: { sessions: {} } };
+  const res4 = /** @type {{ sessions: Record<string, any> }} */ (await readSessionActivity(incompleteSummary, {
+    homeDir: home4, env: {}, platform: process.platform, now, sqlite: null
+  }));
+  assert.ok(res4.sessions[`codex:${sessionId}`], 'incomplete newer header must not suppress older valid copy');
+  assert.equal(res4.sessions[`codex:${sessionId}`].turnEnded, false);
+
+  const completedAt = new Date(now.getTime() + 1_000);
+  writeRollout(primary4, 'task_complete', completedAt, path.join(home4, 'primary-ws'));
+  const res4b = /** @type {{ sessions: Record<string, any> }} */ (await readSessionActivity(incompleteSummary, {
+    homeDir: home4, env: {}, platform: process.platform, now: completedAt, sqlite: null
+  }));
+  assert.equal(res4b.sessions[`codex:${sessionId}`], undefined, 'completing the newer header must invalidate cache and win');
 });
