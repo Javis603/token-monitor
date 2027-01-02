@@ -2489,6 +2489,142 @@ function mergeNormalizedPeriods(base, extra) {
   return target;
 }
 
+const WSL_DEDUP_CLIENTS = new Set(['codex', 'antigravity']);
+
+function subtractMapValue(map, key, amount, isCost = false) {
+  if (!map || !hasOwn(map, key) || !(amount > 0)) return;
+  const next = Math.max(0, asNumber(map[key]) - amount);
+  if (next > (isCost ? 1e-12 : 0)) map[key] = next;
+  else delete map[key];
+}
+
+function subtractNestedMapValue(outer, outerKey, innerKey, amount, isCost = false) {
+  if (!outer || !hasOwn(outer, outerKey) || !(amount > 0)) return;
+  const inner = outer[outerKey];
+  subtractMapValue(inner, innerKey, amount, isCost);
+  if (inner && Object.keys(inner).length === 0) delete outer[outerKey];
+}
+
+function subtractSessionFromPeriod(period, key, session) {
+  delete period.sessions[key];
+  const tokens = Math.max(0, Math.round(asNumber(session.totalTokens)));
+  const cost = Math.max(0, asNumber(session.costUsd));
+  const unpriced = Math.max(0, Math.round(asNumber(session.unpricedTokens)));
+  const client = normalizeClientName(session.client);
+
+  period.totalTokens = Math.max(0, asNumber(period.totalTokens) - tokens);
+  period.costUsd = Math.max(0, asNumber(period.costUsd) - cost);
+  if (period.costUsd < 1e-12) period.costUsd = 0;
+  if (unpriced > 0) period.unpricedTokens = Math.max(0, asNumber(period.unpricedTokens) - unpriced);
+
+  if (client) {
+    subtractMapValue(period.clients, client, tokens);
+    subtractMapValue(period.clientCosts, client, cost, true);
+    if (unpriced > 0) subtractMapValue(period.clientUnpricedTokens, client, unpriced);
+  }
+
+  const modelEntries = Object.entries(session.models || {});
+  for (const [model, modelTokensRaw] of modelEntries) {
+    const modelTokens = Math.max(0, Math.round(asNumber(modelTokensRaw)));
+    subtractMapValue(period.models, model, modelTokens);
+    if (client) subtractNestedMapValue(period.clientModels, client, model, modelTokens);
+  }
+  if (unpriced > 0 && modelEntries.length === 1) {
+    const onlyModel = modelEntries[0][0];
+    subtractMapValue(period.modelUnpricedTokens, onlyModel, unpriced);
+    if (client) subtractNestedMapValue(period.clientModelUnpricedTokens, client, onlyModel, unpriced);
+  }
+  for (const [model, modelCostRaw] of Object.entries(session.modelCosts || {})) {
+    const modelCost = Math.max(0, asNumber(modelCostRaw));
+    subtractMapValue(period.modelCosts, model, modelCost, true);
+    if (client) subtractNestedMapValue(period.clientModelCosts, client, model, modelCost, true);
+  }
+  if (session.modelTokenComponents && typeof session.modelTokenComponents === 'object') {
+    for (const [model, components] of Object.entries(session.modelTokenComponents)) {
+      if (!components || typeof components !== 'object') continue;
+      const cacheRead = Math.max(0, Math.round(asNumber(components.cacheReadTokens)));
+      const cacheWrite = Math.max(0, Math.round(asNumber(components.cacheWriteTokens)));
+      const output = Math.max(0, Math.round(asNumber(components.outputTokens)));
+      const unclassified = Math.max(0, Math.round(asNumber(components.unclassifiedTokens)));
+      period.cacheReadTokens = Math.max(0, asNumber(period.cacheReadTokens) - cacheRead);
+      period.cacheWriteTokens = Math.max(0, asNumber(period.cacheWriteTokens) - cacheWrite);
+      period.outputTokens = Math.max(0, asNumber(period.outputTokens) - output);
+      period.unclassifiedTokens = Math.max(0, asNumber(period.unclassifiedTokens) - unclassified);
+      if (client) {
+        subtractMapValue(period.clientCacheReads, client, cacheRead);
+        subtractMapValue(period.clientCacheWrites, client, cacheWrite);
+        subtractMapValue(period.clientOutputs, client, output);
+        subtractMapValue(period.clientUnclassifiedTokens, client, unclassified);
+      }
+      subtractMapValue(period.modelCacheReads, model, cacheRead);
+      subtractMapValue(period.modelCacheWrites, model, cacheWrite);
+      subtractMapValue(period.modelOutputs, model, output);
+      subtractMapValue(period.modelUnclassifiedTokens, model, unclassified);
+    }
+  }
+  const projectKey = session.projectId ? String(session.projectId) : '';
+  if (projectKey && period.projects && hasOwn(period.projects, projectKey)) {
+    const project = period.projects[projectKey];
+    project.tokens = Math.max(0, asNumber(project.tokens) - tokens);
+    project.costUsd = Math.max(0, asNumber(project.costUsd) - cost);
+    if (project.costUsd < 1e-12) project.costUsd = 0;
+    if (unpriced > 0) project.unpricedTokens = Math.max(0, asNumber(project.unpricedTokens) - unpriced);
+    if (client) {
+      subtractMapValue(project.clients, client, tokens);
+      subtractMapValue(project.clientCosts, client, cost, true);
+    }
+    if (project.tokens <= 0 && project.costUsd <= 0) delete period.projects[projectKey];
+  }
+}
+
+// Merge a WSL overlay period into a normalized host period without double-counting
+// mirrored Codex or Antigravity sessions that share the same `(client, sessionId)`.
+// Host Antigravity rows are authoritative; for Codex, the fuller observation wins so
+// a continued WSL rollout retains later turns and model segments without summing twice.
+function mergeWslPeriod(hostPeriod, wslPeriod) {
+  if (!hostPeriod || typeof hostPeriod !== 'object') return mergePeriods(wslPeriod);
+  if (!wslPeriod || typeof wslPeriod !== 'object') return mergeNormalizedPeriods(hostPeriod, wslPeriod);
+  const wslNormalized = normalizePeriod(wslPeriod);
+  const hostSessions = hostPeriod.sessions || {};
+  const wslSessions = wslNormalized.sessions || {};
+  const dropFromWsl = [];
+  const dropFromHost = [];
+  for (const [key, wslSession] of Object.entries(wslSessions)) {
+    const client = normalizeClientName(wslSession?.client);
+    if (!client || !WSL_DEDUP_CLIENTS.has(client)) continue;
+    const hostSession = hostSessions[key];
+    if (!hostSession) continue;
+    if (client === 'antigravity') {
+      dropFromWsl.push([key, wslSession]);
+      continue;
+    }
+    const hostTokens = Math.max(0, Math.round(asNumber(hostSession.totalTokens)));
+    const wslTokens = Math.max(0, Math.round(asNumber(wslSession.totalTokens)));
+    if (wslTokens <= hostTokens) {
+      dropFromWsl.push([key, wslSession]);
+    } else {
+      dropFromHost.push([key, hostSession]);
+    }
+  }
+  if (!dropFromWsl.length && !dropFromHost.length) {
+    return mergeNormalizedPeriods(hostPeriod, wslNormalized);
+  }
+  let adjustedHost = hostPeriod;
+  if (dropFromHost.length) {
+    const source = deltaResults.has(hostPeriod) ? normalizePeriod(hostPeriod) : hostPeriod;
+    adjustedHost = adoptNormalizedPeriod(source);
+    adjustedHost.sessions = detachSessions(source.sessions);
+    for (const [key, session] of dropFromHost) {
+      subtractSessionFromPeriod(adjustedHost, key, session);
+    }
+    shelledPeriods.add(adjustedHost);
+  }
+  for (const [key, session] of dropFromWsl) {
+    subtractSessionFromPeriod(wslNormalized, key, session);
+  }
+  return mergeNormalizedPeriods(adjustedHost, wslNormalized);
+}
+
 // Exact broader-period update from a fresh --today scan. Tokens written since the
 // anchor full scan belong to today AND every broader window simultaneously, and
 // session logs are append-only, so base + (freshToday − anchorToday) is an
@@ -2660,6 +2796,7 @@ module.exports = {
   extractUsageFromTokscale,
   mergeDeviceRecord,
   mergeNormalizedPeriods,
+  mergeWslPeriod,
   mergeSyncDeviceRecord,
   mergePeriods,
   normalizeClientName,

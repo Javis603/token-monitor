@@ -562,3 +562,72 @@ test('restart reconciles a pending WSL checkpoint once before resuming Today sca
   }
   assert.equal(pending.wslCoverageIncomplete, true);
 });
+
+test('mergeWslPeriod deduplicates mirrored Codex and Antigravity sessions across host and WSL', async () => {
+  const { extractUsageFromTokscale, mergeWslPeriod } = require('../../src/shared/usage');
+  const sharedCodexId = 'rollout-2026-10-26T10-00-00-019b0000-0000-7000-8000-000000000001';
+  const continuedCodexId = 'rollout-2026-10-26T11-00-00-019b0000-0000-7000-8000-000000000002';
+  const hostLargerCodexId = 'rollout-2026-10-26T12-00-00-019b0000-0000-7000-8000-000000000003';
+  const wslOnlyCodexId = 'rollout-2026-11-29T12-00-00-019b0000-0000-7000-8000-000000000004';
+  const agyId = '11111111-1111-4111-8111-111111111111';
+
+  const hostEntries = [
+    { client: 'codex', sessionId: sharedCodexId, model: 'gpt-5', input: 300, output: 0, cost: 3, lastUsedAt: '2026-10-26T10:05:00Z' },
+    { client: 'codex', sessionId: continuedCodexId, model: 'gpt-5', input: 100, output: 0, cost: 1, lastUsedAt: '2026-10-26T11:05:00Z' },
+    { client: 'codex', sessionId: hostLargerCodexId, model: 'gpt-5', input: 250, output: 0, cost: 2.5, lastUsedAt: '2026-10-27T11:05:00Z' },
+    { client: 'antigravity', sessionId: agyId, model: 'gemini-4-neon', input: 80, output: 0, cost: 0.8, lastUsedAt: '2026-11-01T10:00:00Z' }
+  ];
+  const wslEntries = [
+    { client: 'codex', sessionId: sharedCodexId, model: 'gpt-5', input: 300, output: 0, cost: 3, lastUsedAt: '2026-10-26T10:05:00Z' },
+    { client: 'codex', sessionId: continuedCodexId, model: 'gpt-5', input: 100, output: 0, cost: 1, lastUsedAt: '2026-10-26T11:05:00Z' },
+    { client: 'codex', sessionId: continuedCodexId, model: 'gpt-6', input: 150, output: 0, cost: 1.5, lastUsedAt: '2026-11-29T10:00:00Z' },
+    { client: 'codex', sessionId: hostLargerCodexId, model: 'gpt-5', input: 120, output: 0, cost: 1.2, lastUsedAt: '2026-10-26T12:05:00Z' },
+    { client: 'codex', sessionId: wslOnlyCodexId, model: 'gpt-6', input: 50, output: 0, cost: 0.5, lastUsedAt: '2026-11-29T12:05:00Z' },
+    { client: 'antigravity', sessionId: agyId, model: 'gemini-4-neon', input: 120, output: 0, cost: 1.2, lastUsedAt: '2026-11-02T10:00:00Z' },
+    { client: 'codebuddy', sessionId: 'cb-1', model: 'glm-5', input: 40, output: 0, cost: 0.4, lastUsedAt: '2026-11-29T13:00:00Z' }
+  ];
+
+  const hostPeriod = extractUsageFromTokscale({ groupBy: 'client,session,model', entries: hostEntries });
+  const wslPeriod = extractUsageFromTokscale({ groupBy: 'client,session,model', entries: wslEntries });
+  const hostTotalBefore = hostPeriod.totalTokens;
+  const wslTotalBefore = wslPeriod.totalTokens;
+
+  const merged = mergeWslPeriod(hostPeriod, wslPeriod);
+  // Codex: 300 (shared) + 250 (WSL continued) + 250 (host larger) + 50 (WSL only) = 850
+  // Antigravity: 80 (host authoritative)
+  // CodeBuddy: 40 (WSL only)
+  // Total: 850 + 80 + 40 = 970
+  assert.equal(merged.totalTokens, 970);
+  assert.deepEqual(merged.clients, { codex: 850, antigravity: 80, codebuddy: 40 });
+  assert.equal(merged.costUsd, 9.7);
+  assert.equal(merged.models['gpt-5'], 650);
+  assert.equal(merged.models['gpt-6'], 200);
+  assert.equal(merged.sessions[`codex:${sharedCodexId}`].totalTokens, 300);
+  assert.equal(merged.sessions[`codex:${continuedCodexId}`].totalTokens, 250);
+  assert.equal(merged.sessions[`codex:${continuedCodexId}`].lastUsedAt, '2026-11-29T10:00:00.000Z');
+  assert.equal(merged.sessions[`codex:${hostLargerCodexId}`].totalTokens, 250);
+  assert.equal(merged.sessions[`antigravity:${agyId}`].totalTokens, 80);
+  // Caller inputs must stay unmutated for safe reuse across anchored ticks.
+  assert.equal(hostPeriod.totalTokens, hostTotalBefore);
+  assert.equal(wslPeriod.totalTokens, wslTotalBefore);
+
+  // Full collectUsageOnce path applies deduplication and preserves raw anchor periods.
+  let anchorCaptured = null;
+  const summary = await collectUsageOnce({
+    clients: 'codex,antigravity,codebuddy',
+    allTimeSince: '2025-01-01',
+    commandTimeoutMs: 1000,
+    deviceId: 'dev1',
+    limitsEnabled: false,
+    runTokscale: async () => ({ entries: hostEntries }),
+    collectWslUsage: async () => ({
+      bundle: { today: wslPeriod, month: wslPeriod, allTime: wslPeriod },
+      detected: ['codex', 'antigravity', 'codebuddy']
+    }),
+    onAnchorComputed: (x) => { anchorCaptured = x; }
+  });
+  assert.equal(summary.allTime.totalTokens, 970);
+  assert.equal(summary.today.totalTokens, 970);
+  assert.equal(anchorCaptured.windowsPeriods.allTime.totalTokens, hostTotalBefore);
+  assert.equal(anchorCaptured.wslBundle.allTime.totalTokens, wslTotalBefore);
+});
