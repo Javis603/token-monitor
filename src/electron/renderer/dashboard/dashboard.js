@@ -48,6 +48,9 @@ const els = {
   deviceMenu: document.getElementById('dashDeviceMenu'),
   periodSelect: document.getElementById('periodSelect'),
   refreshBtn: document.getElementById('refreshBtn'),
+  loadStatus: document.getElementById('dashLoadStatus'),
+  loadMessage: document.getElementById('dashLoadMessage'),
+  retryLoad: document.getElementById('dashRetryLoad'),
   minBtn: document.getElementById('minBtn'),
   closeBtn: document.getElementById('closeBtn'),
   tabsContainer: document.querySelector('.dash-tabs'),
@@ -203,6 +206,9 @@ const state = {
   settings: {},
   stats: null,
   history: null,
+  failedStatsRequestSeq: 0,
+  lastStreamPushSeq: 0,
+  failedHistoryRequestSeq: 0,
   chartModel: null,
   chartKind: 'bars',
   motion: 'none',
@@ -4714,6 +4720,8 @@ function resetDashboardSource() {
   statsSourceGeneration += 1;
   state.overview = null;
   state.history = null;
+  state.failedStatsRequestSeq = 0;
+  state.failedHistoryRequestSeq = 0;
   localSessionActivity = null;
   syncedSessionPagesByPeriod.clear();
   syncedSessionPagesRequests.clear();
@@ -5005,6 +5013,23 @@ function renderRecap() {
   recapController.setActive(!document.hidden && state.tab === 'recap');
 }
 
+function renderDashboardLoadStatus() {
+  const usageTab = ['activity', 'trends', 'recap'].includes(state.tab);
+  const waiting = usageTab && !state.stats && !state.history;
+  const statsFailed = state.failedStatsRequestSeq > 0;
+  const historyFailed = state.failedHistoryRequestSeq > 0;
+  const failed = statsFailed || historyFailed;
+  els.stage.hidden = waiting;
+  els.loadStatus.hidden = !usageTab || (!waiting && !failed);
+  els.retryLoad.hidden = els.loadStatus.hidden || !failed;
+  if (els.loadStatus.hidden) return;
+  const key = statsFailed && historyFailed ? 'dashboard.load.failed'
+    : statsFailed ? 'dashboard.load.statsFailed'
+      : historyFailed ? 'dashboard.load.historyFailed' : 'refreshButton.refreshing';
+  const message = t(key);
+  if (els.loadMessage.textContent !== message) els.loadMessage.textContent = message;
+}
+
 function renderNow() {
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
   const sample = rateHistory ? deviceRateTracker?.getSample?.() || null : null;
@@ -5079,7 +5104,8 @@ function renderNow() {
   const hasHistory = (state.history?.daily || []).length > 0 || (state.history?.monthly || []).length > 0;
   const accountingStatus = overview?.hero.accountingStatus;
   const hasStats = accountingStatus === 'ready' || accountingStatus === 'partial';
-  els.empty.classList.toggle('hidden', hasHistory || hasStats || state.tab !== 'activity');
+  renderDashboardLoadStatus();
+  els.empty.classList.toggle('hidden', !els.loadStatus.hidden || hasHistory || hasStats || state.tab !== 'activity');
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
@@ -5580,6 +5606,7 @@ function clearRefreshBtnFeedbackTimer() {
 
 function setRefreshBtnState(status = 'idle') {
   if (!els?.refreshBtn) return;
+  if (els.retryLoad) els.retryLoad.disabled = status === 'refreshing';
   els.refreshBtn.classList.toggle('is-refreshing', status === 'refreshing');
   els.refreshBtn.classList.toggle('is-refreshed', status === 'refreshed');
   els.refreshBtn.classList.toggle('is-refresh-error', status === 'error');
@@ -5610,21 +5637,25 @@ function settleRefreshBtnState(status) {
 
 let historyRequestSeq = 0;
 let appliedHistoryRequestSeq = 0;
+let statsRequestSeq = 0;
 let silentStatsRequest = null;
 
 async function pullDashboardData({ manual = false } = {}) {
   const pullPushSeq = typeof statsPushSeq === 'number' ? statsPushSeq : null;
   let pullSource = state.stats?.snapshot?.source ?? null;
   let pullSourceGen = typeof statsSourceGeneration === 'number' ? statsSourceGeneration : 0;
+  const sourceIsCurrent = () => typeof statsSourceGeneration !== 'number' || pullSourceGen === statsSourceGeneration;
   let stats = null;
   let statsAccepted = false;
   let statsError;
   const readStats = async () => {
+    const requestSeq = ++statsRequestSeq;
+    const streamAtStart = state.lastStreamPushSeq;
     try {
       if (typeof window.tokenMonitor.getStats !== 'function') return;
       stats = await window.tokenMonitor.getStats(manual
         ? { force: true, feedback: true }
-        : undefined);
+        : { streamCache: true });
       if (!stats) return;
       if (typeof applyIncomingStats === 'function') {
         if (statsSourceGeneration === pullSourceGen) {
@@ -5639,12 +5670,21 @@ async function pullDashboardData({ manual = false } = {}) {
         observeStatsRates(stats);
         statsAccepted = true;
       }
-      if (statsAccepted) {
+      // Main can push the same snapshot before the read returns. Only the
+      // response identifies which request succeeded, even if already displayed.
+      const recovered = state.failedStatsRequestSeq > 0 && requestSeq >= state.failedStatsRequestSeq
+        && sourceIsCurrent() && (statsAccepted || !isStaleStatsSnapshot(stats));
+      if (recovered) state.failedStatsRequestSeq = 0;
+      if (statsAccepted || recovered) {
         state.motion = state.overview ? 'update' : 'entry';
         render();
       }
     } catch (error) {
       statsError = error;
+      if (sourceIsCurrent() && requestSeq === statsRequestSeq && streamAtStart === state.lastStreamPushSeq) {
+        state.failedStatsRequestSeq = requestSeq;
+        render();
+      }
     }
   };
 
@@ -5662,11 +5702,19 @@ async function pullDashboardData({ manual = false } = {}) {
   const history = await Promise.resolve().then(() => {
     seq = ++historyRequestSeq;
     return window.tokenMonitor.getDashboardHistory({ includeDevices: true });
+  }).catch(error => {
+    if (sourceIsCurrent() && seq === historyRequestSeq) {
+      state.failedHistoryRequestSeq = seq;
+      render();
+    }
+    throw error;
   });
   const acceptHistory = typeof shouldAcceptPulledHistory !== 'function'
     || shouldAcceptPulledHistory(stats, statsAccepted, { pullSource, pullSourceGen });
   if (seq > appliedHistoryRequestSeq && acceptHistory) {
     appliedHistoryRequestSeq = seq;
+    // An older response can fill in History while a newer failure still needs Retry.
+    if (seq >= state.failedHistoryRequestSeq) state.failedHistoryRequestSeq = 0;
     state.history = history;
     if (typeof noteRecapYears === 'function') noteRecapYears(history);
     state.motion = state.overview ? 'update' : 'entry';
@@ -6033,10 +6081,13 @@ window.tokenMonitor.onStatsPush?.((payload) => {
     return;
   }
   if (payload.data?.stats) {
-    if (!['local', 'presentation', 'read'].includes(payload.data?.reason)) {
-      state.streamConnected = true;
-    }
+    const streamUpdate = !['local', 'presentation', 'read'].includes(payload.data.reason);
+    if (streamUpdate) state.streamConnected = true;
     if (applyIncomingStats(payload.data.stats, { fromPush: true, mode: payload.data?.mode || '' })) {
+      if (streamUpdate) {
+        state.lastStreamPushSeq = statsPushSeq;
+        state.failedStatsRequestSeq = 0;
+      }
       state.motion = 'update';
       render();
     }
@@ -6740,6 +6791,7 @@ els.refreshBtn.addEventListener('click', () => {
   if (state.tab === 'leaderboard') void dashboardLeaderboard?.refresh();
   void manualRefresh();
 });
+els.retryLoad.addEventListener('click', manualRefresh);
 els.minBtn.addEventListener('click', () => window.tokenMonitor.dashboard.minimize());
 els.closeBtn.addEventListener('click', () => window.tokenMonitor.dashboard.close());
 

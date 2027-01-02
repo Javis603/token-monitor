@@ -3826,6 +3826,9 @@ function historyResolverOptions() {
     icloudSync: settings?.hubMode === 'icloud' ? icloudRuntimeHandle : null,
     localDevice: ownsUsageRuntime() ? (lastCollectedDevice || localDevice) : null,
     mode,
+    // Dashboard and fixed ranges use device calendars and period totals.
+    // Session detail travels separately with Stats and on-demand pages.
+    sessions: false,
     secret
   };
 }

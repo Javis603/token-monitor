@@ -498,6 +498,41 @@ html.native-liquid-glass .seg-indicator {
   flex-direction: column;
 }
 
+.dash-load-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 0 var(--dash-gutter) 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--dash-card-bg);
+  color: var(--text);
+  font-size: calc(13px * var(--ui-text-scale, 1));
+}
+
+.dash-load-status:has(+ .dash-stage[hidden]) {
+  flex-direction: column;
+  margin: auto;
+  padding: 24px;
+}
+
+.dash-load-status button {
+  flex: none;
+  padding: 5px 12px;
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  border-radius: 8px;
+  background: rgba(var(--accent-rgb), 0.12);
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dash-load-status button:hover { background: rgba(var(--accent-rgb), 0.2); }
+.dash-load-status button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dash-load-status button:disabled { opacity: 0.6; cursor: default; }
+
 .dash-stage {
   flex: 1;
   min-width: 0;
