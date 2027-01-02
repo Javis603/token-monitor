@@ -287,7 +287,9 @@ test('tm-engine executable contracts', { skip: !candidate && 'no prepared engine
     // Process discovery cannot run with this PATH, so success proves that the
     // sync ended before it.
     const sync = ['antigravity', 'sync', '--budget-ms', '25000'];
-    assert.match(run(0, sync).stdout, /No Antigravity conversation needs an RPC sync/);
+    const settled = run(0, sync);
+    assert.equal(settled.status, 0, settled.stderr);
+    assert.match(settled.stdout, /No Antigravity conversation needs an RPC sync/);
     const conversations = path.join(home, '.gemini', 'antigravity', 'conversations');
     fs.mkdirSync(conversations, { recursive: true });
     fs.writeFileSync(path.join(conversations, 'encoded.pb'), 'encoded');

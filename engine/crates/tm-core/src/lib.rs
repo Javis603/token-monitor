@@ -11931,7 +11931,8 @@ fn parse_antigravity_family_messages(
 
     drop_unidentified_database_copies(
         &db_messages,
-        [&mut antigravity_authoritative, &mut antigravity_fallback],
+        &mut antigravity_authoritative,
+        &mut antigravity_fallback,
     );
     let covered_session_ids: HashSet<SharedStr> = antigravity_authoritative
         .iter()
@@ -12142,7 +12143,8 @@ fn parse_antigravity_family_messages_with_recount_proofs(
 
     drop_unidentified_database_copies(
         &db_messages,
-        [&mut antigravity_authoritative, &mut antigravity_fallback],
+        &mut antigravity_authoritative,
+        &mut antigravity_fallback,
     );
     let covered_session_ids: HashSet<SharedStr> = antigravity_authoritative
         .iter()
@@ -12188,9 +12190,10 @@ fn parse_antigravity_family_messages_with_recount_proofs(
     messages.extend(transcript_fallback.messages);
     messages.extend(antigravity_fallback);
 
+    // The reading this recounts preferred exported rows, so it keeps that order.
     let mut v1_messages = Vec::new();
-    v1_messages.extend(db_v1_messages);
     v1_messages.extend(antigravity_v1);
+    v1_messages.extend(db_v1_messages);
 
     let messages = dedupe_antigravity_family_messages(messages);
     let v1_messages = dedupe_antigravity_family_messages(v1_messages);
@@ -12313,41 +12316,67 @@ fn refresh_antigravity_cached_messages(
 
 /// A failed attempt can report usage without a response ID, which leaves the
 /// family dedup nothing to match. The sync cache exports the same attempts from
-/// the same conversation, so drop one cached row per equal database row there.
+/// the same conversation, so drop one cached row per database row that agrees on
+/// everything both sources record.
 fn drop_unidentified_database_copies(
     database: &[UnifiedMessage],
-    cached: [&mut Vec<UnifiedMessage>; 2],
+    dated: &mut Vec<UnifiedMessage>,
+    undated: &mut Vec<UnifiedMessage>,
 ) {
-    let mut copies: HashMap<(SharedStr, TokenBreakdown), usize> = HashMap::new();
+    let mut copies: HashMap<(SharedStr, TokenBreakdown), Vec<&UnifiedMessage>> = HashMap::new();
+    let mut replicated = HashSet::new();
     for message in database {
         // Replica rows were given a key in place of the missing response ID.
-        if message
-            .dedup_key
-            .as_deref()
-            .is_none_or(|key| key.starts_with("orca:"))
-        {
-            *copies
+        // Every replica holds the same attempt, which still counts once.
+        let unidentified = match message.dedup_key.as_deref() {
+            None => true,
+            Some(key) => key.starts_with("orca:") && replicated.insert(key),
+        };
+        if unidentified {
+            copies
                 .entry((message.session_id.clone(), message.tokens.clone()))
-                .or_default() += 1;
+                .or_default()
+                .push(message);
         }
     }
     if copies.is_empty() {
         return;
     }
-    for messages in cached {
+    // Both sources date an attempt by its generation. Rows that have no time of
+    // their own go last, so they can only take what no dated row matched.
+    for (messages, has_timestamp) in [(dated, true), (undated, false)] {
         messages.retain(|message| {
             if message.dedup_key.is_some() {
                 return true;
             }
-            match copies.get_mut(&(message.session_id.clone(), message.tokens.clone())) {
-                Some(remaining) if *remaining > 0 => {
-                    *remaining -= 1;
-                    false
-                }
-                _ => true,
-            }
+            let key = (message.session_id.clone(), message.tokens.clone());
+            let Some(candidates) = copies.get_mut(&key) else {
+                return true;
+            };
+            let copy = candidates.iter().position(|candidate| {
+                (!has_timestamp || candidate.timestamp == message.timestamp)
+                    && antigravity_models_agree(candidate, message)
+            });
+            copy.map(|index| candidates.remove(index)).is_none()
         });
     }
+}
+
+/// The export keeps a placeholder for a generation without a model ID, while
+/// the database reader recovers the ID from the rest of the conversation.
+fn antigravity_models_agree(left: &UnifiedMessage, right: &UnifiedMessage) -> bool {
+    let unnamed = |message: &UnifiedMessage| {
+        let model = message
+            .pricing_model_id
+            .as_deref()
+            .unwrap_or(message.model_id.as_ref())
+            .trim()
+            .to_ascii_lowercase();
+        model == "unknown"
+            || model.starts_with("model_placeholder_")
+            || is_generic_routing_label(message.provider_id.as_ref(), &model)
+    };
+    left.model_id == right.model_id || unnamed(left) || unnamed(right)
 }
 
 /// Use response IDs across the family and exact generation identities
@@ -13429,17 +13458,21 @@ mod tests {
         assert_eq!(msg_only.client, "antigravity");
         assert!(msg_only.timestamp > 0);
 
-        // Verify recount proof for antigravity-extension preserves cacheRead
-        let ext_proof = proofs.get("antigravity-extension");
-        assert!(ext_proof.is_some());
-        for models in ext_proof.unwrap().values() {
-            for entry in models.values() {
-                assert_eq!(
-                    entry.previous.tokens.cache_read, entry.corrected.tokens.cache_read,
-                    "cacheRead must not drop for extension"
-                );
-            }
-        }
+        // The previous reading counted resp-auth from the export, and the
+        // current one counts it from the database.
+        let total = |client: &str, bucket: fn(&super::RecountProofEntry) -> i64| -> i64 {
+            proofs[client]
+                .values()
+                .flat_map(|models| models.values())
+                .map(bucket)
+                .sum()
+        };
+        assert_eq!(total("antigravity", |e| e.previous.tokens.input), 30);
+        let extension = "antigravity-extension";
+        assert_eq!(total(extension, |e| e.previous.tokens.input), 1_232);
+        assert_eq!(total(extension, |e| e.corrected.tokens.input), 200);
+        assert_eq!(total(extension, |e| e.previous.tokens.cache_read), 500);
+        assert_eq!(total(extension, |e| e.corrected.tokens.cache_read), 1_000);
     }
 
     #[test]

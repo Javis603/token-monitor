@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -307,6 +307,14 @@ pub struct AntigravityManifest {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     rpc_sources: BTreeMap<String, Vec<SourceStamp>>,
+    /// Conversations in `rpcSources` whose answer held no usage. An older
+    /// export of one stays listed, and says nothing about that answer.
+    #[serde(
+        rename = "rpcAnswersWithoutUsage",
+        default,
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    answers_without_usage: BTreeSet<String>,
     /// When each currently unreadable database was first seen that way.
     #[serde(
         rename = "unreadableSinceMs",
@@ -407,6 +415,7 @@ impl Default for AntigravityManifest {
             sessions: Vec::new(),
             last_attempted_ms: BTreeMap::new(),
             rpc_sources: BTreeMap::new(),
+            answers_without_usage: BTreeSet::new(),
             unreadable_since_ms: BTreeMap::new(),
         }
     }
@@ -449,6 +458,16 @@ struct SourceStamp {
         skip_serializing_if = "Option::is_none"
     )]
     change_counter: Option<u32>,
+    /// Sidecars with content the database file does not show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sidecars: Vec<SidecarStamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SidecarStamp {
+    path: PathBuf,
+    modified: SystemTime,
+    len: u64,
 }
 
 /// What the local files say about getting one conversation's usage.
@@ -462,9 +481,10 @@ enum LocalConversation {
 
 #[derive(Debug, Clone)]
 struct EncodedConversation {
-    /// Conversation files, or the `brain` directories left behind without one.
+    /// The files only the language server can decode, and the conversation's
+    /// `brain` directories.
     paths: Vec<PathBuf>,
-    /// `None` while the files are changing, when no answer can be reused.
+    /// `None` when a file cannot be examined, so no answer can be reused.
     source: Option<Vec<SourceStamp>>,
     last_modified_ms: Option<i64>,
 }
@@ -684,6 +704,19 @@ fn local_usage_is_complete() -> Result<bool> {
         // A sync that holds the lock records the same times itself.
         if let Ok(_lock) = SyncLockGuard::acquire(&cache_dir) {
             let mut manifest = load_antigravity_manifest()?;
+            // Saving drops the reuse markers of earlier versions.
+            let settled: Vec<_> = local
+                .encoded()
+                .filter(|(id, conversation)| {
+                    let previous = manifest
+                        .sessions
+                        .iter()
+                        .find(|entry| entry.session_id == **id);
+                    !encoded_needs_rpc(&manifest, previous, id, conversation)
+                })
+                .filter_map(|(id, conversation)| Some((id.clone(), conversation.source.clone()?)))
+                .collect();
+            manifest.rpc_sources.extend(settled);
             manifest.unreadable_since_ms = local.unreadable_since_ms;
             save_antigravity_manifest(&manifest)?;
         }
@@ -726,23 +759,32 @@ fn inspect_local_conversations(
     while start < ids.len() {
         let id = &ids[start];
         let end = start + ids[start..].partition_point(|other| other == id);
-        let copies = &states[start..end];
-        let scanned = if copies.contains(&ConversationDbState::Readable) {
-            true
-        } else if copies.contains(&ConversationDbState::Unreadable) {
+        let mut encoded = Vec::new();
+        let mut unreadable = Vec::new();
+        for (path, state) in paths[start..end].iter().zip(&states[start..end]) {
+            match state {
+                ConversationDbState::Readable => {}
+                ConversationDbState::Undecodable => encoded.push(path.clone()),
+                ConversationDbState::Unreadable => unreadable.push(path.clone()),
+            }
+        }
+        if !unreadable.is_empty() {
             let since = manifest
                 .unreadable_since_ms
                 .get(id)
                 .map_or(now_ms, |since| now_ms.min(*since));
             local.unreadable_since_ms.insert(id.clone(), since);
-            now_ms - since < UNREADABLE_DATABASE_GRACE.as_millis() as u64
-        } else {
-            false
-        };
-        let conversation = if scanned {
+            if now_ms - since >= UNREADABLE_DATABASE_GRACE.as_millis() as u64 {
+                encoded.extend(unreadable);
+            }
+        }
+        // Copies of one conversation can differ, so a readable one says nothing
+        // about what another holds.
+        let conversation = if encoded.is_empty() {
             LocalConversation::Scanned
         } else {
-            LocalConversation::Encoded(EncodedConversation::new(paths[start..end].to_vec()))
+            encoded.sort();
+            LocalConversation::Encoded(EncodedConversation::new(encoded))
         };
         local.by_id.insert(id.clone(), conversation);
         start = end;
@@ -780,23 +822,21 @@ fn inspect_local_conversations(
             }
         }
     }
+    // Antigravity writes to a conversation's `brain` directory while it runs, so
+    // a change there can precede the one to the conversation file.
+    for (id, paths) in leftovers {
+        match local.by_id.get_mut(&id) {
+            Some(LocalConversation::Encoded(conversation)) => {
+                let paths = [std::mem::take(&mut conversation.paths), paths].concat();
+                *conversation = EncodedConversation::new(paths);
+            }
+            _ => exports.entry(id).or_default().extend(paths),
+        }
+    }
     for (id, mut paths) in exports {
         paths.sort();
         let conversation = LocalConversation::Encoded(EncodedConversation::new(paths));
         local.by_id.insert(id, conversation);
-    }
-    for (id, mut paths) in leftovers {
-        paths.sort();
-        let leftover = EncodedConversation::new(paths);
-        match local.by_id.get_mut(&id) {
-            Some(LocalConversation::Encoded(conversation)) => {
-                conversation.last_modified_ms =
-                    conversation.last_modified_ms.max(leftover.last_modified_ms);
-            }
-            _ => {
-                local.by_id.insert(id, LocalConversation::Encoded(leftover));
-            }
-        }
     }
     Ok(local)
 }
@@ -822,13 +862,28 @@ fn needs_rpc(
     session_id: &str,
     conversation: &LocalConversation,
 ) -> bool {
-    let LocalConversation::Encoded(conversation) = conversation else {
-        return false;
-    };
+    match conversation {
+        LocalConversation::Scanned => false,
+        LocalConversation::Encoded(conversation) => {
+            encoded_needs_rpc(manifest, previous, session_id, conversation)
+        }
+    }
+}
+
+fn encoded_needs_rpc(
+    manifest: &AntigravityManifest,
+    previous: Option<&ManifestSessionEntry>,
+    session_id: &str,
+    conversation: &EncodedConversation,
+) -> bool {
     let Some(source) = &conversation.source else {
         return true;
     };
-    let answered = manifest.rpc_sources.get(session_id) == Some(source)
+    let same_source = manifest.rpc_sources.get(session_id) == Some(source);
+    if same_source && manifest.answers_without_usage.contains(session_id) {
+        return false;
+    }
+    let answered = same_source
         || previous.is_some_and(|entry| {
             entry.historical_rpc_reusable
                 && conversation.last_modified_ms.is_some_and(|ms| ms > 0)
@@ -909,11 +964,15 @@ fn sync_antigravity_cache_impl_with_deadline(
         sessions: Vec::new(),
         last_attempted_ms: manifest.last_attempted_ms.clone(),
         rpc_sources: manifest.rpc_sources.clone(),
+        answers_without_usage: manifest.answers_without_usage.clone(),
         unreadable_since_ms: local.unreadable_since_ms.clone(),
     };
     next_manifest
         .rpc_sources
         .retain(|id, _| matches!(local.by_id.get(id), Some(LocalConversation::Encoded(_))));
+    next_manifest
+        .answers_without_usage
+        .retain(|id| next_manifest.rpc_sources.contains_key(id));
     for candidate in &settled_candidates {
         let id = &candidate.session_id;
         if let Some(previous) = previous_sessions.get(id.as_str()).copied() {
@@ -1026,13 +1085,18 @@ fn sync_antigravity_cache_impl_with_deadline(
                                 .as_ref()
                                 == Some(source)
                         });
+                    let artifact = answer.filter(|found| !found.contents.is_empty());
+                    let id = &candidate.session_id;
+                    if source.is_some() && artifact.is_none() {
+                        next_manifest.answers_without_usage.insert(id.clone());
+                    } else {
+                        next_manifest.answers_without_usage.remove(id);
+                    }
                     match source {
-                        Some(source) => next_manifest
-                            .rpc_sources
-                            .insert(candidate.session_id.clone(), source),
-                        None => next_manifest.rpc_sources.remove(&candidate.session_id),
+                        Some(source) => next_manifest.rpc_sources.insert(id.clone(), source),
+                        None => next_manifest.rpc_sources.remove(id),
                     };
-                    if let Some(artifact) = answer.filter(|found| !found.contents.is_empty()) {
+                    if let Some(artifact) = artifact {
                         let path = write_session_artifact(
                             &summary.session_id,
                             &artifact.contents,
@@ -1700,22 +1764,21 @@ fn source_stamps(paths: &[PathBuf]) -> Option<Vec<SourceStamp>> {
     paths.iter().map(|path| source_stamp(path)).collect()
 }
 
-/// Identify a file's current content, following symlinks. A database with
-/// pending sidecar writes has none, because its main file does not show them.
+/// Identify a source's current content, following a symlink to it.
 fn source_stamp(path: &Path) -> Option<SourceStamp> {
     let metadata = fs::metadata(path).ok()?;
     if metadata.is_dir() {
-        let modified = u64::try_from(modified_ms(path)?).ok()?;
-        return Some(SourceStamp {
-            modified: UNIX_EPOCH + Duration::from_millis(modified),
-            len: 0,
-            change_counter: None,
-        });
+        return directory_stamp(path, &metadata);
     }
     let mut change_counter = None;
+    let mut sidecars = Vec::new();
     if path.extension().is_some_and(|extension| extension == "db") {
-        if !tm_core::sqlite_sidecars::main_file_is_current(path) {
-            return None;
+        for (path, metadata) in tm_core::sqlite_sidecars::pending_sidecars(path).ok()? {
+            sidecars.push(SidecarStamp {
+                path,
+                modified: metadata.modified().ok()?,
+                len: metadata.len(),
+            });
         }
         let mut header = [0; 100];
         if fs::File::open(path).ok()?.read_exact(&mut header).is_ok()
@@ -1728,6 +1791,55 @@ fn source_stamp(path: &Path) -> Option<SourceStamp> {
         modified: metadata.modified().ok()?,
         len: metadata.len(),
         change_counter,
+        sidecars,
+    })
+}
+
+/// The latest change anywhere inside a `brain` directory and the size of its
+/// files. Transcripts sit a few levels down, where writing to one leaves the
+/// directories above it unchanged. Symlinks inside are not followed.
+fn directory_stamp(root: &Path, metadata: &fs::Metadata) -> Option<SourceStamp> {
+    /// Far beyond what one conversation holds.
+    const MAX_ENTRIES: usize = 10_000;
+
+    let mut modified = metadata.modified().ok()?;
+    let mut len = 0_u64;
+    let mut entries = 0;
+    let mut directories = std::collections::VecDeque::from([root.to_path_buf()]);
+    while let Some(directory) = directories.pop_front() {
+        // An entry that cannot be read must not reopen the answer every time.
+        let Ok(children) = fs::read_dir(directory) else {
+            continue;
+        };
+        let mut children: Vec<_> = children.flatten().map(|child| child.path()).collect();
+        // Sorted, so that reaching the limit gives the same stamp every time.
+        children.sort();
+        for child in children {
+            entries += 1;
+            if entries > MAX_ENTRIES {
+                directories.clear();
+                break;
+            }
+            // Windows refreshes the times in a directory listing only once a
+            // file is closed, so ask the file itself.
+            let Ok(metadata) = fs::symlink_metadata(&child) else {
+                continue;
+            };
+            modified = metadata
+                .modified()
+                .map_or(modified, |time| modified.max(time));
+            if metadata.is_dir() {
+                directories.push_back(child);
+            } else if metadata.is_file() {
+                len = len.saturating_add(metadata.len());
+            }
+        }
+    }
+    Some(SourceStamp {
+        modified,
+        len,
+        change_counter: None,
+        sidecars: Vec::new(),
     })
 }
 
@@ -3095,16 +3207,21 @@ fn merge_summary(merged: &mut HashMap<String, TrajectorySummary>, summary: Traje
 }
 
 impl LocalConversations {
-    fn encoded_candidates(&self) -> Vec<SessionCandidate> {
+    fn encoded(&self) -> impl Iterator<Item = (&String, &EncodedConversation)> {
         self.by_id
             .iter()
             .filter_map(|(id, conversation)| match conversation {
                 LocalConversation::Scanned => None,
-                LocalConversation::Encoded(conversation) => Some(SessionCandidate {
-                    session_id: id.clone(),
-                    last_modified_ms: conversation.last_modified_ms,
-                    artifact_path: None,
-                }),
+                LocalConversation::Encoded(conversation) => Some((id, conversation)),
+            })
+    }
+
+    fn encoded_candidates(&self) -> Vec<SessionCandidate> {
+        self.encoded()
+            .map(|(id, conversation)| SessionCandidate {
+                session_id: id.clone(),
+                last_modified_ms: conversation.last_modified_ms,
+                artifact_path: None,
             })
             .collect()
     }
@@ -7542,6 +7659,11 @@ mod tests {
         fs::write(&wal, b"pending write").unwrap();
         assert_eq!(sync(), (1, 1));
         assert_eq!(cached_input("database"), Some(12));
+        // It can stay that way for as long as a writer keeps it open.
+        assert_eq!(sync(), (0, 0));
+        fs::write(&wal, b"another pending write").unwrap();
+        assert_eq!(sync(), (1, 1));
+        assert_eq!(sync(), (0, 0));
         fs::remove_file(&wal).unwrap();
         assert_eq!(sync(), (1, 1));
         assert_eq!(sync(), (0, 0));
@@ -7614,10 +7736,171 @@ mod tests {
         assert_eq!(sync_and_count(&connections, &seen), (1, 1));
         assert_eq!(sync_and_count(&connections, &seen), (0, 0));
 
+        // An older export stays, in whatever state, without reopening the answer.
+        let artifact = write_session_artifact("empty", "{}\n", false, None).unwrap();
+        let mut manifest = load_antigravity_manifest().unwrap();
+        manifest.sessions = sample_manifest().sessions;
+        manifest.sessions[0].session_id = "empty".to_string();
+        manifest.sessions[0].artifact_path = to_relative_artifact_path(&artifact).unwrap();
+        save_antigravity_manifest(&manifest).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        fs::write(&export, b"the third export").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(fs::read_to_string(&artifact).unwrap(), "{}\n");
+        assert_eq!(load_antigravity_manifest().unwrap().sessions.len(), 1);
+
         // Another app's server may know a file this one does not.
         fs::write(root.join("conversations/unknown.pb"), b"unknown").unwrap();
         assert_eq!(sync_and_count(&connections, &seen), (1, 1));
         assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+    }
+
+    #[test]
+    #[serial]
+    fn an_answer_with_usage_replaces_one_without() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let export = temp
+            .path()
+            .join(".gemini/antigravity/conversations/export.pb");
+        fs::create_dir_all(export.parent().unwrap()).unwrap();
+        fs::write(&export, b"first").unwrap();
+        let used = Arc::new(AtomicBool::new(false));
+        let rpc_used = used.clone();
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" if rpc_used.load(Ordering::SeqCst) => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, r#"{"generatorMetadata":[]}"#.into()))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        used.store(true, Ordering::SeqCst);
+        fs::write(&export, b"second export").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(cached_input("export"), Some(10));
+
+        // The usage it holds now is checked again.
+        let manifest = load_antigravity_manifest().unwrap();
+        let artifact =
+            resolve_cache_relative_artifact_path(&manifest.sessions[0].artifact_path).unwrap();
+        fs::write(artifact, b"damaged").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(cached_input("export"), Some(10));
+    }
+
+    #[test]
+    #[serial]
+    fn brain_changes_request_an_encoded_conversation_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let root = temp.path().join(".gemini/antigravity");
+        fs::create_dir_all(root.join("conversations")).unwrap();
+        fs::write(root.join("conversations/export.pb"), b"export").unwrap();
+        let transcripts = ["export", "leftover"].map(|id| {
+            let logs = root.join("brain").join(id).join(".system_generated/logs");
+            fs::create_dir_all(&logs).unwrap();
+            fs::write(logs.join("transcript.jsonl"), b"{}\n").unwrap();
+            logs.join("transcript.jsonl")
+        });
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        assert_eq!(sync_and_count(&connections, &seen), (1, 2));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        for transcript in &transcripts {
+            let mut file = fs::File::options().append(true).open(transcript).unwrap();
+            file.write_all(b"{}\n").unwrap();
+            drop(file);
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        }
+
+        #[cfg(unix)]
+        {
+            // A link, even to its own parent, counts as itself.
+            let outside = temp.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            let brain = root.join("brain/export");
+            std::os::unix::fs::symlink(&outside, brain.join("outside")).unwrap();
+            std::os::unix::fs::symlink(&brain, brain.join("loop")).unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+            fs::write(outside.join("unrelated"), b"unrelated").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn a_readable_copy_does_not_speak_for_an_undecodable_or_locked_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let copy = |surface: &str, id: &str| {
+            temp.path()
+                .join(format!(".gemini/{surface}/conversations/{id}.db"))
+        };
+        for id in ["encoded", "locked"] {
+            write_conversation_database(&copy("antigravity", id), &[readable_generation()]);
+        }
+        write_conversation_database(&copy("antigravity-cli", "encoded"), &[vec![0xff; 64]]);
+        let locked = copy("antigravity-cli", "locked");
+        let writer = write_conversation_database(&locked, &[readable_generation()]);
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+
+        // The locked copy gets its usual time to become readable.
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(cached_input("encoded"), Some(10));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        let mut manifest = load_antigravity_manifest().unwrap();
+        assert_eq!(
+            manifest.unreadable_since_ms.keys().collect::<Vec<_>>(),
+            ["locked"]
+        );
+        manifest.unreadable_since_ms.insert("locked".to_string(), 1);
+        save_antigravity_manifest(&manifest).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+
+        // A write to the readable copy is the scanner's to pick up.
+        write_conversation_database(&copy("antigravity", "encoded"), &[readable_generation()]);
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+    }
+
+    #[test]
+    #[serial]
+    fn exports_of_deleted_conversations_are_kept_without_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let artifact = write_session_artifact("deleted", "{}\n", false, None).unwrap();
+        let mut manifest = sample_manifest();
+        manifest.sessions[0].session_id = "deleted".to_string();
+        manifest.sessions[0].artifact_path = to_relative_artifact_path(&artifact).unwrap();
+        save_antigravity_manifest(&manifest).unwrap();
+
+        let result = sync_antigravity_cache_with_discovery(true, None, |_| {
+            panic!("looked for a language server")
+        });
+        assert!(result.synced && result.up_to_date, "{result:?}");
+        assert_eq!(fs::read_to_string(&artifact).unwrap(), "{}\n");
+        assert_eq!(load_antigravity_manifest().unwrap().sessions.len(), 1);
     }
 
     #[test]
@@ -9756,6 +10039,7 @@ mod tests {
             earlier.to_string(),
         )
         .unwrap();
+        let earlier = fs::read(get_antigravity_manifest_path().unwrap()).unwrap();
         assert_eq!(sync_and_count(&connections, &seen), (0, 0));
 
         seen.lock().unwrap().clear();
@@ -9764,6 +10048,17 @@ mod tests {
         assert_eq!(metadata_requests(&seen), 0);
         let upgraded = load_antigravity_manifest().unwrap();
         assert_eq!(upgraded.rpc_sources, manifest.rpc_sources);
+
+        // Recording a locked database rewrites the manifest without an RPC sync.
+        fs::write(get_antigravity_manifest_path().unwrap(), earlier).unwrap();
+        let locked = export.with_file_name("locked.db");
+        let writer = write_conversation_database(&locked, &[readable_generation()]);
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        let upgraded = load_antigravity_manifest().unwrap();
+        assert!(upgraded.unreadable_since_ms.contains_key("locked"));
+        assert_eq!(upgraded.rpc_sources, manifest.rpc_sources);
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
     }
 
     #[test]

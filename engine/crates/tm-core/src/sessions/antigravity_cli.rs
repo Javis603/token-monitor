@@ -546,16 +546,18 @@ fn has_gen_metadata(conn: &Connection) -> bool {
 /// What a conversation database offers to a reader without RPC access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversationDbState {
-    /// The scanner reads this database, which may hold no usage yet.
+    /// The scanner reads all of this database, which may hold no usage yet.
     Readable,
     /// The database opens, but none of its usage is in a layout this parser
     /// knows. Only the language server can still decode it.
     Undecodable,
-    /// Locked, damaged or otherwise unreadable right now.
+    /// Locked, damaged or otherwise not readable in full right now. The scanner
+    /// keeps its last complete reading meanwhile.
     Unreadable,
 }
 
-/// Classify each database, in order, reading only as far as its first usage.
+/// Classify each database, in order. Generations are decoded only as far as the
+/// first usage.
 pub fn conversation_db_states(paths: &[PathBuf]) -> Vec<ConversationDbState> {
     paths
         .par_iter()
@@ -566,6 +568,7 @@ pub fn conversation_db_states(paths: &[PathBuf]) -> Vec<ConversationDbState> {
 fn read_conversation_db_state(path: &Path) -> rusqlite::Result<ConversationDbState> {
     let conn = open_readonly_sqlite(path)?;
     conn.busy_timeout(Duration::from_millis(100))?;
+    conn.execute_batch("BEGIN")?;
     let (has_tables, has_generations) = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'),
                 EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata')",
@@ -580,36 +583,88 @@ fn read_conversation_db_state(path: &Path) -> rusqlite::Result<ConversationDbSta
             ConversationDbState::Readable
         });
     }
+    if !scan_can_complete(&conn, path)? {
+        return Ok(ConversationDbState::Unreadable);
+    }
     let mut statement = conn.prepare("SELECT data FROM gen_metadata ORDER BY idx")?;
     let mut rows = statement.query([])?;
     let mut state = ConversationDbState::Readable;
     while let Some(row) = rows.next()? {
-        if row
-            .get_ref(0)?
-            .as_blob()
-            .is_ok_and(generation_reports_usage)
-        {
-            return Ok(ConversationDbState::Readable);
+        match generation_usage(row.get_ref(0)?.as_blob()?) {
+            GenerationUsage::Tokens => return Ok(ConversationDbState::Readable),
+            GenerationUsage::Nothing => {}
+            GenerationUsage::Unknown => state = ConversationDbState::Undecodable,
         }
-        state = ConversationDbState::Undecodable;
     }
     Ok(state)
 }
 
-/// Whether a row has a usage message where this parser looks for one. A failed
-/// generation writes an empty one. Requiring both messages to parse to the end
-/// keeps encrypted bytes from passing as a row by chance.
-fn generation_reports_usage(blob: &[u8]) -> bool {
-    let well_formed = |bytes: &[u8]| {
+/// Whether every column [`parse_antigravity_db_file_inner`] reads has a type it
+/// accepts. One value of another type makes that scan incomplete. Comparing
+/// types leaves the values themselves, which can be large, unread.
+fn scan_can_complete(conn: &Connection, path: &Path) -> rusqlite::Result<bool> {
+    let all = |query: &str| conn.query_row(query, [], |row| row.get::<_, bool>(0));
+    Ok(read_trajectory_meta(conn, path).1
+        && all("SELECT NOT EXISTS(SELECT 1 FROM gen_metadata
+                 WHERE typeof(data) <> 'blob' OR typeof(idx) NOT IN ('integer', 'null'))")?
+        && (!steps_have_metadata(conn)?
+            || all(
+                "SELECT NOT EXISTS(SELECT 1 FROM steps WHERE metadata IS NOT NULL AND (
+                     typeof(metadata) <> 'blob' OR typeof(idx) NOT IN ('integer', 'null')
+                     OR typeof(step_type) NOT IN ('integer', 'null')))",
+            )?))
+}
+
+enum GenerationUsage {
+    Tokens,
+    /// A known layout that reports none, as a failed generation does.
+    Nothing,
+    /// Not a layout this parser knows.
+    Unknown,
+}
+
+/// What this parser can tell about a row's usage. Requiring each message to
+/// parse to its end keeps encrypted bytes from passing as a row by chance.
+fn generation_usage(blob: &[u8]) -> GenerationUsage {
+    /// The fields Antigravity writes to `ModelUsageStats`.
+    const USAGE_FIELDS: RangeInclusive<u64> = 1..=12;
+    const TOKEN_FIELDS: [u64; 6] = [2, 3, 4, 5, 9, 10];
+
+    let parses = |bytes: &[u8], accepts: &dyn Fn(u64, &Wire<'_>) -> bool| {
         let mut reader = ProtoReader::new(bytes);
-        while reader.next_field().is_some() {}
-        reader.pos == bytes.len()
+        while reader.pos < bytes.len() {
+            // A truncated field also ends at the last byte.
+            if !matches!(reader.next_field(), Some((field, wire)) if accepts(field, &wire)) {
+                return false;
+            }
+        }
+        true
     };
-    message_field(blob, 1).is_some_and(|chat_model| {
-        well_formed(blob)
-            && well_formed(chat_model)
-            && (message_field(chat_model, 4).is_some() || !attempt_usages(chat_model).is_empty())
-    })
+    let anything = |_: u64, _: &Wire<'_>| true;
+    let Some(chat_model) = message_field(blob, 1) else {
+        return GenerationUsage::Unknown;
+    };
+    if !parses(blob, &anything) || !parses(chat_model, &anything) {
+        return GenerationUsage::Unknown;
+    }
+    let mut usages = attempt_usages(chat_model);
+    usages.extend(message_field(chat_model, 4));
+    if usages
+        .iter()
+        .any(|usage| parses(usage, &anything) && usage_tokens(usage).total() > 0)
+    {
+        return GenerationUsage::Tokens;
+    }
+    // Without a counter to go by, anything unfamiliar may be usage that moved.
+    let known = |field: u64, wire: &Wire<'_>| {
+        USAGE_FIELDS.contains(&field)
+            && (!TOKEN_FIELDS.contains(&field) || matches!(wire, Wire::Varint(_)))
+    };
+    if !usages.is_empty() && usages.iter().all(|usage| parses(usage, &known)) {
+        GenerationUsage::Nothing
+    } else {
+        GenerationUsage::Unknown
+    }
 }
 
 /// Model attribution recovered from the conversation as a whole, for rows whose
@@ -1091,6 +1146,16 @@ struct StepTimestamps {
     by_gen_idx: HashMap<i64, i64>,
 }
 
+/// Some IDE schemas have step_payload but no metadata timestamp column. Confirm
+/// its absence rather than treating every query failure as optional.
+fn steps_have_metadata(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('steps') WHERE name = 'metadata' COLLATE NOCASE)",
+        [],
+        |row| row.get(0),
+    )
+}
+
 /// Read per-step generation timestamps from the `steps` table.
 ///
 /// Root `gen_metadata.#2` joins `steps.idx` for both native clients. Older
@@ -1104,13 +1169,7 @@ struct StepTimestamps {
 /// a turn timestamp (it holds cache metadata instead). Looking up by `responseId`
 /// (or generation index) restores the genuine per-turn execution time.
 fn read_step_timestamps(conn: &Connection, path: &Path) -> (StepTimestamps, bool) {
-    // Some IDE schemas have step_payload but no metadata timestamp column.
-    // Confirm its absence rather than treating every query failure as optional.
-    match conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('steps') WHERE name = 'metadata' COLLATE NOCASE)",
-        [],
-        |row| row.get::<_, bool>(0),
-    ) {
+    match steps_have_metadata(conn) {
         Ok(true) => {}
         Ok(false) => return (StepTimestamps::default(), true),
         Err(_) => return (StepTimestamps::default(), false),
@@ -1956,6 +2015,18 @@ mod tests {
         let garbage: Vec<u8> = (0..400_u32).map(|n| (n * 167 + 13) as u8).collect();
         let failed_generation = enc_len(1, &[enc_len(4, &[]), enc_len(17, &[])].concat());
         let moved_usage = enc_len(1, &enc_len(30, &enc_varint(2, 20)));
+        let usage = |fields: &[u8]| enc_len(1, &enc_len(4, fields));
+        let attempt = |fields: &[u8]| enc_len(1, &enc_len(17, &enc_len(2, fields)));
+        let identified_only = [enc_varint(1, 1132), enc_len(11, b"resp")].concat();
+        let retyped_counter = enc_len(2, &enc_varint(1, 20));
+        let with_column = |name: &str, table: &str, value: &str| {
+            let path = conversation(name, &[build_gen_metadata()]);
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(&format!("CREATE TABLE {table}; INSERT INTO {value}"))
+                .unwrap();
+            path
+        };
         let renamed = dir.path().join("renamed.db");
         Connection::open(&renamed)
             .unwrap()
@@ -1981,6 +2052,49 @@ mod tests {
             (created, Readable),
             (conversation("garbage.db", &[garbage]), Undecodable),
             (conversation("moved.db", &[moved_usage]), Undecodable),
+            // Usage is where it belongs, but not in a form that counts.
+            (
+                conversation("zero.db", &[usage(&identified_only)]),
+                Readable,
+            ),
+            (conversation("nested.db", &[usage(&[0xff; 9])]), Undecodable),
+            (
+                conversation("attempt.db", &[attempt(&[0xff; 9])]),
+                Undecodable,
+            ),
+            (
+                conversation("renumbered.db", &[usage(&enc_varint(30, 20))]),
+                Undecodable,
+            ),
+            (
+                conversation("retyped.db", &[usage(&retyped_counter)]),
+                Undecodable,
+            ),
+            (
+                conversation("failed-first.db", &[usage(&[]), usage(&[0xff; 9])]),
+                Undecodable,
+            ),
+            // The scanner serves its last complete reading of these.
+            (
+                with_column(
+                    "metadata.db",
+                    "trajectory_metadata_blob (data blob)",
+                    "trajectory_metadata_blob VALUES ('text')",
+                ),
+                Unreadable,
+            ),
+            (
+                with_column(
+                    "steps.db",
+                    "steps (idx integer, step_type integer, metadata blob)",
+                    "steps VALUES (0, 15, 'text')",
+                ),
+                Unreadable,
+            ),
+            (
+                with_column("plain-steps.db", "steps (idx integer)", "steps VALUES (0)"),
+                Readable,
+            ),
             (renamed, Undecodable),
             (damaged, Unreadable),
             (locked, Unreadable),
@@ -1989,6 +2103,16 @@ mod tests {
         let paths: Vec<PathBuf> = cases.iter().map(|(path, _)| path.clone()).collect();
         for (state, (path, expected)) in conversation_db_states(&paths).iter().zip(&cases) {
             assert_eq!(state, expected, "{}", path.display());
+            let scan = scan_antigravity_db_file(path, "antigravity-cli");
+            if *state == Readable && path.extension().is_some_and(|name| name == "db") {
+                assert!(scan.complete, "{}", path.display());
+            } else {
+                assert!(
+                    scan.messages.is_empty() || !scan.complete,
+                    "{}",
+                    path.display()
+                );
+            }
         }
     }
 

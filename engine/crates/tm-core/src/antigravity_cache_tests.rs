@@ -724,15 +724,49 @@ fn antigravity_db_cache_metadata_failures_and_nonfiles_fail_closed() {
         ErrorKind::Interrupted,
         ErrorKind::Other,
     ] {
-        assert!(!sqlite_sidecars::holds_nothing(Err(Error::from(kind))));
+        assert!(sqlite_sidecars::existing::<()>(Err(Error::from(kind))).is_err());
     }
-    assert!(sqlite_sidecars::holds_nothing(Err(Error::from(
-        ErrorKind::NotFound
-    ))));
+    let missing = sqlite_sidecars::existing::<()>(Err(Error::from(ErrorKind::NotFound)));
+    assert!(missing.unwrap().is_none());
     let directory = tempfile::TempDir::new().unwrap();
-    assert!(!sqlite_sidecars::holds_nothing(fs::metadata(
-        directory.path()
-    )));
+    let path = directory.path().join("conversation.db");
+    fs::write(&path, b"database").unwrap();
+    for suffix in ["-wal", "-journal"] {
+        let sidecar = sqlite_sidecars::sidecar(&path, suffix);
+        fs::create_dir(&sidecar).unwrap();
+        assert!(!sqlite_sidecars::main_file_is_current(&path), "{suffix}");
+        fs::remove_dir(sidecar).unwrap();
+    }
+    assert!(sqlite_sidecars::main_file_is_current(&path));
+}
+
+#[test]
+#[serial_test::serial]
+fn antigravity_db_cache_tells_a_finished_persistent_journal_from_a_pending_one() {
+    let home = tempfile::TempDir::new().unwrap();
+    let _env = cache_env(home.path());
+    let (path, conn) = database(home.path(), "antigravity", "persistent");
+    conn.pragma_update(None, "journal_mode", "PERSIST").unwrap();
+    insert(&conn, 1, "second-response", 200);
+    let journal = sqlite_sidecars::sidecar(&path, "-journal");
+    assert!(fs::metadata(&journal).unwrap().len() > 0);
+    assert!(sqlite_sidecars::main_file_is_current(&path));
+
+    let clients = ["antigravity-extension"];
+    assert_eq!(scan(home.path(), &clients).len(), 2);
+    let identity = CacheIdentity::for_client(ClientId::AntigravityExtension);
+    assert!(SourceMessageCache::load().get(identity, &path).is_some());
+
+    // Spilling the page cache syncs the journal and writes the database early.
+    conn.pragma_update(None, "cache_size", 1).unwrap();
+    conn.execute_batch("BEGIN").unwrap();
+    for idx in 2..200 {
+        insert(&conn, idx, &format!("uncommitted-{idx}"), 1);
+    }
+    conn.cache_flush().unwrap();
+    assert!(!sqlite_sidecars::main_file_is_current(&path));
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert!(sqlite_sidecars::main_file_is_current(&path));
 }
 
 #[test]
@@ -1076,4 +1110,89 @@ fn antigravity_database_outranks_a_stale_export() {
         .collect();
     inputs.sort();
     assert_eq!(inputs, [9, 100]);
+}
+
+#[test]
+fn antigravity_unidentified_exports_are_dropped_only_for_the_same_attempt() {
+    const FLASH: &str = "gemini-3-flash-preview";
+    let row = |model: &str, timestamp: i64, key: Option<&str>| {
+        UnifiedMessage::new_with_dedup(
+            "antigravity",
+            model,
+            "google",
+            "session",
+            timestamp,
+            TokenBreakdown {
+                input: 30,
+                ..Default::default()
+            },
+            0.0,
+            key.map(str::to_string),
+        )
+    };
+    let plain = |timestamp| row(FLASH, timestamp, None);
+    let replica = || row(FLASH, 1, Some("orca:gen:session:0:digest"));
+    // Database rows, dated exports, undated exports, and what is left of each.
+    let cases = [
+        (
+            "same attempt",
+            vec![plain(1)],
+            vec![plain(1)],
+            vec![],
+            (0, 0),
+        ),
+        (
+            "two equal attempts",
+            vec![plain(1), plain(1)],
+            vec![plain(1), plain(1)],
+            vec![],
+            (0, 0),
+        ),
+        (
+            "two replicas of one attempt",
+            vec![replica(), replica()],
+            vec![plain(1), plain(1)],
+            vec![],
+            (1, 0),
+        ),
+        (
+            "another model",
+            vec![plain(1)],
+            vec![row("claude-opus-4-6", 1, None)],
+            vec![],
+            (1, 0),
+        ),
+        (
+            "a model only the database could name",
+            vec![plain(1)],
+            vec![row("MODEL_PLACEHOLDER_M1132", 1, None)],
+            vec![],
+            (0, 0),
+        ),
+        (
+            "another generation",
+            vec![plain(1)],
+            vec![plain(2)],
+            vec![],
+            (1, 0),
+        ),
+        (
+            "no time of its own",
+            vec![plain(1)],
+            vec![],
+            vec![plain(9)],
+            (0, 0),
+        ),
+        (
+            "the dated row first",
+            vec![plain(1)],
+            vec![plain(1)],
+            vec![plain(9)],
+            (0, 1),
+        ),
+    ];
+    for (name, database, mut dated, mut undated, left) in cases {
+        drop_unidentified_database_copies(&database, &mut dated, &mut undated);
+        assert_eq!((dated.len(), undated.len()), left, "{name}");
+    }
 }
