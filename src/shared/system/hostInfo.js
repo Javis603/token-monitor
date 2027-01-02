@@ -1,37 +1,85 @@
 // @ts-check
 'use strict';
 
+const { execFile } = require('node:child_process');
 const os = require('node:os');
+const { promisify } = require('node:util');
 const osVersion = require('../osVersion');
+
+const execFileAsync = promisify(execFile);
+
+/** @type {import('../osVersion').ReleaseCommand} */
+const runReleaseCommand = (file, args, options) =>
+  execFileAsync(file, args, { ...options, encoding: 'utf8' });
+
+/** @param {unknown} value @param {number} max */
+function cleanText(value, max) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\r\n]+/g, ' ').trim().slice(0, max).trim();
+}
 
 /**
  * Lightweight, privacy-safe hardware summary for `/api/system` sharing and Fleet display.
- * Reads static CPU/OS details once without spawning subprocesses or waking sleeping GPUs.
- * @param {{ gpu?: () => string | undefined }} [options]
+ * Never runs synchronous subprocesses on the caller's thread and never wakes sleeping GPUs.
+ * @param {{ gpu?: () => string | undefined, system?: () => string | undefined }} [options]
  */
 function createHostInfo(options = {}) {
-  /** @type {{ system?: string, arch?: string, cpu?: string, threads?: number } | undefined} */
-  let cached;
+  /** @type {{ arch?: string, cpu?: string, threads?: number } | undefined} */
+  let staticInfo;
+  /** @type {string | undefined} */
+  let resolvedSystem;
+  let resolvingOs = false;
+
+  function resolveSystemAsync() {
+    if (resolvedSystem !== undefined || resolvingOs) return;
+    if (process.platform === 'darwin') {
+      try {
+        const version = typeof process.getSystemVersion === 'function'
+          ? osVersion.normalizeOsVersion(process.getSystemVersion()) : '';
+        if (version) {
+          resolvedSystem = cleanText('macOS ' + version, 120);
+          return;
+        }
+      } catch {}
+    }
+    resolvingOs = true;
+    /** @type {Promise<string>} */
+    const read = process.platform === 'win32'
+      ? osVersion.readWindowsOsInfo(runReleaseCommand).then(info => [info.name, info.version].filter(Boolean).join(' '))
+      : process.platform === 'linux'
+        ? osVersion.readLinuxOsInfo().then(info => [info.name, info.version].filter(Boolean).join(' '))
+        : process.platform === 'darwin'
+          ? runReleaseCommand('/usr/bin/sw_vers', ['-productVersion'], { timeout: 1000 })
+            .then(({ stdout }) => 'macOS ' + osVersion.normalizeOsVersion(stdout))
+          : Promise.resolve([process.platform, os.release()].filter(Boolean).join(' '));
+    void read.then(
+      text => { resolvedSystem = cleanText(text, 120); },
+      () => { resolvedSystem = cleanText(os.type() + ' ' + os.release(), 120); }
+    ).finally(() => { resolvingOs = false; });
+  }
+
   function base() {
-    if (cached) return cached;
-    const osInfo = osVersion.hostOsInfo();
-    const system = [osInfo.name, osInfo.version].filter(Boolean).join(' ').trim();
+    if (staticInfo) return staticInfo;
     const cpus = os.cpus();
-    const cpu = cpus[0]?.model?.trim();
+    const cpu = cleanText(cpus[0]?.model, 120);
     const threads = cpus.length || undefined;
-    const arch = typeof os.machine === 'function' ? os.machine() : process.arch;
-    cached = {
-      ...(system ? { system } : {}),
+    const arch = cleanText(typeof os.machine === 'function' ? os.machine() : process.arch, 32);
+    staticInfo = {
       ...(arch ? { arch } : {}),
       ...(cpu ? { cpu } : {}),
       ...(threads ? { threads } : {})
     };
-    return cached;
+    return staticInfo;
   }
+
   return () => {
-    const gpu = options.gpu?.()?.trim();
+    const providedSystem = cleanText(options.system?.(), 120);
+    if (!providedSystem) resolveSystemAsync();
+    const system = providedSystem || resolvedSystem || '';
+    const gpu = cleanText(options.gpu?.(), 120);
     const uptime = Math.floor(os.uptime());
     return {
+      ...(system ? { system } : {}),
       ...base(),
       ...(gpu ? { gpu } : {}),
       ...(Number.isFinite(uptime) && uptime >= 0 ? { uptime } : {})

@@ -40,13 +40,15 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const sensors = sensorReader();
   const readDeviceRaw = deviceReader(app, sampler);
   let cachedGpuName: string | undefined;
+  let cachedSystemName: string | undefined;
   const readDevice = async () => {
     const info = await readDeviceRaw();
     const gpu = info?.gpus?.[0]?.name || info?.gpu;
     if (gpu) cachedGpuName = gpu;
+    if (info?.system) cachedSystemName = info.system;
     return info;
   };
-  const readShareInfo = createHostInfo({ gpu: () => cachedGpuName });
+  const readShareInfo = createHostInfo({ gpu: () => cachedGpuName, system: () => cachedSystemName });
   const tables = new WeakMap<object,Awaited<ReturnType<typeof sampler.table>>>();
   const allowed = new Set([dashboard,widget,dock]);
   const activityCache = new WeakMap<ActivityStats, Map<string, { count: number; expiresAt: number }>>();

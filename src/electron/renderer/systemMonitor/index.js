@@ -219,7 +219,7 @@
   const panel = pane && host.createProcessPanel({
     el, button, svg, t, fmt, processName, chartTip, icon, label, metrics,
     selectMetric:(/** @type {string} */ key)=>{ detail=key; },
-    onStateChange:()=>{ paint(); },
+    onStateChange:()=>{ setTimeout(paint,0); },
     readDevice:()=>api.systemRead({deviceInfo:true}),
     focus:(/** @type {SystemReading} */ row)=>focus(detail,row)
   });

@@ -218,9 +218,9 @@ test('process table shows live column totals and full-column heatmap classes wit
   });
   vm.runInContext(source('processPanel.js'),context);
   const panel=context.window.createProcessPanel({
-    el,button:(cls,text,click)=>{const b=el('button',cls,text); b.onclick=click; return b;},
+    el,button:(/** @type {string} */ cls,/** @type {string} */ text,/** @type {() => void} */ click)=>{const b=el('button',cls,text); b.onclick=click; return b;},
     processName:()=>el('span'),t:String,
-    fmt:(k,n)=>n==null?'—':k==='cpu'||k==='gpu'?Math.round(n)+'%':String(n),
+    fmt:(/** @type {string} */ k,/** @type {number|null|undefined} */ n)=>n==null?'—':k==='cpu'||k==='gpu'?Math.round(n)+'%':String(n),
     label:String,
     metrics:{sysCpu:['','cpu','green'],sysGpu:['','gpu','blue'],sysRam:['','ram','purple'],sysDisk:['','read','orange']},
     icon:()=>el('svg'),readDevice:async()=>({gpu:'GPU',uptime:1}),
@@ -302,7 +302,7 @@ test('device info panel updates in place and preserves scrollTop across live pro
   vm.runInContext(source('processPanel.js'),context);
   let stateChanges=0;
   const panel=context.window.createProcessPanel({
-    el,button:(cls,text,click)=>{const b=el('button',cls,text); b.onclick=click; return b;},
+    el,button:(/** @type {string} */ cls,/** @type {string} */ text,/** @type {() => void} */ click)=>{const b=el('button',cls,text); b.onclick=click; return b;},
     processName:()=>el('span'),t:String,fmt:String,label:String,
     metrics:{sysCpu:['','cpu','green'],sysGpu:['','gpu','blue'],sysRam:['','ram','purple'],sysDisk:['','read','orange']},
     icon:()=>el('svg'),readDevice:async()=>({system:'macOS',gpu:'GPU',uptime:3600}),
@@ -358,8 +358,8 @@ test('process rows and inspector members reorder with moveBefore without tearing
   });
   vm.runInContext(source('processPanel.js'),context);
   const panel=context.window.createProcessPanel({
-    el,button:(cls,text,click)=>{const b=el('button',cls,text); b.onclick=click; return b;},
-    svg:(tag,attrs)=>{const n=el(tag); for (const [k,v] of Object.entries(attrs||{})) n.setAttribute(k,v); return n;},
+    el,button:(/** @type {string} */ cls,/** @type {string} */ text,/** @type {() => void} */ click)=>{const b=el('button',cls,text); b.onclick=click; return b;},
+    svg:(/** @type {string} */ tag,/** @type {Record<string,string|number>} */ attrs)=>{const n=el(tag); for (const [k,v] of Object.entries(attrs||{})) n.setAttribute(k,v); return n;},
     processName:()=>el('span'),chartTip(){},t:String,fmt:String,label:String,
     metrics:{sysCpu:['','cpu','green'],sysGpu:['','gpu','blue'],sysRam:['','ram','purple'],sysDisk:['','read','orange']},
     icon:()=>el('svg'),readDevice:async()=>({system:'macOS',gpu:'GPU',uptime:3600}),

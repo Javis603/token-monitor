@@ -443,8 +443,17 @@ system-meter .sm-fleet {
 
 .sm-fleet-matrix .sm-peer-metrics,
 .sm-fleet-matrix .sm-transfers { display:contents; }
-.sm-fleet-matrix .sm-peer-metric .sm-title,
-.sm-fleet-matrix .sm-transfer .sm-title { display:none; }
+@media(min-width:921px) {
+  .sm-fleet-matrix .sm-peer-metric .sm-title,
+  .sm-fleet-matrix .sm-transfer .sm-title {
+    position:absolute;
+    width:1px;
+    height:1px;
+    overflow:hidden;
+    clip-path:inset(50%);
+    white-space:nowrap;
+  }
+}
 
 .sm-peer-metric {
   min-width:0;
@@ -621,6 +630,13 @@ system-meter .sm-fleet {
     gap:5px;
   }
   .sm-fleet-matrix .sm-peer-metric .sm-title svg { width:13px; height:13px; }
+  .sm-fleet-matrix .sm-transfer { width:100%; justify-content:space-between; }
+  .sm-fleet-matrix .sm-transfer .sm-title {
+    font-size:10.5px;
+    font-weight:500;
+    color:var(--readable-muted);
+    margin-inline-end:auto;
+  }
   .sm-fleet-matrix .sm-transfer-group { grid-template-columns:minmax(0,1fr) 44px; }
   .sm-fleet-matrix .sm-transfer-plot { display:block; width:44px; }
 }

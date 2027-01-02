@@ -343,8 +343,8 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     if (!whole && !active) {
       refreshDeviceInfo();
       const key=deviceKey(reading);
-      if (container?.classList.contains('sm-device') && container.dataset.deviceKey===key && updateMeters) {
-        updateMeters();
+      if (container?.classList.contains('sm-device') && container.dataset.deviceKey===key) {
+        updateMeters?.();
         return;
       }
     }
