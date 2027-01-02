@@ -6,6 +6,7 @@ const test = require('node:test');
 
 const { createRecapInvite, normalizeRecapYear, recapSeasonYear } = require('../../src/electron/dashboard/recapInvite.mts');
 const { create, createPicture, visibleTints } = require('../../src/electron/renderer/recapInvite');
+const { shouldShowFirstLaunchOnboarding } = require('../../src/electron/onboardingState.mts');
 const { createWidgetInvites } = require('../../src/electron/widgetInvites.mts');
 const { MESSAGES } = require('../../src/electron/renderer/i18n');
 
@@ -339,6 +340,8 @@ function invitations() {
   return { settings, state, start };
 }
 
+const firstLaunch = /** @type {const} */ ({ show: true, mode: 'first-launch' });
+
 test('the annual dialog and its Later card take priority, without a second dialog on dismissal', async () => {
   const { settings, state, start } = invitations();
   const first = start();
@@ -366,9 +369,10 @@ test('first-launch onboarding defers recap and leaderboard dialogs and cards wit
     state.activeDays = options.activeDays;
     const saved = { ...settings };
     const running = start();
-    running.deferForOnboarding();
+    running.deferForStartupOnboarding(firstLaunch);
 
     assert.equal(await running.due(), null);
+    running.onboardingClosed();
     assert.equal(await running.due(), null);
     assert.deepEqual(settings, saved);
     assert.equal(state.saves, 0);
@@ -379,7 +383,8 @@ test('a new launch or local day after onboarding restores recap priority', async
   for (const restart of [false, true]) {
     const { state, start } = invitations();
     const first = start();
-    first.deferForOnboarding();
+    first.deferForStartupOnboarding(firstLaunch);
+    first.onboardingClosed();
     assert.equal(await first.due(), null);
 
     if (!restart) state.day = '2026-12-25';
@@ -393,16 +398,15 @@ test('a new launch or local day after onboarding restores recap priority', async
   }
 });
 
-test('first-launch onboarding that crosses midnight defers offers on the completion day', async () => {
+test('first-launch onboarding across midnight defers offers until the day after it closes', async () => {
   const { state, start } = invitations();
   const running = start();
-  running.deferForOnboarding();
+  running.deferForStartupOnboarding(firstLaunch);
   assert.equal(await running.due(), null);
 
   state.day = '2026-12-25';
-  const checking = running.due();
-  running.deferForOnboarding();
-  assert.equal(await checking, null);
+  assert.equal(await running.due(), null, 'still open after midnight');
+  running.onboardingClosed();
   assert.equal(await running.due(), null);
   assert.equal(state.saves, 0);
 
@@ -410,10 +414,43 @@ test('first-launch onboarding that crosses midnight defers offers on the complet
   assert.deepEqual(await running.due(), { kind: 'recap', year: '2026', as: 'dialog' });
 });
 
+test('an in-flight invitation check respects first-launch onboarding starting or closing', async () => {
+  for (const close of [false, true]) {
+    const { start } = invitations();
+    const running = start();
+    const checking = running.due();
+
+    running.deferForStartupOnboarding(firstLaunch);
+    if (close) running.onboardingClosed();
+
+    assert.equal(await checking, null);
+  }
+});
+
+test('forced startup replay keeps invitation eligibility while open and after closing', async () => {
+  const { start } = invitations();
+  const running = start();
+  const decision = shouldShowFirstLaunchOnboarding({
+    settings: { onboardingCompleted: true },
+    preExistingArtifacts: [],
+    env: {},
+    argv: ['--onboarding']
+  });
+  assert.equal(decision.show, true);
+  assert.equal(decision.mode, 'replay');
+  const offer = { kind: 'recap', year: '2026', as: 'dialog' };
+
+  running.deferForStartupOnboarding(decision);
+  assert.deepEqual(await running.due(), offer);
+  running.onboardingClosed();
+  assert.deepEqual(await running.due(), offer);
+});
+
 test('the recap still opens manually on the first-launch onboarding day', async () => {
   const { settings, start } = invitations();
   const running = start();
-  running.deferForOnboarding();
+  running.deferForStartupOnboarding(firstLaunch);
+  running.onboardingClosed();
   assert.equal(await running.due(), null);
 
   assert.equal(running.recap.open(), true);
