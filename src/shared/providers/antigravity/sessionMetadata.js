@@ -5,13 +5,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { antigravityDataRoots } = require('./selfSync');
-const { discoverAntigravityAcpPaths } = require('./acpPaths');
+const { discoverAntigravityAcpPaths, inspectAntigravityAcpPaths } = require('./acpPaths');
 const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
+const { normalizeCustomScanPaths } = require('../../customScanPaths');
+const { tokscaleScanClientIds } = require('../../tokscaleClientMapping');
 const { readT3SessionRelationResult } = require('../../t3/sessionMetadata');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const { normalizeSessionContext } = require('../../sessionContext');
 const { cliContextPath, readCliContext } = require('./cliContext');
-const { PLANNER_RESPONSE, resolveConversationDbs } = require('./sessionDetail');
+const { PLANNER_RESPONSE, inspectConversationDbs, resolveConversationDbs } = require('./sessionDetail');
 const { openDb } = require('../../sqliteReadOnly');
 
 // Deferred like cursor: importing this resolver must not emit Node's
@@ -453,6 +455,19 @@ function readConversationTurnEnded(dbPath, sqlite, cache) {
   }
 }
 
+const ANTIGRAVITY_EXTRA_DIR_CLIENT_IDS = new Set(tokscaleScanClientIds('antigravity'));
+
+function hasInheritedAntigravityExtraDir(env) {
+  const raw = env?.TOKSCALE_EXTRA_DIRS;
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  return raw.split(',').some((entry) => {
+    const separator = entry.indexOf(':');
+    if (separator === -1) return false;
+    return ANTIGRAVITY_EXTRA_DIR_CLIENT_IDS.has(entry.slice(0, separator).trim())
+      && Boolean(entry.slice(separator + 1).trim());
+  });
+}
+
 function readUncataloguedTurns(sessionIds, context, sqlite, home, env) {
   const readings = new Map();
   if (typeof sqlite?.DatabaseSync !== 'function') return readings;
@@ -516,7 +531,13 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     if (stamp && cached?.stamp !== stamp) {
       // Keep the last successful rows while revalidating this fingerprint.
       // A failed row is retried; it never becomes a definitive hit or miss.
-      cached = { stamp, summaries: cached?.summaries || new Map(), validatedIds: new Set(), misses: new Set() };
+      cached = {
+        stamp,
+        summaries: cached?.summaries || new Map(),
+        seenNativeIds: cached?.seenNativeIds || new Set(),
+        validatedIds: new Set(),
+        misses: new Set()
+      };
     }
 
     const wanted = new Set([...sessionIds].filter((id) => !cached.validatedIds.has(id) && !cached.misses.has(id)));
@@ -525,6 +546,7 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       if (read) {
         for (const [id, row] of read.summaries) {
           cached.summaries.set(id, row);
+          (cached.seenNativeIds ||= new Set()).add(id);
           cached.validatedIds.add(id);
         }
         for (const id of read.misses) {
@@ -575,6 +597,7 @@ function resolveSessionMetadata(sessionIds, context = {}) {
         catalogTitle: title || null,
         catalogProjectResolved: true,
         catalogTitleSource: dbPath,
+        nativeCatalogBacked: true,
         ...(title ? { title } : {}),
         ...(parentSessionId && parentSessionId !== sessionId ? { parentSessionId } : {}),
         ...(identity || {})
@@ -603,6 +626,10 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     homeDir: home,
     useEnvRoot: !context.deps?.scopedHome
   });
+  const hasCustomAntigravityRoots = !context.deps?.scopedHome && (
+    (normalizeCustomScanPaths(context.deps?.customScanPaths, { platform: context.deps?.platform }).antigravity?.length || 0) > 0
+    || hasInheritedAntigravityExtraDir(env)
+  );
   const cliReadings = readCliContext(sqlite, cliContextPath({ homeDir: home, env }), sessionIds, context.now ?? Date.now());
   for (const sessionId of sessionIds) {
     const key = `antigravity:${sessionId}`;
@@ -610,8 +637,15 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     const anchored = context.deps?.t3Titles?.[key];
     const retained = previous && Object.prototype.hasOwnProperty.call(previous, 'catalogTitle')
       ? previous.catalogTitle : anchored;
+    const previousNativeSource = nativeSourceFor(key);
     const previousT3Store = sourceFor(key)?.t3;
     const hasAnchoredProject = Boolean(context.deps?.catalogProjects?.today?.[key]);
+    const hadNativeCatalog = Boolean(
+      previous?.nativeCatalogBacked
+      || previousNativeSource
+      || hasAnchoredProject
+      || candidates.some((dbPath) => cache.get(dbPath)?.seenNativeIds?.has(sessionId))
+    );
     if (result.get(sessionId)?.catalogTitle === null && unresolved.has(sessionId) && retained
       && !previousT3Store) {
       const meta = result.get(sessionId);
@@ -622,24 +656,30 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       delete meta.projectId;
       delete meta.projectLabel;
     }
+    let deletedCatalogSession = false;
     if (!result.has(sessionId)) {
       // A successful missing-row query can revoke a persisted override even
       // on a cold cache. Check all candidate stores before deciding absence.
       const confirmedMissing = !unresolved.has(sessionId) && candidates.some((dbPath) => cache.get(dbPath)?.misses.has(sessionId));
       const knownSummary = candidates.some((dbPath) => cache.get(dbPath)?.summaries.has(sessionId));
-      if (confirmedMissing && (retained !== undefined || hasAnchoredProject || knownSummary)) {
+      if (confirmedMissing && (retained !== undefined || hasAnchoredProject || knownSummary || hadNativeCatalog)) {
         for (const dbPath of candidates) {
           const cached = cache.get(dbPath);
           if (cached?.misses.has(sessionId)) cached.summaries.set(sessionId, null);
         }
-        result.set(sessionId, { catalogOnly: true, catalogTitle: null, catalogProjectResolved: true });
+        result.set(sessionId, {
+          catalogOnly: true,
+          catalogTitle: null,
+          catalogProjectResolved: true,
+          ...(hadNativeCatalog ? { nativeCatalogBacked: true } : {})
+        });
+        deletedCatalogSession = hadNativeCatalog;
       } else if (typeof retained === 'string' && retained && !previousT3Store) {
         result.set(sessionId, { catalogOnly: true, catalogTitle: retained, title: retained });
       } else if (retained === null) result.set(sessionId, { catalogOnly: true, catalogTitle: null });
       else if (hasAnchoredProject) result.set(sessionId, { catalogOnly: true });
     }
     const nativeMeta = result.get(sessionId);
-    const previousNativeSource = nativeSourceFor(key);
     if (nativeMeta && previousNativeSource && unresolvedNativeSources.has(sessionId) && !nativeMeta.projectId
       && nativeMeta.catalogTitleSource !== previousNativeSource) {
       delete nativeMeta.catalogProjectResolved;
@@ -676,12 +716,36 @@ function resolveSessionMetadata(sessionIds, context = {}) {
         ...(contextReading || { contextTokens: 0, contextWindow: 0 })
       });
     }
+    const t3OwnerAbsent = !match
+      && !ambiguous?.has(key)
+      && !retainT3Title
+      && t3Status === 'complete'
+      && (!previousT3Store || (ownershipComplete && completedStores?.has(previousT3Store)));
     const turn = turns.get(sessionId);
     if (turn && !result.has(sessionId)) result.set(sessionId, { catalogOnly: true });
     const meta = result.get(sessionId);
     if (meta && turn) {
       meta.turnEnded = turn.turnEnded;
       if (turn.inputAt) meta.lastUsedAt = new Date(turn.inputAt).toISOString();
+    } else if (meta && deletedCatalogSession && t3OwnerAbsent && !hasCustomAntigravityRoots) {
+      const acpCheck = inspectAntigravityAcpPaths({ homeDir: home, env });
+      const dbCheck = inspectConversationDbs(sessionId, home, env, context.deps?.antigravityAcpPaths ?? acpCheck.paths);
+      if (!acpCheck.lookupFailed && !dbCheck.lookupFailed && dbCheck.files.length === 0) {
+        // A conversation previously backed by a native catalog store that is now
+        // confirmed absent from every readable catalog, unowned by T3, and has no
+        // local conversation DB copy has been deleted; do not leave it falling
+        // back to the 10-minute running window.
+        meta.turnEnded = true;
+        meta.turnEndedInferred = true;
+      } else if (previous?.turnEndedInferred) {
+        // Deletion evidence no longer holds (e.g. a conversation DB reappeared
+        // unreadable), so revoke the earlier inferred completion.
+        meta.turnEnded = null;
+      }
+    } else if (previous?.turnEndedInferred) {
+      const target = meta || { catalogOnly: true };
+      target.turnEnded = null;
+      if (!meta) result.set(sessionId, target);
     }
     if (meta && previous && Object.prototype.hasOwnProperty.call(previous, 'titleFallback')) meta.titleFallback = previous.titleFallback;
     if (meta?.catalogTitle !== null) continue;

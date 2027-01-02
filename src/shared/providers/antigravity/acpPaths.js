@@ -113,12 +113,18 @@ function profileOnlyAcpPaths(dirs, options) {
     }));
 }
 
-/** @param {AcpOptions} [options] */
-function discoverAntigravityAcpPaths(options = {}) {
+/** @param {AcpOptions} [options] @returns {{ paths: string[], lookupFailed: boolean }} */
+function inspectAntigravityAcpPaths(options = {}) {
   const layouts = acpLayouts(options);
   /** @type {string[]} */
   const paths = [];
   const seen = new Set();
+  let lookupFailed = false;
+  /** @param {unknown} error */
+  const recordLookupError = (error) => {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : '';
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') lookupFailed = true;
+  };
   /** @param {string} dir */
   const pushExisting = (dir) => {
     try {
@@ -126,8 +132,9 @@ function discoverAntigravityAcpPaths(options = {}) {
       const canonical = fs.realpathSync(dir);
       if (!seen.has(canonical)) paths.push(dir);
       seen.add(canonical);
-    } catch (_) {
+    } catch (error) {
       // A profile can disappear or become inaccessible during discovery.
+      recordLookupError(error);
     }
   };
   for (const dir of directAcpDirs(options)) pushExisting(dir);
@@ -136,17 +143,24 @@ function discoverAntigravityAcpPaths(options = {}) {
       for (const profile of fs.readdirSync(root).sort()) {
         pushExisting(path.join(root, profile, ...suffix));
       }
-    } catch (_) {
+    } catch (error) {
       // ACP may never have been used in this application.
+      recordLookupError(error);
     }
   }
-  return paths;
+  return { paths, lookupFailed };
+}
+
+/** @param {AcpOptions} [options] */
+function discoverAntigravityAcpPaths(options = {}) {
+  return inspectAntigravityAcpPaths(options).paths;
 }
 
 module.exports = {
   ANTIGRAVITY_ACP_SOURCE_ID,
   ORCA_ANTIGRAVITY_SESSION_CONTAINERS,
   discoverAntigravityAcpPaths,
+  inspectAntigravityAcpPaths,
   discoverOrcaOpenCodeDataDirs,
   orcaUserDataDirs,
   profileOnlyAcpPaths
