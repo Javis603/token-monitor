@@ -4839,7 +4839,7 @@ function dismissLimitsHistory() {
   window.tokenMonitor.limits.closeHistory(requestId);
 }
 document.addEventListener('pointerdown', event => {
-  if ((limitsHistoryOpen || pendingLimitsHistoryOpen) && !event.target.closest('[data-limit-history]')) dismissLimitsHistory();
+  if (hasActiveOrPendingLimitsHistory() && !event.target.closest('[data-limit-history]')) dismissLimitsHistory();
 }, true);
 window.tokenMonitor?.limits?.onHistoryState?.((open, key) => {
   limitsHistoryOpen = open === true;
@@ -4849,7 +4849,7 @@ window.tokenMonitor?.limits?.onHistoryState?.((open, key) => {
   }
 });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !(limitsHistoryOpen || pendingLimitsHistoryOpen)) return;
+  if (event.key !== 'Escape' || !hasActiveOrPendingLimitsHistory()) return;
   event.preventDefault();
   dismissLimitsHistory();
 }, true);
@@ -5360,15 +5360,29 @@ function renderLimits() {
   nodes.forEach((node, index) => { node.dataset.key = rows[index].id; });
   rememberLimitRowShapes(nodes);
   rendererDom.reconcileChildren(els.limitsPanel, nodes);
-  if (hasActiveOrPendingLimitsHistory()) {
-    const activeKey = limitsHistoryActiveKey || pendingLimitsHistoryOpenKey || pendingLimitsHistoryHover?.key || '';
-    if (activeKey) {
-      const stillPresent = Array.from(els.limitsPanel.querySelectorAll('[data-limit-history]'))
-        .some(row => row.dataset.limitHistory === activeKey);
-      if (!stillPresent) dismissLimitsHistory();
-    }
-  }
   animateLimitResets(resetMotionSnapshot);
+  if (hasActiveOrPendingLimitsHistory()) {
+    const present = new Set(Array.from(els.limitsPanel.querySelectorAll('[data-limit-history]'), row => row.dataset.limitHistory));
+    const activeGone = Boolean(limitsHistoryActiveKey && !present.has(limitsHistoryActiveKey));
+    const pendingOpenGone = Boolean(pendingLimitsHistoryOpenKey && !present.has(pendingLimitsHistoryOpenKey));
+    const pendingHoverGone = Boolean(pendingLimitsHistoryHover?.key && !present.has(pendingLimitsHistoryHover.key));
+    const hasSurvivingPending = Boolean(
+      (pendingLimitsHistoryOpen && !pendingOpenGone)
+      || (pendingLimitsHistoryHover && !pendingHoverGone)
+    );
+    if (pendingOpenGone && pendingLimitsHistoryOpen) {
+      const requestId = pendingLimitsHistoryOpen;
+      pendingLimitsHistoryOpen = null;
+      pendingLimitsHistoryOpenKey = '';
+      if (activeGone && !pendingLimitsHistoryHover) dismissLimitsHistory();
+      else window.tokenMonitor.limits.closeHistory(requestId);
+    }
+    if (pendingHoverGone) {
+      pendingLimitsHistoryHover = null;
+      if (!limitsHistoryOpen && !pendingLimitsHistoryOpen) dismissLimitsHistory();
+    }
+    if (activeGone && !hasSurvivingPending) dismissLimitsHistory();
+  }
 }
 
 function serviceStatusLabel(status) {
@@ -16317,6 +16331,7 @@ els.settingsButton.addEventListener('click', (event) => {
   if (settingsOpen) {
     if (state.viewSwitcherOpen) setViewSwitcherOpen(false);
     hideHomeTrendTooltip();
+    if (hasActiveOrPendingLimitsHistory()) dismissLimitsHistory();
     resetMainViewSettings();
     syncSettingsForm();
   } else {

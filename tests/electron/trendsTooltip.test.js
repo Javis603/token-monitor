@@ -343,6 +343,8 @@ test('opening Settings dismisses focused Home trend details before refreshing th
   context.els.settingsPanel = new Element();
   context.els.shell = new Element();
   context.syncPluginLimitsDemand = () => {};
+  context.hasActiveOrPendingLimitsHistory = () => false;
+  context.dismissLimitsHistory = () => {};
   context.syncSettingsForm = () => assert.equal(tooltip.dataset.visible, 'false');
   context.ensureServiceStatusTicker = () => {};
   context.requestAnimationFrame = callback => callback();
@@ -431,6 +433,8 @@ test('unavailable period hides a visible Home trend tooltip with the panel', () 
     sessionSearchHost: panel()
   };
   context.renderSessionPager = () => {};
+  context.hasActiveOrPendingLimitsHistory = () => false;
+  context.dismissLimitsHistory = () => {};
   vm.runInNewContext(hidePeriodContent, context);
   context.hidePeriodContentForMessage('Loading');
   assert.equal(tooltip.dataset.visible, 'false');

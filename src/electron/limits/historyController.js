@@ -215,7 +215,7 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     }
     if (visible && !activated) timer = setTimer(() => {
       timer = null;
-      if (!visible || activated || ownerHovered || panelHovered) return;
+      if (!visible || activated) return;
       const point = screen.getCursorScreenPoint();
       // On Linux (Wayland/XWayland), once the pointer leaves onto the desktop
       // or a native Wayland window, getCursorScreenPoint() stops updating and
@@ -223,8 +223,10 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
       // Neither the owner row nor the preview window has received pointerenter
       // since leave, so a stale Linux cursor coordinate must not pin it open.
       if (platform === 'linux') {
-        const staleLinuxCursor = samePoint(point, leavePoint) || (point && point.x === 0 && point.y === 0);
-        if (!staleLinuxCursor && crossingGap(point) && gapRetries < MAX_GAP_RETRIES) {
+        if (ownerHovered || panelHovered) return;
+        const gap = crossingGap(point);
+        const staleLinuxCursor = (samePoint(point, leavePoint) && !gap) || (point && point.x === 0 && point.y === 0);
+        if (!staleLinuxCursor && gap && gapRetries < MAX_GAP_RETRIES) {
           gapRetries += 1;
           return leave(true);
         }
@@ -384,7 +386,6 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
       }
       if (event.sender === win?.webContents) {
         panelHovered = false;
-        ownerHovered = false;
         leave();
       } else if (event.sender === owner?.webContents && leavingKey === key) {
         ownerHovered = false;

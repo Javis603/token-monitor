@@ -2830,6 +2830,8 @@ test('main limits cache reuses unchanged data and repaints when token units chan
     captureLimitResetMotion: () => null,
     animateCachedLimitBarsFromZero() {},
     animateLimitResets() {},
+    hasActiveOrPendingLimitsHistory: () => false,
+    dismissLimitsHistory() {},
     limitProviderColor: () => '#0866FF',
     rendererDom: { reconcileChildren: (node, nodes) => node.replaceChildren(...nodes) },
     renderLimitProviderSolo: () => ({ dataset: {} }),

@@ -158,15 +158,37 @@ test('crossingGap retries are bounded on both Linux and non-Linux platforms inst
   }
 });
 
+test('Linux delayed panel leave preserves owner hover when returning to the source row', async t => {
+  const f = linuxPreviewFixture(t, { platform: 'linux' });
+  await f.open('a');
+  f.fromPanel('enter');
+  // Returning from preview to source row: owner enter arrives before delayed panel leave.
+  f.fromOwner('enter', 'a');
+  f.fromPanel('leave');
+  f.fire();
+  assert.equal(f.shown(), true, 'owner hover must keep preview open after delayed panel leave');
+});
+
+test('Linux keeps bounded gap retries even when leavePoint is already inside crossingGap', async t => {
+  const f = linuxPreviewFixture(t, { platform: 'linux' });
+  await f.open('a');
+  f.pointer = { x: 404, y: 200 };
+  f.fromOwner('leave', 'a');
+  f.fire();
+  assert.equal(f.shown(), true, 'unchanged cursor inside crossingGap must still retry');
+  assert.ok(f.timer);
+});
+
 test('renderer app.js dismisses limits history on panel scroll, view change, settings open and row removal', () => {
   const appSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
   assert.match(appSource, /els\.limitsPanel\?\.addEventListener\('scroll',\s*\(\)\s*=>\s*\{\s*if \(hasActiveOrPendingLimitsHistory\(\)\) dismissLimitsHistory\(\);/s);
   assert.match(appSource, /if \(state\.breakdown !== 'limits' && hasActiveOrPendingLimitsHistory\(\)\) dismissLimitsHistory\(\);/);
   assert.match(appSource, /function openSettingsPanel\(section\)[\s\S]*?if \(hasActiveOrPendingLimitsHistory\(\)\) dismissLimitsHistory\(\);/);
+  assert.match(appSource, /els\.settingsButton\.addEventListener\('click',[\s\S]*?if \(hasActiveOrPendingLimitsHistory\(\)\) dismissLimitsHistory\(\);/);
   assert.match(appSource, /function hidePeriodContentForMessage\(message\)[\s\S]*?if \(hasActiveOrPendingLimitsHistory\(\)\) dismissLimitsHistory\(\);/);
   assert.match(appSource, /rendererDom\.reconcileChildren\(els\.limitsPanel, \[\]\);\s*if \(hasActiveOrPendingLimitsHistory\(\)\) dismissLimitsHistory\(\);/s);
-  assert.match(appSource, /rendererDom\.reconcileChildren\(els\.limitsPanel, nodes\);\s*if \(hasActiveOrPendingLimitsHistory\(\)\)/s);
+  assert.match(appSource, /rendererDom\.reconcileChildren\(els\.limitsPanel, nodes\);\s*animateLimitResets\(resetMotionSnapshot\);\s*if \(hasActiveOrPendingLimitsHistory\(\)\)/s);
 
   const viewSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/limits/windowsView.js'), 'utf8');
-  assert.match(viewSource, /if \(!interactive && rect\.width <= 0 && rect\.height <= 0\) return;/);
+  assert.match(viewSource, /if \(!interactive && \(rect\.width <= 0 \|\| rect\.height <= 0\)\) return;/);
 });
