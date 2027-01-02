@@ -1,0 +1,334 @@
+import CoreText
+import SwiftUI
+import Testing
+import WidgetKit
+@testable import TokenMonitor
+
+@MainActor
+struct WidgetLayoutRenderTests {
+    private typealias Snapshot = TokenMonitorSharedPayload.Snapshot
+
+    private func entry(
+        content: String = "overview",
+        snapshot: Snapshot? = TokenMonitorWidgetEntry.placeholderSnapshot,
+        preferences: TokenMonitorSharedPayload.Preferences = .default,
+        providerID: String? = nil
+    ) -> TokenMonitorWidgetEntry {
+        TokenMonitorWidgetEntry(
+            date: .now,
+            snapshot: snapshot,
+            preferences: preferences,
+            content: content,
+            period: "today",
+            providerID: providerID,
+            showsCost: true,
+            showsUpdateTime: true,
+            ink: .recommended
+        )
+    }
+
+    private func staleEntry(content: String) -> TokenMonitorWidgetEntry {
+        // Age every timestamp past the freshness interval; limits staleness
+        // keys off each limit's own updatedAt, usage off the snapshot's.
+        let past = Date.now.addingTimeInterval(-3_600)
+        let base = TokenMonitorWidgetEntry.placeholderSnapshot
+        typealias Limit = TokenMonitorSharedPayload.Limit
+        let staleLimits = base.limits.map { limit in
+            Limit(
+                id: limit.id,
+                providerID: limit.providerID,
+                planLabel: limit.planLabel,
+                updatedAt: past,
+                windows: limit.windows
+            )
+        }
+        let snapshot = Snapshot(
+            updatedAt: past,
+            today: base.today,
+            month: base.month,
+            allTime: base.allTime,
+            limits: staleLimits,
+            activity: base.activity
+        )
+        return entry(content: content, snapshot: snapshot)
+    }
+
+    private let families: [(family: WidgetFamily, size: CGSize)] = [
+        (.systemSmall, CGSize(width: 170, height: 170)),
+        (.systemMedium, CGSize(width: 364, height: 170)),
+        (.systemLarge, CGSize(width: 364, height: 382)),
+        (.accessoryRectangular, CGSize(width: 184, height: 84)),
+        (.accessoryCircular, CGSize(width: 80, height: 80)),
+        (.accessoryInline, CGSize(width: 340, height: 40))
+    ]
+
+    private func render(
+        entry: TokenMonitorWidgetEntry,
+        family: WidgetFamily,
+        size: CGSize,
+        dark: Bool
+    ) -> UIImage? {
+        let content = TokenMonitorWidgetView(
+            entry: entry,
+            surface: .solid,
+            family: family
+        )
+        .padding(16)
+        .frame(width: size.width, height: size.height)
+        .background(.background)
+        .environment(\.colorScheme, dark ? .dark : .light)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 3
+        renderer.proposedSize = .init(size)
+        return renderer.uiImage
+    }
+
+    private func check(_ entry: TokenMonitorWidgetEntry, family: WidgetFamily, size: CGSize) {
+        for dark in [false, true] {
+            let image = render(entry: entry, family: family, size: size, dark: dark)
+            #expect(image?.size == size, "\(entry.content) \(family) \(dark ? "dark" : "light")")
+        }
+    }
+
+    @Test func everyContentAndFamilyRenders() {
+        for content in ["overview", "limits", "activity"] {
+            let entry = entry(content: content)
+            for (family, size) in families {
+                check(entry, family: family, size: size)
+            }
+        }
+    }
+
+    @Test func sessionMetadataRendersAtPhoneAndAccessibilitySizes() throws {
+        let sessions = try JSONDecoder().decode([String: SessionUsage].self, from: Data(#"{"codex:main":{"client":"codex","sessionId":"main","title":"Inspect the latest Hub stream","models":{"gpt-6.1":400},"totalTokens":400,"costUsd":0.01,"reasoningEffort":"xhigh","lastUsedAt":"2026-10-28T00:00:00Z"},"codex:child":{"client":"codex","sessionId":"child","parentSessionId":"main","models":{"gpt-6.1":100},"totalTokens":100,"costUsd":0.01,"reasoningEffort":"low","lastUsedAt":"2026-10-27T23:59:00Z"},"claude:solo":{"client":"claude","sessionId":"solo","models":{"claude-opus":300},"totalTokens":300,"costUsd":0.01,"reasoningEffort":"high","lastUsedAt":"2026-10-27T23:00:00Z"},"senpi:a":{"client":"senpi","sessionId":"a","models":{"gpt-6.1":200},"totalTokens":200,"costUsd":0.01}}"#.utf8))
+        let now = try #require(Date.hubTimestamp(from: "2026-10-28T00:20:00Z"))
+        let entries = SessionListEntry.rows(sessions, now: now)
+        #expect(entries.first?.session?.displayReasoningEffort == "xhigh")
+        let suite = "SessionMetadataRender-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = AppPreferences(defaults: defaults, snapshotStore: .init(fileURL: nil))
+        for accessibility in [false, true] {
+            for dark in [false, true] {
+                let content = VStack(alignment: .leading, spacing: 20) {
+                    ForEach(entries) { entry in
+                        SessionRow(entry: entry, maximum: 500, now: now)
+                        SessionRow(entry: entry, now: now, style: .overview)
+                    }
+                }
+                .padding(20).frame(width: 350).background(.background)
+                .environment(preferences)
+                .environment(\.dynamicTypeSize, accessibility ? .accessibility2 : .large)
+                .environment(\.colorScheme, dark ? .dark : .light)
+                let renderer = ImageRenderer(content: content)
+                renderer.scale = 3
+                let image = try #require(renderer.uiImage)
+                #expect(image.size.width == 350)
+            }
+        }
+    }
+
+    @Test func untitledGroupIdentityWrapsWithAccessibilityText() throws {
+        let sessions = try JSONDecoder().decode([String: SessionUsage].self, from: Data(#"{"codex:main":{"client":"codex","sessionId":"main","t3ThreadId":"thread","models":{"gpt-6.1":400},"totalTokens":400,"costUsd":0.01,"reasoningEffort":"xhigh","lastUsedAt":"2026-10-28T00:00:00Z"},"codex:continuation":{"client":"codex","sessionId":"continuation","t3ThreadId":"thread","models":{"gpt-6.1":100},"totalTokens":100,"costUsd":0.01,"reasoningEffort":"low","lastUsedAt":"2026-10-27T23:59:00Z"}}"#.utf8))
+        let now = try #require(Date.hubTimestamp(from: "2026-10-28T00:20:00Z"))
+        let entry = try #require(SessionListEntry.rows(sessions, now: now).first)
+        #expect(entry.isSessionGroup)
+        #expect(entry.subagentCount == 0)
+        #expect(entry.session?.displayTitle == nil)
+        #expect(entry.session?.displayReasoningEffort == "xhigh")
+        let suite = "UntitledGroupRender-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = AppPreferences(defaults: defaults, snapshotStore: .init(fileURL: nil))
+        var heights: [CGFloat] = []
+        for width in [350.0, 900.0] {
+            let content = SessionRow(entry: entry, maximum: 500, now: now)
+                .padding(20).frame(width: width).background(.background)
+                .environment(preferences)
+                .environment(\.dynamicTypeSize, .accessibility2)
+                .environment(\.locale, Locale(identifier: "en_US"))
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = 3
+            let image = try #require(renderer.uiImage)
+            heights.append(image.size.height)
+        }
+        // The identity needs more lines on a phone; all other content fits at
+        // either width. A one-line truncated header incorrectly has equal heights.
+        #expect(heights[0] > heights[1])
+    }
+
+    @Test func emptySnapshotAndStaleVariantsRender() {
+        let size = CGSize(width: 170, height: 170)
+        for content in ["overview", "limits", "activity"] {
+            check(entry(content: content, snapshot: nil), family: .systemSmall, size: size)
+            check(staleEntry(content: content), family: .systemSmall, size: size)
+        }
+    }
+
+    @Test func alternateLayoutsAndBoundaryQuotasRender() {
+        for layout in ["columns", "rows"] {
+            var preferences = TokenMonitorSharedPayload.Preferences.default
+            preferences.widgetLimitLayout = layout
+            preferences.languageCode = "zh-TW"
+            let base = TokenMonitorWidgetEntry.placeholderSnapshot
+            let limit = TokenMonitorSharedPayload.Limit(
+                id: "claude", providerID: "claude", planLabel: "Pro",
+                updatedAt: .now,
+                windows: [0.0, 100.0].enumerated().map { index, value in
+                    .init(id: "\(index)", label: index == 0 ? "Session" : "Weekly",
+                          remainingPercent: value, amount: nil, currency: nil,
+                          resetAt: Date.now.addingTimeInterval(7200))
+                }
+            )
+            let snapshot = Snapshot(updatedAt: .now, today: base.today, month: base.month,
+                                    allTime: base.allTime, limits: [limit], activity: base.activity)
+            for (family, size) in families.prefix(3) {
+                check(entry(content: "limits", snapshot: snapshot, preferences: preferences),
+                      family: family, size: size)
+            }
+        }
+        var preferences = TokenMonitorSharedPayload.Preferences.default
+        preferences.widgetActivityLayout = "summary"
+        preferences.languageCode = "zh-TW"
+        check(entry(content: "activity", preferences: preferences),
+              family: .systemMedium, size: CGSize(width: 364, height: 170))
+    }
+
+    @Test func desktopAccountsAndSingleWindowFillEachFamily() {
+        let base = TokenMonitorWidgetEntry.placeholderSnapshot
+        let now = Date.now
+        typealias Limit = TokenMonitorSharedPayload.Limit
+        typealias Window = TokenMonitorSharedPayload.LimitWindow
+        func window(_ label: String, _ percent: Double, hours: Double) -> Window {
+            .init(id: label.lowercased(), label: label, remainingPercent: percent,
+                  amount: nil, currency: nil, resetAt: now.addingTimeInterval(hours * 3600))
+        }
+        let limits: [Limit] = [
+            .init(id: "claude-pro", providerID: "claude", planLabel: "Pro",
+                  updatedAt: now.addingTimeInterval(-180),
+                  windows: [window("Session", 0, hours: 0.4), window("Weekly", 93, hours: 159)]),
+            .init(id: "codex-pro", providerID: "codex", planLabel: "Pro",
+                  updatedAt: now.addingTimeInterval(-120), windows: [window("Weekly", 28, hours: 131)],
+                  maskedAccountLabel: "j***3@example.com"),
+            .init(id: "codex-free", providerID: "codex", planLabel: "Free",
+                  updatedAt: now.addingTimeInterval(-120), windows: [window("Monthly", 100, hours: 615)],
+                  maskedAccountLabel: "l***3@example.com"),
+            .init(id: "codex-plus", providerID: "codex", planLabel: "Plus",
+                  updatedAt: now.addingTimeInterval(-120),
+                  windows: [window("Session", 31, hours: 0.4), window("Weekly", 73, hours: 131)],
+                  maskedAccountLabel: "l***8@example.com")
+        ]
+        func snapshot(_ values: [Limit]) -> Snapshot {
+            .init(updatedAt: now, today: base.today, month: base.month, allTime: base.allTime,
+                  limits: values, activity: base.activity)
+        }
+        var preferences = TokenMonitorSharedPayload.Preferences.default
+        preferences.languageCode = "zh-TW"
+        for (family, size) in families.prefix(3) {
+            check(entry(content: "limits", snapshot: snapshot(limits), preferences: preferences),
+                  family: family, size: size)
+            check(entry(content: "limits", snapshot: snapshot(limits), preferences: preferences, providerID: "codex"),
+                  family: family, size: size)
+            check(entry(content: "limits", snapshot: snapshot([limits[1]]), preferences: preferences),
+                  family: family, size: size)
+        }
+        for width in [158.0, 164, 180] {
+            check(entry(content: "limits", snapshot: snapshot([limits[0]]), preferences: preferences),
+                  family: .systemSmall,
+                  size: CGSize(width: width, height: width))
+        }
+    }
+}
+
+extension WidgetLayoutRenderTests {
+    @Test func compactActivityIncludesEveryToolInsideItsBounds() throws {
+        let clients = ["claude", "codex", "hermes"]
+        for count in 1...3 {
+            let group = ActivityAgentIcons(agents: .init(running: count, clients: Array(clients.prefix(count))))
+                .environment(\.colorScheme, .dark)
+            let renderer = ImageRenderer(content: group)
+            renderer.scale = 3
+            let image = try #require(renderer.uiImage)
+            #expect(image.size.width == 21 + CGFloat(count - 1) * 12)
+            // The leading circle must start inside the captured region.
+            let raster = try #require(image.cgImage)
+            let edge = try #require(raster.cropping(to: CGRect(x: 0, y: 28, width: 3, height: 6)))
+            let pixel = try #require(edge.dataProvider?.data) as Data
+            #expect(pixel.contains { $0 != 0 })
+        }
+    }
+
+    @Test func sessionActivityRendersWorkWaitingAndStaleStates() throws {
+        var preferences = TokenMonitorSharedPayload.Preferences.default
+        preferences.showSessionNames = true
+        for scenario in ["single", "active", "waiting", "mixed", "stale"] {
+            let waiting = ["waiting", "mixed"].contains(scenario)
+            let running = scenario == "single" ? 1 : scenario == "waiting" ? 0 : 7
+            let rows = (0..<min(5, running + (waiting ? 1 : 0))).map { index in
+                ActivityState.Row(client: index == 0 ? "codex" : "claude", waiting: waiting && index == 0,
+                                  title: index == 1 ? "Check the dashboard layout for very long titles" : "整理主頁佈局",
+                                  project: "Token Monitor")
+            }
+            let state = ActivityState(updatedAt: .now, agents: .init(running: running, clients: ["codex", "claude"],
+                                      waiting: waiting ? 1 : nil, rows: rows))
+            let context = ActivityContext(state: state, preferences: preferences, isStale: scenario == "stale")
+            if scenario == "mixed" {
+                for typeSize in DynamicTypeSize.allCases {
+                    let lock = ActivityLockScreenView(context: context)
+                        .frame(width: 330)
+                        .environment(\.dynamicTypeSize, typeSize)
+                    let size = try #require(ImageRenderer(content: lock).uiImage).size
+                    #expect(size.height <= 160, "Lock Screen height at \(typeSize) was \(size.height)")
+                }
+            }
+            let view = VStack(spacing: 24) {
+                HStack {
+                    ActivityAgentIcons(agents: context.agents)
+                    Spacer().frame(width: 96)
+                    ActivityWorkStatus(agents: context.agents, updatedAt: state.updatedAt, isStale: context.isStale)
+                }.padding(12).background(.black, in: Capsule())
+                ActivityExpandedPreview(context: context)
+                ActivityLockScreenView(context: context)
+            }.padding(16).frame(width: 360).environment(\.colorScheme, .dark).background(.black)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 3
+            #expect(renderer.uiImage?.size.width == 360, "Session activity: \(scenario)")
+        }
+    }
+
+    @Test func hundredthsProduceOneDistinctWaveFramePerPair() throws {
+        let font = CTFontCreateWithName("TokenMonitorActivityWaveSmooth" as CFString, 20, nil)
+        var glyphs = Set<CGGlyph>()
+        for frame in 0..<100 {
+            let text = String(format: "%02d", frame)
+            let value = NSAttributedString(string: text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font
+            ])
+            let line = CTLineCreateWithAttributedString(value)
+            #expect(CTLineGetGlyphCount(line) == 1)
+            #expect(abs(CTLineGetTypographicBounds(line, nil, nil, nil) - 25) < 0.001)
+            let runs = CTLineGetGlyphRuns(line) as! [CTRun]
+            let run = try #require(runs.first)
+            var glyph: CGGlyph = 0
+            CTRunGetGlyphs(run, CFRange(location: 0, length: 1), &glyph)
+            glyphs.insert(glyph)
+        }
+        #expect(glyphs.count == 100)
+    }
+
+    @Test func notchWaveSymbolAndMotionFallbacks() throws {
+        let symbol = try #require(UIImage(named: "ActivityWave"))
+        #expect(symbol.isSymbolImage)
+        let font = try #require(UIFont(name: "TokenMonitorActivityWaveSmooth", size: 20))
+        #expect(font.fontName == "TokenMonitorActivityWaveSmooth")
+        for stale in [false, true] {
+            let view = ActivityWaveform(updatedAt: .now.addingTimeInterval(-5), isStale: stale, tint: ActivityPalette.quotaTint("codex"))
+                .padding(20).background(.black)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 3
+            let image = try #require(renderer.uiImage)
+            let bytes = try #require(image.cgImage?.dataProvider?.data) as Data
+            #expect(bytes.contains { $0 > 0 && $0 < 255 })
+        }
+    }
+}
