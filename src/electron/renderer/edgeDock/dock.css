@@ -1155,14 +1155,21 @@ html.edge-dock-reduced-motion .edge-dock-root * {
 }
 .edge-dock-session-family > summary:hover .edge-dock-session-title,
 .edge-dock-session-family > summary:focus-visible .edge-dock-session-title,
-.edge-dock-session-family[open] > summary .edge-dock-session-title {
+.edge-dock-session-family[open]:not([data-folding="true"]) > summary .edge-dock-session-title {
   color: var(--text);
   text-decoration-color: currentColor;
 }
 /* A family participates in its outer list's scrolling. A second scroller
-   inside details traps wheel gestures once the card hits the work-area cap. */
-.edge-dock-session-family > .edge-dock-sessions { padding: 8px 0 0 16px; }
-.edge-dock-session-family .edge-dock-session-list { overflow: visible; }
+   inside details traps wheel gestures once the card hits the work-area cap.
+   Keep padding on the inner list so height animation reaches zero cleanly. */
+.edge-dock-session-family > .edge-dock-sessions {
+  padding: 0;
+  overflow: hidden;
+}
+.edge-dock-session-family > .edge-dock-sessions > .edge-dock-session-list {
+  padding: 8px 0 0 16px;
+  overflow: visible;
+}
 
 /* Plugin cells read like the usage readouts: a caption over one value, both
    supplied by the plugin's compact view and painted in place on each push. */

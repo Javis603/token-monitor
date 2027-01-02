@@ -560,6 +560,279 @@ function historyRow(card, key) {
   return [...card.querySelectorAll('[data-limit-history]')].find(row => row.dataset.limitHistory === key);
 }
 
+// In-card transitions (view switches like Tools/Models or Compact/Detailed, and
+// session subagent family expand/collapse) follow the card's own spring, crossfade
+// and disclosure rhythm rather than snapping the frame or popping rows in place.
+const VIEW_BODY_SELECTOR = '.edge-dock-clients, system-meter';
+const VIEW_FADE = { duration: 160, easing: 'ease-in-out', fill: 'both' };
+
+const cardInnerMotion = surface === 'bubble' ? (() => {
+  const familyMotions = new Set();
+  let viewMotion = null;
+  let anchored = false;
+  let pendingAnimate = false;
+
+  const familyByKey = (card, key) => [...card.querySelectorAll('details.edge-dock-session-family[data-key]')]
+    .find(node => node.dataset.key === key);
+  const liveFamilyBody = (family) => [...family.children]
+    .find(child => child.classList?.contains('edge-dock-sessions') && child.getAttribute('aria-hidden') !== 'true');
+
+  function clearView() {
+    const motion = viewMotion;
+    viewMotion = null;
+    if (!motion) return;
+    motion.incoming?.cancel();
+    motion.outgoing?.cancel();
+    motion.ghost?.remove();
+  }
+
+  function clearFamilies() {
+    for (const motion of familyMotions) {
+      motion.animation.cancel();
+      if (motion.ghost) {
+        motion.node.remove();
+        if (motion.family) {
+          delete motion.family.dataset.folding;
+          if (!expandedSessionGroups.has(sessionGroupExpansionKey(motion.key))) motion.family.open = false;
+        }
+      }
+    }
+    familyMotions.clear();
+  }
+
+  function clear() {
+    clearView();
+    clearFamilies();
+  }
+
+  function reset() {
+    clear();
+    anchored = false;
+    pendingAnimate = false;
+  }
+
+  function settledDelta(card) {
+    let delta = 0;
+    for (const motion of familyMotions) {
+      if (motion.node.isConnected && card.contains(motion.node)) {
+        delta += motion.to - motion.node.getBoundingClientRect().height;
+      }
+    }
+    return delta;
+  }
+
+  function animateFamilyHeight(node, from, to, { ghostKey, family } = {}) {
+    const ghost = ghostKey !== undefined;
+    if (!node?.animate) {
+      if (ghost) {
+        node?.remove();
+        if (family) {
+          delete family.dataset.folding;
+          if (!expandedSessionGroups.has(sessionGroupExpansionKey(ghostKey))) family.open = false;
+        }
+      }
+      return;
+    }
+    const frames = [{ height: `${from}px`, opacity: from > 0 ? 1 : 0 }, { height: `${to}px`, opacity: to > 0 ? 1 : 0 }];
+    const motion = {
+      node, to, ghost, key: ghostKey, family,
+      animation: node.animate(frames, ghost ? { ...HISTORY_MOTION, fill: 'forwards' } : HISTORY_MOTION)
+    };
+    familyMotions.add(motion);
+    const finish = () => {
+      if (!familyMotions.delete(motion)) return;
+      if (ghost) {
+        node.remove();
+        if (motion.family) {
+          delete motion.family.dataset.folding;
+          if (!expandedSessionGroups.has(sessionGroupExpansionKey(ghostKey))) motion.family.open = false;
+        }
+      }
+      const card = contentLayer.querySelector('.edge-dock-card');
+      if (!card || state.payload?.cell?.id !== card.dataset.cellId) return;
+      overflowText.refresh();
+      if (state.payload.cell.kind === 'provider') reserveAccountHeight(card, state.payload.maxCardHeight);
+      bubbleLayout.prepare({ card, payload: state.payload });
+    };
+    motion.animation.finished.then(finish, () => {});
+  }
+
+  function cloneViewGhost(previous, outgoingBody) {
+    const cardRect = previous.getBoundingClientRect();
+    const bodyRect = outgoingBody.getBoundingClientRect();
+    const scrollTargets = [outgoingBody, ...outgoingBody.querySelectorAll('.sm-fleet, .edge-dock-accounts')];
+    const scrollTops = scrollTargets.map(node => node.scrollTop || 0);
+    const ghost = outgoingBody.cloneNode(true);
+    ghost.inert = true;
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.removeAttribute('id');
+    ghost.removeAttribute('data-dom-island');
+    ghost.removeAttribute('data-dom-kind');
+    for (const node of ghost.querySelectorAll('[id]')) node.removeAttribute('id');
+    Object.assign(ghost.style, {
+      position: 'absolute',
+      top: `${bodyRect.top - cardRect.top + (previous.scrollTop || 0)}px`,
+      left: `${bodyRect.left - cardRect.left + (previous.scrollLeft || 0)}px`,
+      width: `${bodyRect.width}px`,
+      height: `${bodyRect.height}px`,
+      margin: '0',
+      pointerEvents: 'none'
+    });
+    return { ghost, scrollTops };
+  }
+
+  function capture(previous, nextCard, { sameCard, viewSwitched, platform }) {
+    if (!sameCard) {
+      reset();
+      return null;
+    }
+    if (viewSwitched) {
+      pendingAnimate = true;
+      const outgoingBody = previous.querySelector(VIEW_BODY_SELECTOR);
+      const outgoingOpacity = outgoingBody && typeof getComputedStyle === 'function'
+        ? getComputedStyle(outgoingBody).opacity || '1' : '1';
+      clearView();
+      clearFamilies();
+      const view = !prefersReducedMotion() && outgoingBody
+        ? { opacity: outgoingOpacity, ...(platform === 'win32' ? { ghost: null, scrollTops: [] } : cloneViewGhost(previous, outgoingBody)) }
+        : null;
+      return { view, previousOpen: new Set(), collapsing: [], interruptedFrom: new Map() };
+    }
+    const nextFamilies = [...nextCard.querySelectorAll('details.edge-dock-session-family[data-key]')];
+    const nextKeys = new Set(nextFamilies.map(node => node.dataset.key));
+    const nextOpen = new Set(nextFamilies.filter(node => node.open && liveFamilyBody(node)).map(node => node.dataset.key));
+    const previousOpen = new Set();
+    const collapsing = [];
+    const interruptedFrom = new Map();
+    for (const family of previous.querySelectorAll('details.edge-dock-session-family[data-key]')) {
+      const key = family.dataset.key;
+      const live = liveFamilyBody(family);
+      if (live) {
+        previousOpen.add(key);
+        if (!nextOpen.has(key)) {
+          const height = live.getBoundingClientRect().height;
+          for (const motion of [...familyMotions]) {
+            if (!motion.ghost && motion.node === live) {
+              motion.animation.cancel();
+              familyMotions.delete(motion);
+            }
+          }
+          if (nextKeys.has(key)) {
+            pendingAnimate = true;
+            if (!prefersReducedMotion() && height > 0) {
+              const ghost = live.cloneNode(true);
+              ghost.inert = true;
+              ghost.setAttribute('aria-hidden', 'true');
+              for (const node of ghost.querySelectorAll('[id]')) node.removeAttribute('id');
+              collapsing.push({ key, ghost, height });
+            }
+          }
+        }
+      } else if (nextOpen.has(key)) {
+        for (const motion of [...familyMotions]) {
+          if (motion.ghost && motion.key === key) {
+            interruptedFrom.set(key, motion.node.getBoundingClientRect().height);
+            motion.animation.cancel();
+            motion.node.remove();
+            familyMotions.delete(motion);
+          }
+        }
+      }
+    }
+    for (const motion of [...familyMotions]) {
+      if (motion.ghost && !nextKeys.has(motion.key)) {
+        motion.animation.cancel();
+        motion.node.remove();
+        familyMotions.delete(motion);
+      }
+    }
+    return { view: null, previousOpen, collapsing, interruptedFrom };
+  }
+
+  function keepGhosts(card, captured) {
+    if (viewMotion?.ghost && viewMotion.ghost.parentNode !== card) card.append(viewMotion.ghost);
+    for (const motion of [...familyMotions]) {
+      if (!motion.ghost) continue;
+      const family = familyByKey(card, motion.key);
+      if (!family) {
+        motion.animation.cancel();
+        motion.node.remove();
+        familyMotions.delete(motion);
+        continue;
+      }
+      motion.family = family;
+      family.dataset.folding = 'true';
+      family.open = true;
+      if (motion.node.parentNode !== family) family.append(motion.node);
+    }
+    if (!captured) return;
+    for (const item of captured.collapsing) {
+      const family = familyByKey(card, item.key);
+      if (!family) continue;
+      family.dataset.folding = 'true';
+      family.open = true;
+      family.append(item.ghost);
+      animateFamilyHeight(item.ghost, item.height, 0, { ghostKey: item.key, family });
+    }
+  }
+
+  function play(card, captured) {
+    if (!captured) return;
+    if (captured.view) {
+      if (card.scrollTop > 0) card.scrollTop = 0;
+      const incoming = card.querySelector(VIEW_BODY_SELECTOR);
+      if (incoming?.animate && !prefersReducedMotion()) {
+        const { opacity, ghost, scrollTops } = captured.view;
+        const incomingAnim = incoming.animate([{ opacity: 0 }, { opacity: 1 }], VIEW_FADE);
+        const motion = { incoming: incomingAnim, outgoing: null, ghost, card };
+        if (ghost) {
+          card.append(ghost);
+          const targets = [ghost, ...ghost.querySelectorAll('.sm-fleet, .edge-dock-accounts')];
+          targets.forEach((node, index) => { if (scrollTops[index]) node.scrollTop = scrollTops[index]; });
+          motion.outgoing = ghost.animate([{ opacity }, { opacity: 0 }], VIEW_FADE);
+          motion.outgoing.finished.then(() => { if (viewMotion === motion) ghost.remove(); }, () => {});
+        }
+        viewMotion = motion;
+        incomingAnim.finished.then(() => {
+          if (viewMotion !== motion) return;
+          motion.ghost?.remove();
+          viewMotion = null;
+        }, () => {});
+      }
+      return;
+    }
+    for (const family of card.querySelectorAll('details.edge-dock-session-family[data-key]')) {
+      const key = family.dataset.key;
+      const live = liveFamilyBody(family);
+      if (!live || captured.previousOpen.has(key)) continue;
+      pendingAnimate = true;
+      delete family.dataset.folding;
+      if (card.parentNode === contentLayer && !prefersReducedMotion()) {
+        const to = live.getBoundingClientRect().height;
+        const from = captured.interruptedFrom.get(key) ?? 0;
+        if (to > 0 && Math.abs(to - from) > 0.5) animateFamilyHeight(live, from, to, { family });
+      }
+    }
+  }
+
+  function placement(cellId, height, payload, historyExpanded) {
+    const sizeChanged = payload.placed?.cellId === cellId && payload.placed.height !== height;
+    if (pendingAnimate && sizeChanged) anchored = true;
+    const shouldAnchor = historyExpanded || anchored;
+    const placed = payload.placed?.cellId === cellId && payload.placed.height === height
+      && (payload.placed.historyAnchor !== undefined) === shouldAnchor;
+    if (placed) {
+      pendingAnimate = false;
+      return { placed: true, anchored: shouldAnchor, animating: false };
+    }
+    const animating = (dockHistory ? historyMotions.size > 0 : false) || familyMotions.size > 0 || pendingAnimate;
+    pendingAnimate = false;
+    return { placed: false, anchored: shouldAnchor, animating };
+  }
+
+  return { clear, reset, settledDelta, capture, keepGhosts, play, placement };
+})() : null;
+
 const dockHistory = surface === 'bubble' && bridge.readLimitHistory ? {
   key: provider => LIMIT_PROVIDER_IDS.includes(provider.provider)
     ? window.TokenMonitorLimitsHistoryIdentity.historyRowKey(provider) : null,
@@ -2079,7 +2352,7 @@ function sessionsContainer(sessions, options = {}) {
       row.setAttribute('role', 'button');
       row.setAttribute('aria-expanded', String(family.open));
       family.addEventListener('toggle', () => {
-        if (!family.isConnected || family.open === expandedSessionGroups.has(expansionKey)) return;
+        if (!family.isConnected || family.dataset.folding === 'true' || family.open === expandedSessionGroups.has(expansionKey)) return;
         row.setAttribute('aria-expanded', String(family.open));
         if (family.open) expandedSessionGroups.add(expansionKey);
         else expandedSessionGroups.delete(expansionKey);
@@ -2320,6 +2593,7 @@ function statCard(cell) {
       color: readableColor(clientColors[client.client] || clientColors.default)
     }));
   const list = el('div', 'edge-dock-accounts edge-dock-clients');
+  list.dataset.domKind = breakdownMode;
   const top = rows[0]?.tokens || 1;
   const sum = cell.totalTokens || rows.reduce((value, row) => value + row.tokens, 0) || 1;
   for (const entry of rows) {
@@ -2533,7 +2807,8 @@ function fitCardTotal(card, scale = 1) {
 const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
   measure({ card, payload }) {
     const limit = payload.maxCardHeight || Infinity;
-    const delta = dockHistory ? settledHistoryDelta(card) : 0;
+    const delta = (dockHistory ? settledHistoryDelta(card) : 0)
+      + (typeof cardInnerMotion === 'object' && cardInnerMotion ? cardInnerMotion.settledDelta(card) : 0);
     let height = card.getBoundingClientRect().height;
     // A capped card can still be full after a fold. Measure its natural extent
     // before subtracting the outgoing history, then reapply the work-area cap.
@@ -2552,14 +2827,20 @@ const bubbleLayout = window.TokenMonitorCardLayout.createCardLayout({
     if (!(height > 0)) return;
     const cellId = payload.cell.id;
     const historyExpanded = card.dataset.historyExpanded === 'true';
-    const placed = payload.placed?.cellId === cellId && payload.placed.height === height
-      && (payload.placed.historyAnchor !== undefined) === historyExpanded;
-    if (commit && placed) commitCard(card, cellId);
-    else if (!placed) {
+    const next = typeof cardInnerMotion === 'object' && cardInnerMotion
+      ? cardInnerMotion.placement(cellId, height, payload, historyExpanded)
+      : {
+        placed: payload.placed?.cellId === cellId && payload.placed.height === height
+          && (payload.placed.historyAnchor !== undefined) === historyExpanded,
+        anchored: historyExpanded,
+        animating: historyExpanded && historyMotions.size > 0
+      };
+    if (commit && next.placed) commitCard(card, cellId);
+    else if (!next.placed) {
       // Main re-places the card on this size, so a pending paint report for the
       // reading it replaces must not reveal the new placement.
       cardPaintReport += 1;
-      bridge.reportBubbleSize(cellId, height, historyExpanded, historyExpanded && historyMotions.size > 0);
+      bridge.reportBubbleSize(cellId, height, next.anchored, next.animating);
     }
   }
 });
@@ -2573,6 +2854,7 @@ function renderBubble(payload) {
     detachedSpendTooltip?.sync(null);
     clearCardSwitch();
     if (dockHistory) clearHistoryMotions();
+    if (typeof cardInnerMotion === 'object' && cardInnerMotion) cardInnerMotion.reset();
     bubbleLayout.cancel();
     if (observedResizableCard) bubbleSizeObserver?.unobserve(observedResizableCard);
     observedResizableCard = null;
@@ -2631,13 +2913,15 @@ function renderBubble(payload) {
   }
   const resetSnapshot = cardResetAnimator.capture(previous || contentLayer);
   const sameCard = previous?.dataset.cellId === card.dataset.cellId
-    && previous?.dataset.viewMode === card.dataset.viewMode
     && previous?.dataset.reveal === card.dataset.reveal;
-  if (dockHistory && !sameCard) clearHistoryMotions();
+  const viewSwitched = sameCard && previous?.dataset.viewMode !== card.dataset.viewMode;
+  if (dockHistory && (!sameCard || viewSwitched)) clearHistoryMotions();
+  const innerTransition = typeof cardInnerMotion === 'object' && cardInnerMotion
+    ? cardInnerMotion.capture(previous, card, { sameCard, viewSwitched, platform: payload.platform }) : null;
   // A section leaving its row (collapsed, or another account selected) folds
   // away as a static copy while the live view moves on.
-  const outgoingHost = dockHistory && sameCard ? previous.querySelector('.edge-dock-history[data-dom-island]') : null;
-  const openingKey = dockHistory && sameCard && !outgoingHost ? inlineHistory?.data.key : null;
+  const outgoingHost = dockHistory && sameCard && !viewSwitched ? previous.querySelector('.edge-dock-history[data-dom-island]') : null;
+  const openingKey = dockHistory && sameCard && !viewSwitched && !outgoingHost ? inlineHistory?.data.key : null;
   const previousRow = openingKey && historyRow(previous, openingKey);
   const previousTop = previousRow && previousRow.getBoundingClientRect().top - previous.getBoundingClientRect().top;
   const outgoingKey = outgoingHost?.parentNode.dataset.limitHistory;
@@ -2663,6 +2947,7 @@ function renderBubble(payload) {
       animateHistoryHeight(outgoing.ghost, outgoing.height, 0, { ghostKey: outgoing.key });
     }
   }
+  if (typeof cardInnerMotion === 'object' && cardInnerMotion) cardInnerMotion.keepGhosts(card, innerTransition);
   // A retained card is already visible; do not lose its activity signal if a
   // size acknowledgement renders the same reading again before commitCard.
   if (card.parentNode === contentLayer) animateSessionActivity(card);
@@ -2674,6 +2959,7 @@ function renderBubble(payload) {
   if (card.parentNode !== contentLayer) stagingLayer.replaceChildren(card);
   fitCardTotal(card);
   clampBreakdownList(card);
+  if (typeof cardInnerMotion === 'object' && cardInnerMotion) cardInnerMotion.play(card, innerTransition);
   const historyHost = dockHistory && card.querySelector('.edge-dock-history[data-dom-island]');
   if (historyHost) {
     if (!inlineHistoryView) {
@@ -2720,6 +3006,7 @@ window.addEventListener('pagehide', () => {
   cardFrames.cancel();
   bubbleLayout.cancel();
   clearCardSwitch();
+  cardInnerMotion?.reset();
   bubbleSizeObserver?.disconnect();
 }, { once: true });
 
@@ -2751,6 +3038,9 @@ function render(payload) {
       render(payload);
     });
     return;
+  }
+  if (payload.reveal !== state.payload?.reveal || payload.cell?.id !== state.payload?.cell?.id) {
+    cardInnerMotion?.reset();
   }
   if (payload.reveal !== state.payload?.reveal || payload.cell?.id !== state.payload?.cell?.id
       || payload.appearance?.limitsHistoryOpenMode !== state.payload?.appearance?.limitsHistoryOpenMode) {
@@ -2800,6 +3090,25 @@ if (dockHistory) {
 if (detachedSpendTooltip) root.addEventListener('scroll', () => {
   if (detachedSpendReading?.payload) detachedSpendTooltip.close();
 }, true);
+if (surface === 'bubble') contentLayer.addEventListener('click', (event) => {
+  const summary = event.target?.closest?.('details.edge-dock-session-family > summary');
+  if (!summary) return;
+  const family = summary.parentElement;
+  const key = family?.dataset.key;
+  if (!key || !family.open) return;
+  // Closing a native <details> hides its children before `toggle` fires; intercept
+  // closing clicks so the folding copy can collapse smoothly inside the card.
+  const expansionKey = sessionGroupExpansionKey(key);
+  event.preventDefault();
+  if (expandedSessionGroups.has(expansionKey)) {
+    expandedSessionGroups.delete(expansionKey);
+    summary.setAttribute('aria-expanded', 'false');
+  } else {
+    expandedSessionGroups.add(expansionKey);
+    summary.setAttribute('aria-expanded', 'true');
+  }
+  if (state.payload?.cell) renderBubble(state.payload);
+});
 // Another window's turn to show the rail comes once this one has painted it, at the
 // size it was given. Windows can withhold animation frames from a transparent window,
 // so a timer bounds each.

@@ -3235,6 +3235,20 @@ test('sidebar history transitions animate while settled history size updates sta
   advance(720);
   resize(180);
   assert.equal(isAnimating(), true, 'folding history starts the spring');
+  advance(720);
+  resize(240, true, true);
+  assert.equal(isAnimating(), true, 'anchored in-card view or family transitions spring');
+  const anchoredTop = paintedCardBounds(card).y;
+  advance(720);
+  assert.equal(paintedCardBounds(card).y, anchoredTop, 'anchored expansion grows from the opening top');
+  resize(180, true, true);
+  assert.equal(isAnimating(), true, 'switching back while anchored springs smoothly');
+  advance(720);
+  assert.equal(paintedCardBounds(card).y, anchoredTop, 'returning while anchored keeps the top control steady');
+  resize(195, true, false);
+  assert.equal(isAnimating(), false, 'live updates while anchored stay direct');
+  resize(150, false, true);
+  assert.equal(isAnimating(), true, 'unanchored animated collapses still spring');
 });
 
 test('Windows card retargets do not restart the frame fallback grace period', (t) => {
