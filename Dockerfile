@@ -1,5 +1,4 @@
-# Hub-only image. The hub is plain Node with no tokscale binary:
-# `npm run hub` is `node src/hub/server.js` and never downloads anything.
+# Hub-only image: runs src/hub/server.js directly, without the collector or its scan engine.
 FROM docker.io/library/node:22-slim
 
 ENV NODE_ENV=production
@@ -19,13 +18,13 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends curl \
   && rm -rf /var/lib/apt/lists/*
 
-# Writable store for devices.json (see TOKEN_MONITOR_DATA_FILE below).
+# Writable Hub database directory (see TOKEN_MONITOR_DATA_FILE below).
 RUN mkdir -p /app/data && chown -R node:node /app
 USER node
 
 ENV TOKEN_MONITOR_PORT=17321 \
     TOKEN_MONITOR_HOST=0.0.0.0 \
-    TOKEN_MONITOR_DATA_FILE=/app/data/devices.json
+    TOKEN_MONITOR_DATA_FILE=/app/data/devices.sqlite
 
 EXPOSE 17321
 VOLUME /app/data

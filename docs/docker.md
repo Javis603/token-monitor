@@ -19,12 +19,12 @@ docker compose pull
 docker compose up -d
 ```
 
-Compose maps host port `17321` to container port `17321` and stores Hub data in the `token-monitor-data` volume. Configure each device with `http://your-hub-host:17321` and the same secret.
+Compose maps host port `17321` to container port `17321` and stores the Hub's SQLite database in the `token-monitor-data` volume. See [Hub storage](configuration.md) for backups and importing an older `devices.json`. Configure each device with `http://your-hub-host:17321` and the same secret.
 
 ## Publish a Hub release
 
 Push an app version tag (`v<version>`) to trigger `.github/workflows/release-hub.yml` alongside the desktop release. The workflow publishes `ghcr.io/javis603/token-hub:<version>` and publishes `latest` for stable semantic-version tags.
 
-Compose uses `latest` by default. To pin a deployment, change its image to a published version, such as `ghcr.io/javis603/token-hub:0.86.1`.
+Compose uses `latest` by default. To pin a deployment, change its image to a published version, in the form `ghcr.io/javis603/token-hub:<version>`.
 
 GHCR creates the package as private on first publish. Make it public in the package settings so `docker compose pull` works without logging in.
