@@ -304,6 +304,9 @@ async function main() {
     usageOptions,
     limitsOptions,
     transformUsage: summaryWithSessionUsageArchive,
+    // Both deliver() (sync upload / JSON output) and dashboard.record() treat
+    // published accounting periods and history as read-only snapshots.
+    readOnlyPeriods: true,
     deliver,
     dryRun,
     /** @param {Runtime} runtime */

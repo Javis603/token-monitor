@@ -36,9 +36,10 @@ function createDeviceRuntime(options = {}, deps = {}) {
     envelope: options.envelope,
     hasRetainedSnapshots: options.hasRetainedSnapshots,
     // A sink and an observer receive the same record. Keep mixed consumers
-    // detached even if the sink alone accepts frozen accounting trees.
+    // detached unless both the sink and the observer explicitly accept frozen
+    // accounting trees.
     readOnlyPeriods: sink
-      ? sink.readOnlyPeriods === true && !options.onRecord
+      ? sink.readOnlyPeriods === true && (!options.onRecord || options.readOnlyPeriods === true)
       : options.readOnlyPeriods === true,
     ...(Object.prototype.hasOwnProperty.call(options, 'initialLimits')
       ? { initialLimits: options.initialLimits }

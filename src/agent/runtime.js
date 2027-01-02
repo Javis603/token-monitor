@@ -7,11 +7,18 @@ const { createLimitsUploadBatcher } = require('../shared/usage/limitsUploadBatch
 function createAgentDeviceRuntime(options = {}, deps = {}, overrides = {}) {
   const makeDeviceRuntime = deps.createDeviceRuntime || createDeviceRuntime;
   const makeOrderedSink = deps.createOrderedSink || createOrderedSink;
+  const readOnlyPeriods = options.readOnlyPeriods === true;
   const sink = overrides.sink === undefined
     ? makeOrderedSink({
         send: options.deliver
       })
     : overrides.sink;
+  const effectiveSink = sink && readOnlyPeriods && overrides.sink === undefined
+    ? { ...sink, readOnlyPeriods: true }
+    : sink;
+  const batchedSink = effectiveSink && overrides.batchLimitsUploads
+    ? createLimitsUploadBatcher(effectiveSink)
+    : effectiveSink;
 
   return makeDeviceRuntime({
     envelope: options.envelope,
@@ -20,7 +27,8 @@ function createAgentDeviceRuntime(options = {}, deps = {}, overrides = {}) {
     // would drive unnecessary archive writes and Hub uploads.
     usageOptions: { ...(overrides.usageOptions || options.usageOptions), sessionActivityPolling: false },
     transformUsage: options.transformUsage,
-    sink: overrides.batchLimitsUploads ? createLimitsUploadBatcher(sink) : sink,
+    ...(readOnlyPeriods ? { readOnlyPeriods: true } : {}),
+    sink: batchedSink,
     onRecord: overrides.onRecord || options.onRecord,
     onError: options.onError
   }, deps.deviceRuntimeDeps || {});

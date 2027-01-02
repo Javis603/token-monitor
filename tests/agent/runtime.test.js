@@ -330,3 +330,65 @@ test('agent once waits for slow WSL usage before delivering its only snapshot', 
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0].today.totalTokens, 9);
 });
+
+test('agent runtime preserves readOnlyPeriods through limits batching when opted in', async () => {
+  const harness = runtimeHarness();
+  const delivered = [];
+  const observed = [];
+  const runtime = runAgent({
+    envelope: { deviceId: 'device-1' },
+    readOnlyPeriods: true,
+    onRecord: record => observed.push(record),
+    deliver: async record => delivered.push(record)
+  }, harness.deps);
+
+  const summary = {
+    ...usageSummary(10),
+    history: { daily: [{ date: '2026-10-31', tokens: 10 }], monthly: [], summary: {} }
+  };
+  harness.usageUpdate(summary);
+  await runtime.flush();
+  harness.limitsUpdate({ updatedAt: 'limits-time', providers: [] }, false);
+  await runtime.flush();
+
+  assert.equal(delivered.length, 2);
+  assert.equal(observed.length, 2);
+  assert.equal(delivered[1].today, delivered[0].today);
+  assert.equal(delivered[1].history, delivered[0].history);
+  assert.ok(Object.isFrozen(delivered[0].today));
+  assert.ok(Object.isFrozen(delivered[0].history));
+  runtime.stop();
+
+  // Default runAgent without readOnlyPeriods stays detached for callers that mutate records.
+  const defaultHarness = runtimeHarness();
+  const defaultDelivered = [];
+  const defaultRuntime = runAgent({
+    envelope: { deviceId: 'device-1' },
+    deliver: async record => defaultDelivered.push(record)
+  }, defaultHarness.deps);
+  defaultHarness.usageUpdate(usageSummary(10));
+  await defaultRuntime.flush();
+  assert.equal(Object.isFrozen(defaultDelivered[0].today), false);
+  defaultRuntime.stop();
+});
+
+test('runAgentOnce honors readOnlyPeriods across usage and limits publications', async () => {
+  const harness = runtimeHarness();
+  const delivered = [];
+  const running = runAgentOnce({
+    envelope: { deviceId: 'device-1' },
+    readOnlyPeriods: true,
+    deliver: async record => delivered.push(record)
+  }, harness.deps);
+
+  harness.usageUpdate(usageSummary(11));
+  await new Promise(setImmediate);
+  harness.limitsUpdate({ updatedAt: 'limits-time', providers: [] });
+  harness.limitsRefresh.resolve();
+  const final = await running;
+
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered[1].today, delivered[0].today);
+  assert.equal(final.today, delivered[0].today);
+  assert.ok(Object.isFrozen(final.today));
+});
