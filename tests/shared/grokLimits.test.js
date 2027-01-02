@@ -735,7 +735,7 @@ function unifiedGrokFixture(t, version = '2.0.7') {
       assert.equal(command, 'grok-fixture');
       assert.equal(options.env.GROK_HOME, home);
       assert.equal(options.env.HTTPS_PROXY, 'http://proxy.test:8080');
-      assert.equal(options.timeout, args[0] === '--version' ? 2000 : 12000);
+      assert.equal(options.timeout, args[0] === '--version' ? 2000 : 30000);
       assert.ok(options.maxBuffer > 0);
       calls.push(args);
       const stdout = args[0] === '--version' ? `grok ${version} (fixture) [unified]` : JSON.stringify(unifiedGrokQuota);
@@ -912,6 +912,60 @@ test('aborting Grok usage kills the child and skips web billing', async (t) => {
   await assert.rejects(pending, /quota probe superseded/);
   assert.equal(killSignal, 'SIGKILL');
   assert.equal(webCalls, 0);
+});
+
+test('fetchGrokLimits honors fetchTimeoutMs override for unified usage and records CLI timeout without web fallback', async (t) => {
+  const { deps } = unifiedGrokFixture(t);
+  let webCalls = 0;
+  const failures = [];
+  const row = await fetchGrokLimits({}, {
+    ...deps,
+    fetchTimeoutMs: 4500,
+    noteLimitFailure(error, meta) {
+      failures.push({ error, meta });
+    },
+    execFile(command, args, options, callback) {
+      if (args[0] === '--version') return deps.execFile(command, args, options, callback);
+      assert.equal(options.timeout, 4500);
+      const timeoutError = Object.assign(
+        new Error('Command failed: grok-fixture usage --json\n'),
+        { killed: true, code: null, signal: 'SIGKILL' }
+      );
+      queueMicrotask(() => callback(timeoutError, ''));
+      return {};
+    },
+    fetchWebGrpcBilling: async () => { webCalls += 1; return []; }
+  });
+  assert.equal(row.status, 'unavailable');
+  assert.equal(row.source, 'rpc');
+  assert.equal(row.sourceDetail, 'cli');
+  assert.deepEqual(row.windows, []);
+  assert.equal(webCalls, 0);
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].error.code, 'REQUEST_TIMEOUT');
+  assert.deepEqual(failures[0].meta, { source: 'cli', stage: 'cli-usage' });
+});
+
+test('fetchGrokLimits preserves non-timeout fallback behavior when unified usage exits with an error', async (t) => {
+  const { deps } = unifiedGrokFixture(t);
+  let webCalls = 0;
+  const row = await fetchGrokLimits({}, {
+    ...deps,
+    execFile(command, args, options, callback) {
+      if (args[0] === '--version') return deps.execFile(command, args, options, callback);
+      const exitError = Object.assign(new Error('usage exited 1'), { killed: false, code: 1 });
+      queueMicrotask(() => callback(exitError, ''));
+      return {};
+    },
+    fetchWebGrpcBilling: async () => {
+      webCalls += 1;
+      return [{ kind: 'billing', label: 'Monthly', usedPercent: 67 }];
+    }
+  });
+  assert.equal(webCalls, 1);
+  assert.equal(row.status, 'ok');
+  assert.equal(row.source, 'web');
+  assert.equal(row.windows[0].usedPercent, 67);
 });
 
 test('fetchGrokLimits falls back to CodexBar grok.com grpc-web billing when CLI RPC is unavailable', async () => {

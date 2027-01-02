@@ -28,6 +28,7 @@ const { listRunningWslDistros } = require('../../wslUsage');
 
 const GROK_WEB_BILLING_GRPC_URL = 'https://grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig';
 const GROK_BILLING_TIMEOUT_MS = 12000;
+const GROK_USAGE_CLI_TIMEOUT_MS = 30000;
 const GROK_KEY_NAMES = ['GROK_BEARER_TOKEN'];
 const GROK_OIDC_PREFIX = 'https://auth.x.ai::';
 const GROK_LEGACY_SCOPE = 'https://accounts.x.ai/sign-in';
@@ -654,6 +655,20 @@ function shouldTryGrokRpc(credential, deps = {}) {
     && typeof credential.source === 'string' && credential.source.startsWith('auth.json');
 }
 
+function isCliTimeoutError(error) {
+  if (!error || typeof error !== 'object') return false;
+  if (error.status === 'timeout' || error.code === 'ETIMEDOUT' || error.code === 'REQUEST_TIMEOUT') return true;
+  return error.killed === true && (error.code == null || error.code === '');
+}
+
+function grokCliTimeoutError(error) {
+  const err = new Error(error?.message || 'Grok CLI usage command timed out');
+  err.status = 'unavailable';
+  err.cliTimeout = true;
+  err.code = error?.code === 'ETIMEDOUT' ? 'ETIMEDOUT' : 'REQUEST_TIMEOUT';
+  return err;
+}
+
 function runGrokQuotaCommand(command, args, env, timeout, deps) {
   const { signal } = deps;
   if (signal?.aborted) return Promise.reject(abortError(signal));
@@ -664,7 +679,7 @@ function runGrokQuotaCommand(command, args, env, timeout, deps) {
     }, (error, stdout) => {
       signal?.removeEventListener('abort', onAbort);
       if (signal?.aborted) reject(abortError(signal));
-      else if (error) reject(error);
+      else if (error) reject(isCliTimeoutError(error) ? grokCliTimeoutError(error) : error);
       else resolve(stdout);
     });
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -693,7 +708,7 @@ async function readGrokCliQuota(options, deps, credential) {
   // the quota read so a token refresh can still keep the reading.
   const before = readUnifiedCredential();
   if (!before) return null;
-  const timeoutMs = Number(deps.fetchTimeoutMs || GROK_BILLING_TIMEOUT_MS);
+  const timeoutMs = Number(deps.fetchTimeoutMs || GROK_USAGE_CLI_TIMEOUT_MS);
   const stdout = await runGrokQuotaCommand(command, ['usage', '--json'], childEnv, timeoutMs, deps);
   const unifiedCredential = readUnifiedCredential();
   if (!unifiedCredential || grokAccountKey(unifiedCredential) !== grokAccountKey(before)) return null;
@@ -716,7 +731,13 @@ async function fetchGrokCliBilling(options, deps, credential) {
     return { windows: parseGrokBilling(body), credential };
   } catch (error) {
     if (deps.signal?.aborted || !credential?.path || error?.code === 'ENOENT') throw error;
-    const reading = await readGrokCliQuota(options, deps, credential).catch(() => null);
+    let reading = null;
+    try {
+      reading = await readGrokCliQuota(options, deps, credential);
+    } catch (cliError) {
+      if (deps.signal?.aborted) throw abortError(deps.signal);
+      if (cliError?.cliTimeout) throw cliError;
+    }
     if (deps.signal?.aborted) throw abortError(deps.signal);
     if (reading) return reading;
     throw error;
@@ -853,6 +874,17 @@ async function fetchGrokLimits(options = {}, deps = {}) {
       });
     } catch (error) {
       if (deps.signal?.aborted) throw abortError(deps.signal);
+      if (error?.cliTimeout) {
+        deps.noteLimitFailure?.(error, { source: 'cli', stage: 'cli-usage' });
+        return normalizeLimitProvider({
+          provider: 'grok',
+          source: 'rpc',
+          sourceDetail: 'cli',
+          status: 'unavailable',
+          updatedAt,
+          windows: []
+        });
+      }
       const status = classifyGrokRpcError(error);
       if (!credential || status === 'unauthorized') {
         return status === 'unauthorized'
