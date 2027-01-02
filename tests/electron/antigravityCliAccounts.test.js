@@ -450,7 +450,7 @@ function quotaFixture(t, onUsage = () => {}, options = {}) {
           assert.equal(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
         }
         if (args[0] === 'login') return callback(null, `Signed in as ${email} (Google OAuth).`);
-        assert.deepEqual(args, ['usage', '--json']);
+        assert.deepEqual(args, ['--log-file', process.platform === 'win32' ? 'NUL' : '/dev/null', 'usage', '--json']);
         const answer = () => callback(null, JSON.stringify({
           status: 'SUCCESS', num_turns: 0, command: { data: { groups: [{
             name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: email.startsWith('a') ? 0.3 : 0.8 }]
@@ -597,7 +597,8 @@ test('one capability check per refresh and one status per CLI login across batch
   const counts = {};
   const execFile = deps.execFile;
   deps.execFile = (file, args, ...rest) => {
-    counts[args[0]] = (counts[args[0]] || 0) + 1;
+    const cmd = args[0] === '--log-file' ? args[2] : args[0];
+    counts[cmd] = (counts[cmd] || 0) + 1;
     return execFile(file, args, ...rest);
   };
   for (let i = 1; i <= 2; i++) {
@@ -724,8 +725,9 @@ test('switching stops the running live commands and waits for both to exit befor
   const exits = [];
   const execFile = deps.execFile;
   deps.execFile = (command, args, options, callback) => {
-    if (options.env.HOME !== deps.env.HOME || !['usage', 'login'].includes(args[0])) return execFile(command, args, options, callback);
-    if (args[0] === 'login') running.resolve();
+    const cmd = args[0] === '--log-file' ? args[2] : args[0];
+    if (options.env.HOME !== deps.env.HOME || !['usage', 'login'].includes(cmd)) return execFile(command, args, options, callback);
+    if (cmd === 'login') running.resolve();
     return { kill: () => exits.push(() => callback(new Error('killed'))) };
   };
   const quota = assert.rejects(service.readQuota(deps), { name: 'AbortError' });
