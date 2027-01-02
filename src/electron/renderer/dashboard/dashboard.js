@@ -5768,7 +5768,10 @@ async function boot() {
     window.tokenMonitor.getAppInfo?.().catch(() => null)
   ]);
   state.platform = appInfo?.platform;
-  if (els.maximizeBtn) els.maximizeBtn.hidden = state.platform !== 'win32';
+  if (state.platform === 'win32') {
+    els.maximizeBtn.hidden = false;
+    window.TokenMonitorWindowControls.install({ minimize: els.minBtn, maximize: els.maximizeBtn, close: els.closeBtn }, window);
+  }
   state.osRelease = appInfo?.osRelease;
   const settings = { ...initialSettings, ...state.settings };
   state.locale = i18n.resolveLocale(settings.locale || settings.language, navigator.languages);

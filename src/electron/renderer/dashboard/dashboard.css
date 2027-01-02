@@ -439,21 +439,8 @@ html.native-liquid-glass .seg-indicator {
 #maximizeBtn[hidden],
 body.desktop-mode #maximizeBtn:not(.is-maximized) { display: none; }
 
-#maximizeBtn { position: relative; }
-#maximizeBtn::before,
-#maximizeBtn.is-maximized::after {
-  content: '';
-  width: 9px;
-  height: 8px;
-  box-sizing: border-box;
-  border: 1px solid currentColor;
-}
-#maximizeBtn.is-maximized::before { transform: translate(-1px, 1px); }
-#maximizeBtn.is-maximized::after {
-  position: absolute;
-  border-width: 1px 1px 0 0;
-  transform: translate(2px, -2px);
-}
+#maximizeBtn:not(.is-maximized) .window-icon-restore,
+#maximizeBtn.is-maximized .window-icon-maximize { display: none; }
 
 .icon-button:hover:not(:disabled) {
   background: rgba(var(--overlay-rgb), 0.12);

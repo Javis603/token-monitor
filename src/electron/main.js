@@ -543,7 +543,7 @@ let mainWindow = null;
 let dashboardWindow = null;
 let dashboardWindowReady = false;
 let pendingDashboardWindowBounds = null;
-const dashboardRestoreSizes = new WeakMap();
+let dashboardMaximize = null;
 let previewZoomFactor = null;
 let settingsPath = null;
 let settings = null;
@@ -746,6 +746,7 @@ function setCodexManagedAccountEnabled(...args) { return codexAccountService().s
 
 const { registerDashboardRecapIpc } = require('./dashboard/recapExportIpc.mts');
 const { registerDashboardRecapVideoIpc } = require('./dashboard/recapVideoExport.mts');
+const { createDashboardMaximize } = require('./dashboard/windowsMaximize.mts');
 let recapVideoExporter = null;
 const { normalizeRecapYear, recapSeasonYear } = require('./dashboard/recapInvite.mts');
 const { createWidgetInvites, registerWidgetInviteIpc } = require('./widgetInvites.mts');
@@ -7304,7 +7305,7 @@ function showDashboardWindow(win, bounds) {
 
 function persistDashboardWindowBounds(win) {
   if (!dashboardWindowReady || win !== dashboardWindow) return;
-  const bounds = normalWindowBounds(win) || pendingDashboardWindowBounds;
+  const bounds = dashboardNormalBounds(win) || pendingDashboardWindowBounds;
   if (!bounds) return;
   pendingDashboardWindowBounds = null;
   if (!canPositionWindow()) {
@@ -7312,6 +7313,10 @@ function persistDashboardWindowBounds(win) {
     bounds.y = settings.dashboardWindowBounds?.y;
   }
   persistWindowBounds(keepIntendedSize(bounds, restoredDashboardBounds()), 'dashboardWindowBounds');
+}
+
+function dashboardNormalBounds(win) {
+  return dashboardMaximize ? dashboardMaximize.normalBounds() : normalWindowBounds(win);
 }
 
 function restoredDashboardBounds() {
@@ -7369,14 +7374,11 @@ function createDashboardWindow({ playRecap = false } = {}) {
   const win = new BrowserWindow(windowOptions);
   dashboardWindow = win;
   dashboardWindowReady = false;
-  if (process.platform === 'win32') {
-    const publishMaximized = () => win.webContents.send('dashboard:maximized', win.isMaximized());
-    win.on('maximize', publishMaximized);
-    win.on('unmaximize', () => {
-      dashboardRestoreSizes.delete(win);
-      publishMaximized();
-    });
-  }
+  dashboardMaximize = process.platform === 'win32' ? createDashboardMaximize(win, {
+    screen,
+    intendedBounds: (bounds) => keepIntendedSize(bounds, restoredDashboardBounds()),
+    onChange: (maximized) => win.webContents.send('dashboard:maximized', maximized)
+  }) : null;
   win.webContents.once('did-finish-load', () => applyZoomFactor(win, previewZoomFactor ?? settings.zoomFactor));
   win.webContents.on('before-input-event', (event, input) => handleZoomShortcut(event, input, win));
   updateDesktopLiveRate();
@@ -7408,7 +7410,7 @@ function createDashboardWindow({ playRecap = false } = {}) {
   let boundsTimer;
   const scheduleBoundsSave = () => {
     if (!dashboardWindowReady || win !== dashboardWindow) return;
-    const bounds = normalWindowBounds(win);
+    const bounds = dashboardNormalBounds(win);
     if (!bounds) return;
     pendingDashboardWindowBounds = bounds;
     clearTimeout(boundsTimer);
@@ -7444,6 +7446,7 @@ function createDashboardWindow({ playRecap = false } = {}) {
       if (!mainWindow || mainWindow.isDestroyed()) releaseRendererSnapshots();
       dashboardLiveRatesSent = null;
       pendingDashboardWindowBounds = null;
+      dashboardMaximize = null;
       updateDesktopLiveRate();
     }
     quitIfOnlyAuxiliaryWindowsRemain();
@@ -9020,7 +9023,7 @@ app.whenReady().then(() => {
     dashboardWindowReady = true;
     dashboardLiveRatesSent = null;
     showDashboardWindow(win, bounds);
-    if (process.platform === 'win32') event.sender.send('dashboard:maximized', win.isMaximized());
+    if (dashboardMaximize) event.sender.send('dashboard:maximized', dashboardMaximize.isMaximized());
     if (win.pendingSystemMetric && systemMonitor) {
       win.webContents.send('system:focus',win.pendingSystemMetric);
       win.pendingSystemMetric = null;
@@ -9032,21 +9035,9 @@ app.whenReady().then(() => {
   ipcMain.on('dashboard:minimize', (event) => { BrowserWindow.fromWebContents(event.sender)?.minimize(); });
   ipcMain.on('dashboard:toggleMaximized', (event) => {
     const win = dashboardWindow;
-    if (process.platform !== 'win32' || !win || win.isDestroyed()
+    if (!dashboardMaximize || !win || win.isDestroyed()
       || event.sender !== win.webContents || event.senderFrame !== event.sender.mainFrame) return;
-    if (win.isMaximized()) {
-      const size = dashboardRestoreSizes.get(win);
-      win.unmaximize();
-      // Electron can round the native restore rectangle outward on each
-      // toggle at fractional DPI. Reuse the intended size and native position.
-      if (size) {
-        const [width, height] = win.getSize();
-        if (width !== size.width || height !== size.height) win.setSize(size.width, size.height);
-      }
-    } else if (win.isResizable() && win.isMaximizable()) {
-      dashboardRestoreSizes.set(win, keepIntendedSize(win.getBounds(), restoredDashboardBounds()));
-      win.maximize();
-    }
+    dashboardMaximize.toggle();
   });
   ipcMain.on('dashboard:close', (event) => { BrowserWindow.fromWebContents(event.sender)?.close(); });
   app.on('activate', () => {
