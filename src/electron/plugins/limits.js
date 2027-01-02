@@ -22,17 +22,16 @@ function normalizeReading(input, provider) {
     if (normalized?.metric === 'credits' && ['percent', 'balance'].includes(window.creditsDisplay)) {
       normalized.creditsDisplay = window.creditsDisplay;
       // Native display derives percentage mode from remaining/limit and ignores
-      // author-supplied percentages; keep quota history on the same reading.
+      // author-supplied percentages; keep the derived percentages for custom
+      // Tray/Bubble percentage sources while history reads creditsDisplay directly.
       normalized.usedPercent = null;
       normalized.remainingPercent = null;
-      if (window.creditsDisplay === 'percent') {
-        const { limit, remaining } = normalized;
-        if (normalized.showMeter !== false && Number.isFinite(limit) && limit > 0
-          && Number.isFinite(remaining) && remaining >= 0 && remaining <= limit) {
-          const usedPercent = Math.max(0, Math.min(100, (1 - remaining / limit) * 100));
-          normalized.usedPercent = usedPercent;
-          normalized.remainingPercent = Number((100 - usedPercent).toFixed(3));
-        }
+      const { limit, remaining } = normalized;
+      if (normalized.showMeter !== false && Number.isFinite(limit) && limit > 0
+        && Number.isFinite(remaining) && remaining >= 0 && remaining <= limit) {
+        const usedPercent = Math.max(0, Math.min(100, (1 - remaining / limit) * 100));
+        normalized.usedPercent = usedPercent;
+        normalized.remainingPercent = Number((100 - usedPercent).toFixed(3));
       }
     }
     if (normalized) Object.assign(normalized, windowDetails(window));
@@ -63,6 +62,10 @@ function createPluginLimits({ manager, getSettings, changed, cancelModule = () =
     retained = current.filter(row => enabled.some(module => module.id === row.provider
       && (!byId.has(module.id) || byId.get(module.id).revision === module.revision)));
     const selected = demands.size > 0 ? enabled : [];
+    // Temporary row-refresh leases create the sampler without a native demand
+    // owner. Do not start its interval/startup sweep for every selected module:
+    // the caller then refreshes only the requested provider.
+    const nativeDemand = [...demands.keys()].some(owner => !String(owner).startsWith('manual.row-refresh:'));
     const previous = byId;
     byId = new Map(enabled.map(module => [module.id, module]));
     if (!selected.length) { runtime?.stop(); runtime = null; return; }
@@ -71,6 +74,7 @@ function createPluginLimits({ manager, getSettings, changed, cancelModule = () =
       const revisions = selected.filter(module => previous.has(module.id) && previous.get(module.id).revision !== module.revision);
       for (const module of revisions) runtime.clear({ provider: module.id }, 'plugin revision changed');
       runtime.reconfigure(options);
+      if (nativeDemand) runtime.start();
       for (const module of revisions) void runtime.refresh({ provider: module.id }, 'settings-change');
       return;
     }
@@ -98,7 +102,8 @@ function createPluginLimits({ manager, getSettings, changed, cancelModule = () =
         } finally { signal.removeEventListener('abort', cancel); }
       }
     });
-    runtime.subscribe(changed); runtime.start();
+    runtime.subscribe(changed);
+    if (nativeDemand) runtime.start();
   }
   return { catalog, records: () => runtime?.getSnapshot().providers || retained, reconcile,
     demand(value, owner = 'main.limits') {

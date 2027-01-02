@@ -14,6 +14,7 @@ const { normalizeReading } = require("../../src/electron/plugins/limits");
 const {
   historyReadings,
 } = require("../../src/electron/renderer/limits/historyModel");
+const balanceDisplay = require("../../src/shared/limits/balanceDisplay");
 
 const main = fs.readFileSync(
   path.join(__dirname, "../../src/electron/main.js"),
@@ -210,10 +211,20 @@ test("plugin credit presentation derives history percentages from remaining and 
   assert.equal(historyReadings(fallback).primary.unit, "USD");
   assert.equal(historyReadings(fallback).primary.value, 800);
   const balance = reading({ creditsDisplay: "balance" });
-  assert.equal(balance.usedPercent, null);
+  assert.ok(Math.abs(balance.usedPercent - 20) < 1e-9);
   assert.equal(balance.showMeter, true);
   assert.equal(historyReadings(balance).primary.unit, "USD");
   assert.equal(historyReadings(balance).primary.value, 80);
+  assert.equal(
+    balanceDisplay.creditsMeterPercent({ provider: "plugin:sample:credits" }, balance),
+    80,
+    "custom percentage sources keep the derived allowance percentage",
+  );
+  assert.equal(
+    balanceDisplay.creditsMeterPercent({ provider: "plugin:sample:credits" }, balance, { respectDisplay: true }),
+    null,
+    "the balance headline itself stays percentage-free",
+  );
   const keyed = normalizeReading(
     { status: "ok", accountKey: " wylon:org-1 ", windows: [] },
     "plugin:sample:credits",
