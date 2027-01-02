@@ -181,7 +181,7 @@ Fleet shows available storage for the filesystem containing the user’s home di
 
 The Edge Dock Fleet card requests per-device active session counts from the current usage snapshot while its detail is visible. It uses the same device ownership, grouping and activity rules as Dashboard’s Today view, including session expiry between stats pushes. Devices that only share system readings have no session count.
 
-When a remote device stops reporting system readings, its Dashboard drill-down can still show the readings buffered in that view. It marks them as out of date above the charts and shows the last update time until the device reports again or its buffered readings expire.
+When a remote device stops reporting system readings, its Dashboard drill-down can still show the readings buffered in that view. It marks them as out of date above the charts and shows the last update time until the device reports again or its buffered readings expire. The Fleet overview shows the same last-update status on cards for devices that remain listed after they stop reporting. Cards with current readings omit the update time.
 
 Linux network totals prefer device-backed interfaces to avoid counting VPN, VLAN and bond traffic twice. Virtual-only environments use interface names to exclude common overlays when another link is available.
 

@@ -223,6 +223,7 @@ system-meter .sm-fleet {
 .sm-peer-identity b {font-size:16px}
 .sm-peer-meta {display:flex;gap:6px;white-space:nowrap;min-width:0}
 .sm-peer-meta .sm-platform {overflow:hidden;text-overflow:ellipsis}
+.sm-peer-status {white-space:normal}
 .sm-peer-metrics,.sm-transfers {
   display:grid;gap:clamp(20px,3vw,48px);
   border-top:1px solid var(--sm-line);padding-top:15px;

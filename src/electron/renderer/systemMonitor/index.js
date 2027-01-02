@@ -337,6 +337,11 @@
     const age=Math.max(0,Math.floor((Date.now()-at)/1000));
     return age ? translate('system.updatedAgo',{n:age}) : translate('settings.age.justNow');
   }
+  /** @param {number} at */
+  function staleReading(at) {
+    const time = new Date(at).toLocaleString(document.documentElement.lang,{dateStyle:'short',timeStyle:'medium'});
+    return translate('system.staleReading',{time});
+  }
   function fleetSort() {
     const sort=el('div','sm-range sm-fleet-sort');
     sort.setAttribute('role','group');
@@ -403,10 +408,16 @@
     const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
     mark.setAttribute('aria-hidden','true');
     const identity=el('span','sm-peer-identity');
-    const meta=el('span','sm-dim sm-peer-meta');
-    if (machine?.platformLabel) meta.append(el('span','sm-platform',machine.platformLabel),el('span','','·'));
-    meta.append(el('span','',status));
-    identity.append(el('b','',deviceName(id)),meta);
+    identity.append(el('b','',deviceName(id)));
+    if (machine?.platformLabel || status) {
+      const meta=el('span','sm-dim sm-peer-meta');
+      if (machine?.platformLabel) meta.append(el('span','sm-platform',machine.platformLabel));
+      if (status) {
+        if (machine?.platformLabel) meta.append(el('span','','·'));
+        meta.append(el('span','sm-peer-status',status));
+      }
+      identity.append(meta);
+    }
     head.append(mark,identity);
     const sessions=machine?.activeSessionCount, tokPerSec=machine?.liveTokPerSec;
     if (sessions && sessions>0) head.append(sessionCount(sessions));
@@ -454,7 +465,9 @@
         continue;
       }
       const machine = machines.find(m=>m.deviceId===id);
-      box.append(peerCard(id,row,machine,!row?t('unavailable'):local?t('local'):updatedAgo(row.at)));
+      const lastReading = !local && !row ? history(id).at(-1) : undefined;
+      const status = row ? (local ? t('local') : '') : lastReading ? staleReading(lastReading.at) : t('unavailable');
+      box.append(peerCard(id,row,machine,status));
     }
     return box;
   }
@@ -655,8 +668,7 @@
     if (remote && row && !current) {
       const content = previous || body;
       const notice = oldNotice || el('p','sm-stale-reading');
-      const time = new Date(row.at).toLocaleString(document.documentElement.lang,{dateStyle:'short',timeStyle:'medium'});
-      setText(notice,translate('system.staleReading',{time}));
+      setText(notice,staleReading(row.at));
       if (!oldNotice) content.insertBefore(notice,content.firstChild);
     } else {
       oldNotice?.remove();

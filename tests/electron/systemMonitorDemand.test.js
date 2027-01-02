@@ -902,3 +902,49 @@ test('Dashboard labels buffered peer readings only while the peer stops reportin
   assert.equal(pane.querySelector('.sm-stale-reading'), null);
   assert.equal(pane.querySelector('.sm-body').textContent, 'system.unavailable');
 });
+
+test('Dashboard Fleet shows the last update only after a peer stops reporting', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const pane = new FixtureElement('section', null);
+  const reading = { deviceId: 'peer', at: Date.now() - 8000, cpu: 25, ram: 2, total: 8 };
+  const machines = [
+    { deviceId: 'peer', name: 'Peer', platformLabel: 'macOS' },
+    { deviceId: 'unseen', name: 'Unseen' }
+  ];
+  const local = { ...reading, deviceId: 'local' };
+  const other = { ...reading, deviceId: 'other' };
+  let remote = [reading, other];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote };
+    }
+  }, pane);
+  const card = (/** @type {string} */ id) =>
+    pane.querySelectorAll('.sm-peer').find((/** @type {HTMLElement} */ node) => node.dataset.key === id);
+  monitor.dashboard(true, 'all', machines);
+  await settle();
+  assert.equal(card('peer').querySelector('.sm-peer-meta').textContent, 'macOS');
+  assert.equal(card('other').querySelector('.sm-peer-meta'), null);
+  assert.equal(card('local').querySelector('.sm-peer-status').textContent, 'system.local');
+  assert.equal(card('unseen').querySelector('.sm-peer-status').textContent, 'system.unavailable');
+
+  remote = [other];
+  t.mock.timers.setTime(reading.at + 45000);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(card('peer').querySelector('.sm-peer-meta').textContent, 'macOS·system.staleReading');
+  assert.equal(card('peer').disabled, true);
+
+  remote = [{ ...reading, at: Date.now() }, other];
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(card('peer').querySelector('.sm-peer-meta').textContent, 'macOS');
+  assert.equal(card('peer').disabled, false);
+
+  remote = [];
+  t.mock.timers.setTime(reading.at + 960000);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(card('peer').querySelector('.sm-peer-status').textContent, 'system.unavailable');
+});
