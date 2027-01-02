@@ -3647,6 +3647,72 @@ for (const platform of ['win32', 'darwin']) {
   });
 }
 
+test('double-clicking the rail asks to open the main window without replacing cell clicks', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('let gesture = null;'), dock.indexOf('function indexFromTarget('));
+  const handlers = new Map();
+  const rail = { addEventListener: (name, fn) => handlers.set(name, fn), setPointerCapture() {}, classList: { add() {}, remove() {} } };
+  const clicks = [];
+  let opened = 0;
+  Function('bridge', 'railNode', 'indexFromTarget', 'DRAG_THRESHOLD_PX', 'state', 'requestAnimationFrame', `${source}; bindRailGestures(railNode);`)(
+    {
+      click: (index) => clicks.push(index), dragStart() {}, dragFrame() {}, dragEnd() {}, dragCaptureLost() {},
+      onDragEnded() {}, openMainWindow: () => { opened += 1; }
+    }, rail, () => 1, 5, { payload: { platform: 'win32' } }, () => {});
+  const clickAt = (timeStamp, screenX = 10, screenY = 20) => {
+    const event = { button: 0, buttons: 1, pointerId: 1, screenX, screenY, clientX: 25, clientY: 40, timeStamp };
+    handlers.get('pointerdown')(event);
+    handlers.get('pointerup')({ ...event, type: 'pointerup' });
+  };
+  clickAt(1000);
+  assert.deepEqual(clicks, [1], 'a single click still opens its cell card');
+  assert.equal(opened, 0);
+  clickAt(1300);
+  assert.equal(opened, 1, 'a second click within the double-click window asks to open the main window');
+  assert.deepEqual(clicks, [1], 'opening the main window is not another cell click');
+  clickAt(2500);
+  clickAt(3500);
+  assert.equal(opened, 1, 'clicks further apart than the double-click window stay single clicks');
+  assert.deepEqual(clicks, [1, 1, 1]);
+  clickAt(3600, 80);
+  assert.equal(opened, 1, 'two quick clicks at different spots stay single clicks');
+  assert.deepEqual(clicks, [1, 1, 1, 1]);
+});
+
+test('the dock summons the main window through the existing reveal path', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
+  const options = main.slice(main.indexOf('function ensureEdgeDockController()'), main.indexOf('function syncDockSurfaces('));
+  assert.match(options, /onOpenMainWindow: \(\) => focusExistingWindow\(\)/);
+});
+
+test('a drag between two clicks breaks the double-click pair even when main acknowledges it', () => {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('let gesture = null;'), dock.indexOf('function indexFromTarget('));
+  const handlers = new Map();
+  const rail = { addEventListener: (name, fn) => handlers.set(name, fn), setPointerCapture() {}, classList: { add() {}, remove() {} } };
+  const clicks = [];
+  let opened = 0;
+  let acknowledge;
+  Function('bridge', 'railNode', 'indexFromTarget', 'DRAG_THRESHOLD_PX', 'state', 'requestAnimationFrame', `${source}; bindRailGestures(railNode);`)(
+    {
+      click: (index) => clicks.push(index), dragStart() {}, dragFrame() {}, dragEnd() {}, dragCaptureLost() {},
+      onDragEnded: (fn) => { acknowledge = fn; }, openMainWindow: () => { opened += 1; }
+    }, rail, () => 1, 5, { payload: { platform: 'win32' } }, () => {});
+  const event = { button: 0, buttons: 1, pointerId: 1, screenX: 10, screenY: 20, clientX: 25, clientY: 40 };
+  const press = (timeStamp, screenX = 10) => handlers.get('pointerdown')({ ...event, timeStamp, screenX });
+  const release = (timeStamp, screenX = 10) => handlers.get('pointerup')({ ...event, type: 'pointerup', timeStamp, screenX });
+  press(1000);
+  release(1000);
+  press(1100);
+  handlers.get('pointermove')({ ...event, timeStamp: 1120, screenX: 100 });
+  acknowledge({ gestureId: 2 });
+  release(1150, 100);
+  press(1210);
+  release(1210);
+  assert.equal(opened, 0, 'the drag breaks the click pair even when main completes it first');
+  assert.deepEqual(clicks, [1, 1], 'the clicks on either side of the drag keep their normal cell behavior');
+});
+
 for (const platform of ['win32', 'darwin']) {
   test(`${platform} card transitions request renderer frames only on Windows`, () => {
     const dock = readRendererFile(path.join('edgeDock', 'dock.js'));

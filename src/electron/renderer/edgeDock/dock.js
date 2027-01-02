@@ -1758,6 +1758,11 @@ bridge.onDragEnded?.(({ gestureId }) => {
 });
 
 function bindRailGestures(rail) {
+  // A second completed click within this window at the same spot is a
+  // double-click on the rail, which asks the main process to show the widget.
+  const DOUBLE_CLICK_MS = 500;
+  const DOUBLE_CLICK_SLOP_PX = 10;
+  let lastClick = null;
   rail.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || gesture) return;
     gesture = {
@@ -1791,6 +1796,7 @@ function bindRailGestures(rail) {
     if (gesture.dragging) return;
     if (Math.hypot(event.screenX - gesture.startX, event.screenY - gesture.startY) < DRAG_THRESHOLD_PX) return;
     gesture.dragging = true;
+    lastClick = null;
     rail.classList.add('is-dragging');
     bridge.dragStart(gesture.grabOffsetY, gesture.grabOffsetX, gesture.id);
     startDragFrames();
@@ -1804,7 +1810,19 @@ function bindRailGestures(rail) {
       // An unpressed move can end a drag, but its coordinates belong to hover.
       const releasePoint = event.type === 'pointerup' ? { x: event.screenX, y: event.screenY } : undefined;
       bridge.dragEnd(ended.id, releasePoint);
-    } else if (event.type === 'pointerup') bridge.click(ended.cellIndex);
+    } else if (event.type === 'pointerup') {
+      const timeStamp = Number(event.timeStamp);
+      const isDoubleClick = lastClick !== null && Number.isFinite(timeStamp)
+        && timeStamp - lastClick.timeStamp <= DOUBLE_CLICK_MS
+        && Math.hypot(event.screenX - lastClick.x, event.screenY - lastClick.y) <= DOUBLE_CLICK_SLOP_PX;
+      if (isDoubleClick) {
+        lastClick = null;
+        bridge.openMainWindow?.();
+      } else {
+        lastClick = Number.isFinite(timeStamp) ? { timeStamp, x: event.screenX, y: event.screenY } : null;
+        bridge.click(ended.cellIndex);
+      }
+    }
   };
   rail.addEventListener('pointerup', finish);
   // Cancellation and capture loss do not prove physical release. Main continues

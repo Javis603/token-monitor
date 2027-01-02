@@ -319,6 +319,7 @@ function createDisplayDock(deps, fixedDisplay) {
     keepStationaryAcrossSpaces = () => false,
     primaryButtonDown = () => null,
     onToggleRateMode,
+    onOpenMainWindow,
     onSystemMetric,
     // Card switch button: (provider, accountId).
     onSwitchAccount,
@@ -2660,6 +2661,12 @@ function createDisplayDock(deps, fixedDisplay) {
         intent.focusCell(index);
         showBubble(index);
       }
+    });
+    // A double-click on the rail summons the main window as it was last left;
+    // the dock never navigates it.
+    ipc.on('edgeDock:openMainWindow', (event) => {
+      if (!railSurfaceFor(event.sender)) return;
+      try { onOpenMainWindow?.(); } catch (error) { logger(`[edge-dock] open main window failed: ${error.message}`); }
     });
     ipc.on('edgeDock:pointer', (event) => {
       const surface = surfaceFor(event.sender);

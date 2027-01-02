@@ -5520,6 +5520,9 @@ function ensureEdgeDockController() {
     },
     // The same setting the widget's rate readout toggles, so both stay in step.
     onToggleRateMode: toggleDockRateMode,
+    // Double-clicking the rail reveals the existing main window on its current
+    // view, restoring it when minimized or hidden.
+    onOpenMainWindow: () => focusExistingWindow(),
     onSystemMetric: showSystemMetric,
     onPlacementChange: ({ side, offset, displayId, floatingX }, { allDisplays }) => {
       if (allDisplays) {
