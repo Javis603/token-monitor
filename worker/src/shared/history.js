@@ -31,13 +31,18 @@ function normalizeTokscaleClientName(value) {
   return TOKSCALE_CLIENT_ALIASES.get(raw) || raw;
 }
 
-// Released Antigravity scans used these route IDs before Tokscale 4.24.
+// Released Antigravity scans used these route IDs before Tokscale 4.24, and
+// usage.jsonl also emits short display labels missing the generation digit.
 const ANTIGRAVITY_MODEL_ALIASES = new Map([
   ['gemini-flash-worker-agy', 'gemini-4-hydrogen'],
   ['gemini-pro-orchestrator-neon', 'gemini-4-neon'],
   ['gemini-pro-orchestrator-g1-pro', 'gemini-4-argon'],
   ['gemini-pro-orchestrator-argon', 'gemini-4-argon'],
   ['gemini-pro-orchestrator', 'gemini-4-carbon'],
+  ['gemini-neon', 'gemini-4-neon'],
+  ['gemini-carbon', 'gemini-4-carbon'],
+  ['gemini-argon', 'gemini-4-argon'],
+  ['gemini-helium', 'gemini-4-helium'],
   ['model_placeholder_m669', 'gemini-4-hydrogen'],
   ['model_placeholder_m537', 'gemini-4-neon'],
   ['model_placeholder_m668', 'gemini-4-argon'],
@@ -59,10 +64,76 @@ const ANTIGRAVITY_MODEL_ALIASES = new Map([
   ['model_placeholder_m419', 'gemini-4-argon']
 ]);
 
+const ANTIGRAVITY_EFFORT_SUFFIXES = new Set(['xhigh', 'high', 'medium', 'low', 'tiered']);
+
+function normalizeAntigravityModelId(value) {
+  const model = String(value ?? '').trim();
+  if (!model) return model;
+  const lower = model.toLowerCase();
+  // Check raw lowercased aliases first so underscore placeholder IDs
+  // (MODEL_PLACEHOLDER_M*) hit before any separator normalization.
+  const direct = ANTIGRAVITY_MODEL_ALIASES.get(lower);
+  if (direct) return direct;
+  if (lower.startsWith('model-placeholder-') || lower.startsWith('model placeholder ')) {
+    const placeholder = ANTIGRAVITY_MODEL_ALIASES.get(lower.replaceAll('-', '_').replaceAll(' ', '_'));
+    if (placeholder) return placeholder;
+  }
+
+  let base = lower;
+  let stripped = false;
+  if (base.endsWith(')')) {
+    const openIdx = base.lastIndexOf('(');
+    if (openIdx > 0) {
+      const tag = base.slice(openIdx + 1, -1).trim();
+      if (ANTIGRAVITY_EFFORT_SUFFIXES.has(tag)) {
+        base = base.slice(0, openIdx).trim();
+        stripped = true;
+      }
+    }
+  }
+
+  // Linear-time separator folding without regex backtracking.
+  let slug = '';
+  let inSep = false;
+  for (let i = 0; i < base.length; i += 1) {
+    const ch = base[i];
+    if (ch === ' ' || ch === '\t' || ch === '_') {
+      if (slug && !inSep) {
+        slug += '-';
+        inSep = true;
+      }
+    } else {
+      slug += ch;
+      inSep = ch === '-';
+    }
+  }
+  while (slug.endsWith('-')) slug = slug.slice(0, -1);
+
+  const slugAlias = ANTIGRAVITY_MODEL_ALIASES.get(slug);
+  if (slugAlias) return slugAlias;
+
+  const parts = slug.split('-');
+  let changed = stripped || slug !== lower;
+  if (parts[0] === 'gemini' && parts.length > 2) {
+    while (parts.length > 2 && ANTIGRAVITY_EFFORT_SUFFIXES.has(parts[parts.length - 1])) {
+      parts.pop();
+      changed = true;
+    }
+  }
+  const candidate = parts.join('-');
+  const finalAlias = ANTIGRAVITY_MODEL_ALIASES.get(candidate)
+    || (candidate.startsWith('model-placeholder-')
+      ? ANTIGRAVITY_MODEL_ALIASES.get(candidate.replaceAll('-', '_'))
+      : undefined);
+  if (finalAlias) return finalAlias;
+  if (changed && parts[0] === 'gemini') return candidate;
+  return model;
+}
+
 function normalizeTokscaleModelNameForClient(value, client) {
   const model = String(value ?? '').trim();
   const clientId = normalizeTokscaleClientName(client);
-  if (clientId === 'antigravity') return ANTIGRAVITY_MODEL_ALIASES.get(model.toLowerCase()) || model;
+  if (clientId === 'antigravity') return normalizeAntigravityModelId(model);
   if (clientId === 'cursor' && /^(?:auto|default)$/i.test(model)) {
     return 'cursor-auto';
   }
@@ -699,7 +770,7 @@ function deviceHistoryRevision(devices) {
 }
 
 module.exports = {
-  hasDisjointReasoning, num, normalizeTokscaleClientName, normalizeTokscaleModelNameForClient,
+  hasDisjointReasoning, num, normalizeAntigravityModelId, normalizeTokscaleClientName, normalizeTokscaleModelNameForClient,
   normalizeTokscaleModelComponentSummary, sumOutputTokens, sumTokens,
   parseGraphResult, computeIntensities, localDayKey, dayKeyAddDays,
   computeStreaks, monthlyRollup, normalizeHistory, mergeHistories, mergeDailyMaps,
