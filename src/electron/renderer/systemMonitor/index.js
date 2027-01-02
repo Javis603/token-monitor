@@ -1071,8 +1071,11 @@
   }
   class SystemMeter extends HTMLElement {
     connectedCallback() {
+      if (this.closest('[aria-hidden="true"]')) {
+        if (!this.childElementCount) paintMeter(this);
+        return;
+      }
       paintMeter(this);
-      if (this.closest('.edge-dock-card[aria-hidden="true"]')) return;
       meters.add(this);
       if (!busy && (!timer || waitingForStorage || this.getAttribute('mode')==='bubble')) queueMicrotask(refresh);
     }
