@@ -45,6 +45,7 @@ function fakeTrayImage(width, height, bitmap) {
       crops.push(bounds);
       return {
         cropped: bounds,
+        getSize: () => bounds,
         resize(opts) { resizes.push(opts); return { resized: opts, source: 'cropped' }; }
       };
     },
@@ -128,6 +129,55 @@ test('tray:setIcons does not force-square the generated tray icons', () => {
   assert.notEqual(callEnd, -1, 'resizeTrayIconForPlatform call terminates with });');
   const callText = main.slice(callStart, callEnd + '});'.length);
   assert.doesNotMatch(callText, /square/, 'tray:setIcons must keep generated icons aspect-preserving (no square:true)');
+});
+
+test('Windows rebuilds cached tray images from the original artwork when primary DPI changes', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const screen = new (require('node:events').EventEmitter)();
+  let scaleFactor = 1;
+  screen.getPrimaryDisplay = () => ({ scaleFactor });
+  const paints = [];
+  let setIcons;
+  const context = {
+    process: { platform: 'win32' }, screen, settings: {},
+    ipcMain: { handle: (_, handler) => { setIcons = handler; } },
+    nativeImage: { createFromDataURL: () => ({ isEmpty: () => false, height: 44 }) },
+    shouldUseTemplateTrayIcon: () => false,
+    buildTrayIcon: () => ({ height: windowsTrayIconHeight(scaleFactor) }),
+    prepareTrayIconForPlatform(image, options) {
+      assert.equal(image.height, 44, 'never resample an already resized icon');
+      return { height: windowsTrayIconHeight(options.scaleFactor) };
+    },
+    updateTrayDisplay: () => paints.push(context.getDefaultTrayIcon().height)
+  };
+  const section = (start, end) => main.slice(main.indexOf(start), main.indexOf(end, main.indexOf(start)));
+  vm.runInNewContext([
+    section('const providerTrayIcons =', 'const windowShortcutRegistration'),
+    section('let defaultTrayIcon =', 'let embeddedHub ='),
+    section("  ipcMain.handle('tray:setIcons'", "  ipcMain.handle('usage:fullScan'"),
+    'globalThis.icons = providerTrayIcons;'
+  ].join('\n'), context);
+  const ready = main.slice(main.indexOf('app.whenReady().then('));
+  vm.runInNewContext(ready.slice(ready.indexOf('ensureSettingsLoaded();') + 'ensureSettingsLoaded();'.length,
+    ready.indexOf('const onboardingDecision')), context);
+  const png = 'data:image/png;base64,mark';
+  setIcons(null, { custom: png, codex: png });
+  screen.emit('display-metrics-changed', {}, { scaleFactor: 2 }, ['scaleFactor']);
+  assert.deepEqual(paints, [16], 'ignore a secondary display change');
+  scaleFactor = 2;
+  screen.emit('display-added');
+  assert.deepEqual(paints, [16, 32]);
+  assert.equal(context.icons.custom.height, 32);
+  assert.equal(context.icons.codex.height, 32);
+  setIcons(null, { custom: null });
+  scaleFactor = 1.25;
+  screen.emit('display-metrics-changed', {}, screen.getPrimaryDisplay(), ['scaleFactor']);
+  assert.equal(context.icons.custom, undefined);
+  assert.equal(context.icons.codex.height, 20);
+  scaleFactor = 1;
+  screen.emit('display-removed');
+  assert.equal(context.icons.codex.height, 16);
+  assert.deepEqual(paints, [16, 32, 32, 20, 16]);
 });
 
 test('macOS reuses the rendered PNG only while its template mode is unchanged', () => {
@@ -249,6 +299,25 @@ test('trimTrayIconPadding crops a padded tray bitmap and leaves a full-bleed one
   const blank = fakeTrayImage(44, 44, Buffer.alloc(44 * 44 * 4));
   assert.equal(trimTrayIconPadding(blank), blank);
   assert.deepEqual(blank.crops, []);
+});
+
+test('Windows fits rectangular artwork inside a square before Explorer can cache its aspect', () => {
+  for (const [width, height, scaleFactor, expected] of [
+    [169, 34, 1, { x: 0, y: 6, width: 16, height: 3 }],
+    [10, 40, 1.5, { x: 9, y: 0, width: 6, height: 24 }],
+    [1000, 2, 1.25, { x: 0, y: 9, width: 20, height: 1 }]
+  ]) {
+    const size = windowsTrayIconHeight(scaleFactor);
+    const img = {
+      getSize: () => ({ width, height }),
+      toBitmap: () => Buffer.alloc(width * height * 4, 255),
+      resize: opts => ({ toBitmap: () => Buffer.alloc(opts.width * opts.height * 4, 255) })
+    };
+    const nativeImage = { createFromBitmap: (bitmap, options) => ({ bitmap, options }) };
+    const tile = prepareTrayIconForPlatform(img, { platform: 'win32', scaleFactor, nativeImage });
+    assert.deepEqual(tile.options, { width: size, height: size });
+    assert.deepEqual(trayIconOpaqueBounds(tile.bitmap, size, size), expected);
+  }
 });
 
 test('prepareTrayIconForPlatform trims before resizing on Windows only', () => {
