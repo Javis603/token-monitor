@@ -21,7 +21,6 @@ system-meter[hidden], #systemPane.hidden { display:none!important; }
 .sm-dim,.sm-axis,.sm-max,.sm-value small,.sm-stats { color:var(--muted); font-size:12px; }
 .sm-heading svg,.sm-title svg { flex:none; }
 .sm-heading .device-kind-icon { width:16px; height:16px; }
-.sm-local-tag { padding:2px 7px; border-radius:999px; background:var(--sm-line); color:var(--readable-muted); white-space:nowrap; }
 .sm-range { padding:3px; background:rgba(0,0,0,.16); border-radius:9px; gap:2px; }
 #systemPane .sm-option { border:0; border-radius:7px; background:none; padding:6px 10px; font-size:12px; white-space:nowrap; }
 #systemPane .sm-option:is(:enabled:hover,.on) { background:var(--sm-line); }
@@ -103,7 +102,7 @@ system-meter .sm-fleet {
 .sm-dock-peer + .sm-dock-peer { border-top:1px solid var(--sm-line); padding-top:10px; }
 .sm-dock-peer .sm-between { justify-content:flex-start; min-width:0; gap:6px; }
 .sm-dock-peer .sm-between b { font-size:13px; }
-.sm-local-tag {
+.sm-dock-peer .sm-local-tag {
   border-radius:5px; padding:2px 5px; background:var(--sm-line);
   color:var(--muted); font-size:10px; font-weight:500; white-space:nowrap;
 }

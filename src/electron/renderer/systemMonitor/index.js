@@ -628,7 +628,7 @@
       const count=fleetIds(devices().map(m=>m.deviceId),true).size;
       name.append(el('small','sm-dim',translate('dashboard.fleet.machineCount',{count})));
     }
-    if (row && !remote) name.append(el('small','sm-dim sm-local-tag',t('local')));
+    if (row && !remote) name.append(el('span','dash-session-badge',t('local')));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
       const count=machine.activeSessionCount || 0;

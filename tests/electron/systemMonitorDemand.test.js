@@ -857,7 +857,7 @@ test('Dashboard omits duplicate headings when header owns the scope and uses the
 
   monitor.dashboard(true, 'local', machines);
   await settle();
-  assert.equal(pane.querySelector('.sm-local-tag').textContent, 'system.local');
+  assert.equal(pane.querySelector('.sm-heading .dash-session-badge').textContent, 'system.local');
 });
 
 test('Dashboard labels buffered peer readings only while the peer stops reporting', async t => {
