@@ -947,17 +947,31 @@ async function refreshLimitProvider(providerId, account) {
   const provider = String(providerId || '').trim();
   if (isPluginLimitModuleId(provider)) {
     if (!pluginRuntime) return { ok: false, reason: 'unavailable', error: 'plugin runtime is not ready' };
+    // A visible Settings row can refresh without any quota-bearing Tray, Dock
+    // or Notch owner holding demand. Each request borrows its own owner so
+    // concurrent row refreshes cannot stop each other's sampler.
+    const owner = `manual.row-refresh:${provider}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`;
+    pluginRuntime.demandLimits(true, owner);
     try {
-      // A visible Settings row can refresh without any quota-bearing Tray,
-      // Dock or Notch owner holding demand. Borrow demand for this request so
-      // the sampler starts, then release it once the probe settles.
-      pluginRuntime.demandLimits(true, 'manual.row-refresh');
+      const outcome = limitRefreshOutcome(await pluginRuntime.refreshLimits(provider));
+      // A temporary demand that is released immediately destroys the sampler
+      // and its retry cooldown. Keep the lease until the runtime's retry time
+      // has passed, then release it.
+      let retryAt = 0;
       try {
-        return limitRefreshOutcome(await pluginRuntime.refreshLimits(provider));
-      } finally {
-        pluginRuntime.demandLimits(false, 'manual.row-refresh');
+        const state = pluginRuntime.limitDiagnostics?.()?.providers?.find(entry => entry.provider === provider);
+        retryAt = state?.retryAt ? Date.parse(state.retryAt) : 0;
+      } catch (_) {}
+      const delay = Number.isFinite(retryAt) ? retryAt - Date.now() : 0;
+      if (delay > 0) {
+        const timer = setTimeout(() => pluginRuntime.demandLimits(false, owner), delay + 250);
+        timer?.unref?.();
+      } else {
+        pluginRuntime.demandLimits(false, owner);
       }
+      return outcome;
     } catch (error) {
+      pluginRuntime.demandLimits(false, owner);
       return { ok: false, reason: 'failed', error: error?.message || String(error) };
     }
   }

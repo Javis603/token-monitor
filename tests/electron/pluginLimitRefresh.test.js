@@ -50,6 +50,7 @@ function providerContext({
         .filter(Boolean),
     limitAccountRefreshScope: (provider) => ({ provider }),
     limitRefreshOutcome,
+    setTimeout,
     runLimitInvalidation: async (runtime, scope) => {
       calls.runtime.push(scope);
       return { superseded: false };
@@ -63,11 +64,11 @@ function providerContext({
 }
 
 test("row refresh for a plugin module id runs the plugin runtime probe", async () => {
-  const calls = [];
-  const { ctx } = providerContext({
+  const probeCalls = [];
+  const { ctx, calls } = providerContext({
     pluginRuntime: {
       refreshLimits: async (provider) => {
-        calls.push(provider);
+        probeCalls.push(provider);
         return { superseded: false };
       },
     },
@@ -78,7 +79,11 @@ test("row refresh for a plugin module id runs the plugin runtime probe", async (
       ok: true,
     },
   );
-  assert.deepEqual(calls, [pluginId]);
+  assert.deepEqual(probeCalls, [pluginId]);
+  assert.equal(calls.demand.length, 2);
+  assert.deepEqual(calls.demand.map((entry) => entry[0]), [true, false]);
+  assert.equal(calls.demand[0][1], calls.demand[1][1]);
+  assert.match(calls.demand[0][1], /^manual\.row-refresh:plugin:sample:quota:/);
 });
 
 test("plugin row refresh reports unavailable, cooldown and failure outcomes", async () => {
@@ -129,6 +134,22 @@ test("built-in row refresh still runs through the limits runtime invalidation", 
   assert.deepEqual(plain(calls.runtime), [{ provider: "codex" }]);
   const noRuntime = providerContext();
   assert.equal((await noRuntime.ctx.refresh("codex")).reason, "unavailable");
+});
+
+test("temporary plugin refresh holds its demand until retry cooldown passes", async () => {
+  const seen = [];
+  const retryAt = new Date(Date.now() + 40).toISOString();
+  const pluginRuntime = {
+    refreshLimits: async () => ({ superseded: false }),
+    limitDiagnostics: () => ({ providers: [{ provider: pluginId, retryAt }] }),
+    demandLimits: (active, owner) => seen.push([active, owner]),
+  };
+  const { ctx } = providerContext({ pluginRuntime });
+  assert.deepEqual(plain(await ctx.refresh(pluginId)), { ok: true });
+  assert.deepEqual(seen.map((entry) => entry[0]), [true], "demand stays held during cooldown");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual(seen.map((entry) => entry[0]), [true, false]);
+  assert.equal(seen[0][1], seen[1][1]);
 });
 
 function availabilitySource(source) {

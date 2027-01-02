@@ -122,6 +122,9 @@ function createPluginLimits({ manager, getSettings, changed, cancelModule = () =
     refreshMs() {
       return runtime?.getSnapshot().refreshMs || normalizeLimitsRefreshMs(getSettings().limitsRefreshMs);
     },
+    diagnostics() {
+      return runtime?.getDiagnostics?.() || { enabled: false, active: false, queued: 0, providers: [] };
+    },
     dispose() { disposed = true; runtime?.stop(); runtime = null; retained = []; } };
 }
 module.exports = { MODULE_ID, identity, desktopProviderPreference, normalizeReading, createPluginLimits };
