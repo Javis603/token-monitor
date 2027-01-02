@@ -508,7 +508,6 @@ fn antigravity_db_cache_absent_and_empty_wals_allow_warm_hits() {
 
 /// Links `surface`'s conversation directory to an archived database, and
 /// returns the link, the archived file and a connection that keeps its WAL.
-#[cfg(unix)]
 fn linked_database(home: &Path, archive: &Path, surface: &str) -> (PathBuf, PathBuf, Connection) {
     let (target, conn) = database(archive, surface, "linked");
     conn.pragma_update(None, "journal_mode", "WAL").unwrap();
@@ -520,8 +519,116 @@ fn linked_database(home: &Path, archive: &Path, surface: &str) -> (PathBuf, Path
         .join(surface)
         .join("conversations/linked.db");
     fs::create_dir_all(link.parent().unwrap()).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&target, &link).unwrap();
     (link, target, conn)
+}
+
+fn open_in_wal_mode(path: &Path) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    conn
+}
+
+/// Creating a symlink on Windows needs Developer Mode or an elevated process.
+#[test]
+#[serial_test::serial]
+fn antigravity_symlink_shows_an_uncheckpointed_wal_of_either_name() {
+    use sessions::antigravity_cli::{
+        conversation_db_states, scan_antigravity_db_file, ConversationDbState,
+    };
+    for writes_through_link in [false, true] {
+        let home = tempfile::TempDir::new().unwrap();
+        let _env = cache_env(home.path());
+        let archive = tempfile::TempDir::new().unwrap();
+        let (link, target, conn) = linked_database(home.path(), archive.path(), "antigravity");
+        let clients = ["antigravity-extension"];
+        // On Windows the first scan creates an empty WAL beside the link, so
+        // only the second one finds nothing changed and caches its reading.
+        for _ in 0..2 {
+            assert_eq!(scan(home.path(), &clients)[0].tokens.input, 100);
+        }
+        drop(conn);
+
+        let writer = open_in_wal_mode(if writes_through_link { &link } else { &target });
+        let main_before = fs::read(&target).unwrap();
+        insert(&writer, 0, "shared-response", 900);
+        assert_eq!(fs::read(&target).unwrap(), main_before);
+        // Only Windows keeps the sidecars beside the name that was opened. An
+        // earlier scan can have left an empty one there.
+        let beside_link = fs::metadata(sqlite_sidecars::sidecar(&link, "-wal"));
+        assert_eq!(
+            beside_link.is_ok_and(|wal| wal.len() > 0),
+            cfg!(windows) && writes_through_link
+        );
+        let read = scan_antigravity_db_file(&link, "antigravity-extension");
+        assert!(read.complete);
+        assert_eq!(read.messages[0].tokens.input, 900);
+        assert_eq!(scan(home.path(), &clients)[0].tokens.input, 900);
+        let states = conversation_db_states(std::slice::from_ref(&link));
+        assert_eq!(states, [ConversationDbState::Readable]);
+
+        // Two writers that do not see each other leave no name that shows
+        // everything, so the last complete reading stays.
+        #[cfg(windows)]
+        {
+            let other = open_in_wal_mode(if writes_through_link { &target } else { &link });
+            insert(&other, 1, "other-response", 50);
+            assert!(!scan_antigravity_db_file(&link, "antigravity-extension").complete);
+            let states = conversation_db_states(std::slice::from_ref(&link));
+            assert_eq!(states, [ConversationDbState::Unreadable]);
+            assert_eq!(scan(home.path(), &clients)[0].tokens.input, 100);
+        }
+    }
+}
+
+/// How Windows needs the name to be chosen, checked on every platform.
+#[test]
+#[serial_test::serial]
+fn antigravity_symlink_is_opened_under_the_name_with_pending_sidecars() {
+    use sqlite_sidecars::{name_with_pending_sidecars, sidecar};
+    let home = tempfile::TempDir::new().unwrap();
+    let archive = tempfile::TempDir::new().unwrap();
+    let (link, target, conn) = linked_database(home.path(), archive.path(), "antigravity");
+    drop(conn);
+    let canonical = fs::canonicalize(&target).unwrap();
+    let chosen = |path: &Path| {
+        let name = name_with_pending_sidecars(path);
+        (name.path, name.complete)
+    };
+
+    for suffix in ["-wal", "-journal"] {
+        let (beside_link, beside_target) = (sidecar(&link, suffix), sidecar(&target, suffix));
+        assert_eq!(chosen(&link), (link.clone(), true));
+        fs::write(&beside_target, b"").unwrap();
+        assert_eq!(chosen(&link), (link.clone(), true), "empty {suffix}");
+        fs::write(&beside_target, b"pending").unwrap();
+        assert_eq!(chosen(&link), (canonical.clone(), true), "target {suffix}");
+        assert_eq!(chosen(&target), (target.clone(), true));
+        fs::write(&beside_link, b"pending").unwrap();
+        assert_eq!(chosen(&link), (link.clone(), false), "both {suffix}");
+        fs::remove_file(&beside_target).unwrap();
+        assert_eq!(chosen(&link), (link.clone(), true), "link {suffix}");
+        fs::remove_file(&beside_link).unwrap();
+    }
+
+    // The chosen name leads to rows the main file does not hold yet.
+    let conn = open_in_wal_mode(&target);
+    let main_before = fs::read(&target).unwrap();
+    insert(&conn, 0, "shared-response", 900);
+    assert_eq!(fs::read(&target).unwrap(), main_before);
+    let name = name_with_pending_sidecars(&link);
+    assert_eq!(name.path, canonical);
+    let read =
+        sessions::antigravity_cli::scan_antigravity_db_file(&name.path, "antigravity-extension");
+    assert_eq!(read.messages[0].tokens.input, 900);
+    drop(conn);
+
+    fs::remove_file(&target).unwrap();
+    assert_eq!(chosen(&link), (link.clone(), false), "broken link");
 }
 
 #[cfg(unix)]
@@ -1224,7 +1331,28 @@ fn antigravity_unidentified_exports_are_matched_in_any_order() {
     };
     // Database rows, dated exports, undated exports, and the models left.
     type Rows<'a> = &'a [(&'a str, i64)];
-    let cases: [(&str, Rows, Rows, Rows, &[&str]); 7] = [
+    let cases: [(&str, Rows, Rows, Rows, &[&str]); 10] = [
+        (
+            "an unnamed copy matches the same one of two equal dated exports",
+            &[(UNKNOWN, 1)],
+            &[(FLASH, 1), (CLAUDE, 1)],
+            &[],
+            &[FLASH],
+        ),
+        (
+            "an unnamed copy matches the same one of two equal undated exports",
+            &[(UNKNOWN, 1)],
+            &[],
+            &[(FLASH, 9), (CLAUDE, 9)],
+            &[FLASH],
+        ),
+        (
+            "an unnamed copy matches the same one of two undated exports",
+            &[(UNKNOWN, 1)],
+            &[],
+            &[(FLASH, 8), (CLAUDE, 9)],
+            &[CLAUDE],
+        ),
         (
             "an unnamed undated export leaves the named copy",
             &[(FLASH, 1), (CLAUDE, 1)],

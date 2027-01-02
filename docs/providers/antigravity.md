@@ -36,9 +36,10 @@ When Antigravity tracking is enabled and at least one native root exists, `maybe
 Each RPC makes the language server load that conversation and keep it in memory until it restarts, so the engine asks only for usage it cannot read itself:
 
 - A readable `.db` never uses RPC, whether it is a symlink, active or still without usage. Its rows also outrank an older export. Exports already in `antigravity-cache` stay on disk, including those of deleted conversations.
-- A `.db` whose rows all fail to decode, a `.pb` without a `.db`, and a `brain/<id>` directory without either are requested once. The manifest's `rpcSources` records the files behind each answer: the conversation file, pending SQLite sidecars and everything inside its `brain` directory. The conversation is requested again when one of them changes, or when its cached export is missing or damaged. An answer without usage has no export to check. A `.pb` the connected servers do not know stays pending, because another app's server may know it.
-- A `.db` that is locked or cannot be read in full keeps its last scanned usage and is checked again on each sync. Only one that stays that way for 10 minutes is requested.
-- Copies of one conversation in several roots are judged separately, because one can hold usage another does not.
+- A `.db` whose rows all fail to decode, a `.pb` without a `.db` in the same directory, and a `brain/<id>` directory of a conversation without either are requested once. The manifest's `rpcSources` records the files behind each answer: the conversation file, the target of a symlink, pending SQLite sidecars and everything inside its `brain` directory. The conversation is requested again when one of them changes, or when its cached export is missing or damaged. An answer without usage has no export to check. A `.pb` the connected servers do not know stays pending, because another app's server may know it.
+- A `.db` that is locked or cannot be read in full keeps its last scanned usage and is checked again on each sync. Only one that stays that way for 10 minutes is requested. Each copy has its own 10 minutes.
+- Copies of one conversation in several roots are judged separately, because one can hold usage another does not. A readable `.db` in one root therefore does not stop the request for a `.pb` in another.
+- On Windows, SQLite looks for a symlinked database's WAL beside the name it opened. The engine opens whichever of the link and its target has a pending sidecar. When both do, no name shows everything, so the database counts as unreadable.
 
 Retried generations are one row per attempt, as in the RPC export. The database keeps attempts in `chatModel` field 17, and their sum in field 4 is used only when no attempt has usage.
 

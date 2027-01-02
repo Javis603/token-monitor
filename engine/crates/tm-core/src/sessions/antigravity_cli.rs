@@ -71,6 +71,7 @@ use super::utils::{
     sqlite_for_each_row_on, BoundedJsonlRead, SqliteScan,
 };
 use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
+use crate::sqlite_sidecars::name_to_open;
 use crate::{pricing, provider_identity, TokenBreakdown};
 use rayon::prelude::*;
 use rusqlite::{Connection, OptionalExtension};
@@ -397,7 +398,8 @@ fn parse_antigravity_db_file_inner(
     replica: bool,
     now_ms: i64,
 ) -> AntigravityDbRead {
-    let Some(conn) = open_readonly_sqlite_opt(path) else {
+    let name = name_to_open(path);
+    let Some(conn) = open_readonly_sqlite_opt(&name.path) else {
         return AntigravityDbRead::default();
     };
     if conn.busy_timeout(Duration::from_millis(100)).is_err()
@@ -444,8 +446,8 @@ fn parse_antigravity_db_file_inner(
     // must not declare this client's history complete then: the rest of the
     // family's snapshot could otherwise replace what this file still holds.
     let read_complete = match scan {
-        SqliteScan::Ran => true,
-        SqliteScan::NotPrepared => !has_gen_metadata(&conn),
+        SqliteScan::Ran => name.complete,
+        SqliteScan::NotPrepared => name.complete && !has_gen_metadata(&conn),
         SqliteScan::NotOpened | SqliteScan::NotExecuted | SqliteScan::Incomplete => false,
     };
     let session_models = SessionModels::from_blobs(rows.iter().map(|(_, blob)| blob.as_slice()));
@@ -566,7 +568,11 @@ pub fn conversation_db_states(paths: &[PathBuf]) -> Vec<ConversationDbState> {
 }
 
 fn read_conversation_db_state(path: &Path) -> rusqlite::Result<ConversationDbState> {
-    let conn = open_readonly_sqlite(path)?;
+    let name = name_to_open(path);
+    if !name.complete {
+        return Ok(ConversationDbState::Unreadable);
+    }
+    let conn = open_readonly_sqlite(&name.path)?;
     conn.busy_timeout(Duration::from_millis(100))?;
     conn.execute_batch("BEGIN")?;
     let (has_tables, has_generations) = conn.query_row(

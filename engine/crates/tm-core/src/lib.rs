@@ -12371,12 +12371,23 @@ fn drop_unidentified_database_copies(
         let same_time = |(position, export): &(usize, &UnifiedMessage), copy: &UnifiedMessage| {
             *position >= first_undated || export.timestamp == copy.timestamp
         };
-        // The best evidence goes first: an own time, then an equal model.
-        exports.sort_by_key(|export| {
+        // The best evidence goes first: an own time, then an equal model. The
+        // rest only breaks ties, so that the order in which the exports were
+        // read never decides which of them stays.
+        exports.sort_by_cached_key(|export| {
+            let (position, message) = *export;
             let names_a_copy = copies
                 .iter()
-                .any(|copy| same_time(export, copy) && copy.model_id == export.1.model_id);
-            (export.0 >= first_undated, !names_a_copy)
+                .any(|copy| same_time(export, copy) && copy.model_id == message.model_id);
+            (
+                position >= first_undated,
+                !names_a_copy,
+                message.timestamp,
+                &message.model_id,
+                &message.pricing_model_id,
+                &message.provider_id,
+                message.billing_identity.id(),
+            )
         });
         let matched = match_in_order(exports.len(), copies.len(), |export, copy| {
             same_time(&exports[export], copies[copy])

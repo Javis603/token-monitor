@@ -315,7 +315,7 @@ pub struct AntigravityManifest {
         skip_serializing_if = "BTreeSet::is_empty"
     )]
     answers_without_usage: BTreeSet<String>,
-    /// When each currently unreadable database was first seen that way.
+    /// When each currently unreadable database, by path, was first seen that way.
     #[serde(
         rename = "unreadableSinceMs",
         default,
@@ -452,6 +452,10 @@ pub struct ManifestSessionEntry {
 struct SourceStamp {
     modified: SystemTime,
     len: u64,
+    /// Where a symlink leads, since another file can have the same size and
+    /// times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
     #[serde(
         rename = "changeCounter",
         default,
@@ -697,7 +701,15 @@ fn local_usage_is_complete() -> Result<bool> {
     }) {
         return Ok(false);
     }
-    if local.unreadable_since_ms != manifest.unreadable_since_ms {
+    // The earlier reuse marker compares only the newest time directly inside a
+    // `brain` directory, which a write further down leaves unchanged. Replace it
+    // with `rpcSources` before such a write can go unnoticed.
+    let reuses_earlier_marker = local.encoded().any(|(id, _)| {
+        previous
+            .get(id.as_str())
+            .is_some_and(|entry| entry.historical_rpc_reusable)
+    });
+    if reuses_earlier_marker || local.unreadable_since_ms != manifest.unreadable_since_ms {
         let cache_dir = get_antigravity_cache_dir()?;
         ensure_config_dir()?;
         ensure_dir(&cache_dir)?;
@@ -755,45 +767,47 @@ fn inspect_local_conversations(
     databases.dedup();
     let (ids, paths): (Vec<String>, Vec<PathBuf>) = databases.into_iter().unzip();
     let states = conversation_db_states(&paths);
-    let mut start = 0;
-    while start < ids.len() {
-        let id = &ids[start];
-        let end = start + ids[start..].partition_point(|other| other == id);
-        let mut encoded = Vec::new();
-        let mut unreadable = Vec::new();
-        for (path, state) in paths[start..end].iter().zip(&states[start..end]) {
-            match state {
-                ConversationDbState::Readable => {}
-                ConversationDbState::Undecodable => encoded.push(path.clone()),
-                ConversationDbState::Unreadable => unreadable.push(path.clone()),
-            }
-        }
-        if !unreadable.is_empty() {
-            let since = manifest
-                .unreadable_since_ms
-                .get(id)
-                .map_or(now_ms, |since| now_ms.min(*since));
-            local.unreadable_since_ms.insert(id.clone(), since);
-            if now_ms - since >= UNREADABLE_DATABASE_GRACE.as_millis() as u64 {
-                encoded.extend(unreadable);
-            }
-        }
-        // Copies of one conversation can differ, so a readable one says nothing
-        // about what another holds.
-        let conversation = if encoded.is_empty() {
-            LocalConversation::Scanned
-        } else {
-            encoded.sort();
-            LocalConversation::Encoded(EncodedConversation::new(encoded))
-        };
-        local.by_id.insert(id.clone(), conversation);
-        start = end;
-    }
 
-    let mut exports: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    let mut leftovers: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    // Copies of one conversation can differ, so each is judged on its own. What
+    // one directory holds says nothing about a copy in another.
+    let mut encoded: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    let mut databases_in: BTreeMap<PathBuf, HashMap<&str, bool>> = BTreeMap::new();
+    for ((id, path), state) in ids.iter().zip(&paths).zip(states) {
+        let needs_server = match state {
+            ConversationDbState::Readable => false,
+            ConversationDbState::Undecodable => true,
+            ConversationDbState::Unreadable => {
+                let key = path.to_string_lossy().into_owned();
+                let since = manifest
+                    .unreadable_since_ms
+                    .get(&key)
+                    .map_or(now_ms, |since| now_ms.min(*since));
+                local.unreadable_since_ms.insert(key, since);
+                now_ms - since >= UNREADABLE_DATABASE_GRACE.as_millis() as u64
+            }
+        };
+        if needs_server {
+            encoded.entry(id.clone()).or_default().push(path.clone());
+        }
+        local.by_id.insert(id.clone(), LocalConversation::Scanned);
+        if let Some(directory) = path.parent() {
+            databases_in
+                .entry(directory.to_path_buf())
+                .or_default()
+                .insert(id, needs_server);
+        }
+    }
+    // Two roots can lead to the same directory.
+    let databases_in: HashMap<PathBuf, HashMap<&str, bool>> = databases_in
+        .into_iter()
+        .map(|(directory, found)| (canonical(&directory), found))
+        .collect();
+
+    let mut leftovers: Vec<(String, PathBuf)> = Vec::new();
     for root in antigravity_data_roots()? {
         let conversations_dir = root.join("conversations");
+        let databases_here = databases_in.get(&canonical(&conversations_dir));
+        let database_here = |id: &str| databases_here.and_then(|found| found.get(id)).copied();
         if conversations_dir.exists() {
             for entry in fs::read_dir(&conversations_dir)? {
                 let path = entry?.path();
@@ -803,8 +817,9 @@ fn inspect_local_conversations(
                 let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
                     continue;
                 };
-                if !local.by_id.contains_key(id) {
-                    exports.entry(id.to_string()).or_default().push(path);
+                // A database in the same directory replaced it.
+                if database_here(id).is_none() {
+                    encoded.entry(id.to_string()).or_default().push(path);
                 }
             }
         }
@@ -816,29 +831,31 @@ fn inspect_local_conversations(
                 if id.trim().is_empty() || id == "tempmediaStorage" || !entry.path().is_dir() {
                     continue;
                 }
-                if !matches!(local.by_id.get(&id), Some(LocalConversation::Scanned)) {
-                    leftovers.entry(id).or_default().push(entry.path());
+                // It accompanies a database here that the scanner reads.
+                if database_here(&id) != Some(false) {
+                    leftovers.push((id, entry.path()));
                 }
             }
         }
     }
     // Antigravity writes to a conversation's `brain` directory while it runs, so
-    // a change there can precede the one to the conversation file.
-    for (id, paths) in leftovers {
-        match local.by_id.get_mut(&id) {
-            Some(LocalConversation::Encoded(conversation)) => {
-                let paths = [std::mem::take(&mut conversation.paths), paths].concat();
-                *conversation = EncodedConversation::new(paths);
-            }
-            _ => exports.entry(id).or_default().extend(paths),
+    // a change there can precede the one to the conversation file. Without such
+    // a file it counts only when no database holds the conversation.
+    for (id, path) in leftovers {
+        if encoded.contains_key(&id) || !local.by_id.contains_key(&id) {
+            encoded.entry(id).or_default().push(path);
         }
     }
-    for (id, mut paths) in exports {
+    for (id, mut paths) in encoded {
         paths.sort();
         let conversation = LocalConversation::Encoded(EncodedConversation::new(paths));
         local.by_id.insert(id, conversation);
     }
     Ok(local)
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 impl EncodedConversation {
@@ -1767,8 +1784,14 @@ fn source_stamps(paths: &[PathBuf]) -> Option<Vec<SourceStamp>> {
 /// Identify a source's current content, following a symlink to it.
 fn source_stamp(path: &Path) -> Option<SourceStamp> {
     let metadata = fs::metadata(path).ok()?;
+    let target = if fs::symlink_metadata(path).ok()?.is_symlink() {
+        // A path that is not valid Unicode could not be written to the manifest.
+        Some(fs::canonicalize(path).ok()?.to_string_lossy().into_owned())
+    } else {
+        None
+    };
     if metadata.is_dir() {
-        return directory_stamp(path, &metadata);
+        return directory_stamp(path, &metadata, target);
     }
     let mut change_counter = None;
     let mut sidecars = Vec::new();
@@ -1790,6 +1813,7 @@ fn source_stamp(path: &Path) -> Option<SourceStamp> {
     Some(SourceStamp {
         modified: metadata.modified().ok()?,
         len: metadata.len(),
+        target,
         change_counter,
         sidecars,
     })
@@ -1798,7 +1822,11 @@ fn source_stamp(path: &Path) -> Option<SourceStamp> {
 /// The latest change anywhere inside a `brain` directory and the size of its
 /// files. Transcripts sit a few levels down, where writing to one leaves the
 /// directories above it unchanged. Symlinks inside are not followed.
-fn directory_stamp(root: &Path, metadata: &fs::Metadata) -> Option<SourceStamp> {
+fn directory_stamp(
+    root: &Path,
+    metadata: &fs::Metadata,
+    target: Option<String>,
+) -> Option<SourceStamp> {
     /// Far beyond what one conversation holds.
     const MAX_ENTRIES: usize = 10_000;
 
@@ -1838,6 +1866,7 @@ fn directory_stamp(root: &Path, metadata: &fs::Metadata) -> Option<SourceStamp> 
     Some(SourceStamp {
         modified,
         len,
+        target,
         change_counter: None,
         sidecars: Vec::new(),
     })
@@ -7481,6 +7510,12 @@ mod tests {
         connection
     }
 
+    /// How the manifest names a database, with the separators of the platform.
+    fn manifest_key(path: &Path) -> String {
+        let path: PathBuf = path.components().collect();
+        path.to_string_lossy().into_owned()
+    }
+
     fn metadata_requests(seen: &Mutex<Vec<String>>) -> usize {
         seen.lock()
             .unwrap()
@@ -7870,11 +7905,12 @@ mod tests {
         assert_eq!(cached_input("encoded"), Some(10));
         assert_eq!(sync_and_count(&connections, &seen), (0, 0));
         let mut manifest = load_antigravity_manifest().unwrap();
+        let key = manifest_key(&locked);
         assert_eq!(
             manifest.unreadable_since_ms.keys().collect::<Vec<_>>(),
-            ["locked"]
+            [&key]
         );
-        manifest.unreadable_since_ms.insert("locked".to_string(), 1);
+        manifest.unreadable_since_ms.insert(key, 1);
         save_antigravity_manifest(&manifest).unwrap();
         assert_eq!(sync_and_count(&connections, &seen), (1, 1));
         assert_eq!(sync_and_count(&connections, &seen), (0, 0));
@@ -7921,11 +7957,12 @@ mod tests {
             _ => None,
         });
         let connections = [enrichment_test_connection(port)];
+        let key = manifest_key(&database);
         let since = || {
             load_antigravity_manifest()
                 .unwrap()
                 .unreadable_since_ms
-                .get("locked")
+                .get(&key)
                 .copied()
         };
 
@@ -7936,9 +7973,7 @@ mod tests {
 
         let mut manifest = load_antigravity_manifest().unwrap();
         let expired = first_seen - UNREADABLE_DATABASE_GRACE.as_millis() as u64;
-        manifest
-            .unreadable_since_ms
-            .insert("locked".to_string(), expired);
+        manifest.unreadable_since_ms.insert(key.clone(), expired);
         save_antigravity_manifest(&manifest).unwrap();
         assert_eq!(sync_and_count(&connections, &seen), (1, 1));
         assert_eq!(sync_and_count(&connections, &seen), (0, 0));
@@ -7946,6 +7981,165 @@ mod tests {
         writer.execute_batch("ROLLBACK").unwrap();
         assert_eq!(sync_and_count(&connections, &seen), (0, 0));
         assert_eq!(since(), None, "the next lock starts a new wait");
+    }
+
+    #[test]
+    #[serial]
+    fn each_copy_waits_for_its_own_time_to_become_readable() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let [first, second] = ["antigravity-cli", "antigravity"].map(|surface| {
+            let path = temp
+                .path()
+                .join(format!(".gemini/{surface}/conversations/copied.db"));
+            let connection = write_conversation_database(&path, &[readable_generation()]);
+            (manifest_key(&path), connection)
+        });
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        let waiting = || load_antigravity_manifest().unwrap().unreadable_since_ms;
+
+        // A time recorded for the conversation does not say which copy it was.
+        let mut manifest = AntigravityManifest::default();
+        manifest.unreadable_since_ms.insert("copied".to_string(), 1);
+        save_antigravity_manifest(&manifest).unwrap();
+        first.1.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(waiting().keys().collect::<Vec<_>>(), [&first.0]);
+        assert!(waiting()[&first.0] > 1);
+
+        let mut manifest = load_antigravity_manifest().unwrap();
+        manifest.unreadable_since_ms.insert(first.0.clone(), 1);
+        save_antigravity_manifest(&manifest).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+
+        first.1.execute_batch("ROLLBACK").unwrap();
+        second.1.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(waiting().keys().collect::<Vec<_>>(), [&second.0]);
+        assert!(waiting()[&second.0] > 1);
+
+        // Its own time still runs out.
+        let mut manifest = load_antigravity_manifest().unwrap();
+        manifest.unreadable_since_ms.insert(second.0.clone(), 1);
+        save_antigravity_manifest(&manifest).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+    }
+
+    #[test]
+    #[serial]
+    fn a_readable_database_does_not_hide_an_export_in_another_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let root = |surface: &str| temp.path().join(".gemini").join(surface);
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        for (id, readable, exported) in [
+            ("cli", "antigravity-cli", "antigravity"),
+            ("backup", "antigravity", "antigravity-backup"),
+        ] {
+            let database = root(readable).join(format!("conversations/{id}.db"));
+            write_conversation_database(&database, &[readable_generation()]);
+            let brain = root(readable).join("brain").join(id);
+            fs::create_dir_all(&brain).unwrap();
+            // One beside the database itself is an older form of it.
+            fs::write(database.with_extension("pb"), b"older").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{id}");
+
+            let export = root(exported).join(format!("conversations/{id}.pb"));
+            fs::create_dir_all(export.parent().unwrap()).unwrap();
+            fs::write(&export, b"first").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1), "{id}");
+            assert_eq!(cached_input(id), Some(10));
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{id}");
+            fs::write(&export, b"another turn").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1), "{id}");
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{id}");
+
+            // What happens around the readable copy is the scanner's concern.
+            write_conversation_database(&database, &[readable_generation()]);
+            fs::write(brain.join("plan.md"), b"plan").unwrap();
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{id}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn a_link_to_another_file_of_the_same_size_and_age_is_requested_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let root = temp.path().join(".gemini/antigravity");
+        let conversations = root.join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        fs::create_dir_all(root.join("brain")).unwrap();
+        let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let targets = ["first", "second"].map(|name| {
+            let target = temp.path().join(name);
+            let plans = target.join("plans");
+            fs::create_dir_all(&plans).unwrap();
+            drop(write_conversation_database(
+                &target.join("encoded.db"),
+                &[name.as_bytes().repeat(6)[..30].to_vec()],
+            ));
+            fs::write(target.join("encoded.pb"), &name.as_bytes()[..5]).unwrap();
+            for path in [target.join("encoded.db"), target.join("encoded.pb"), plans] {
+                fs::File::open(path).unwrap().set_modified(time).unwrap();
+            }
+            target
+        });
+        let links = [
+            (conversations.join("database.db"), "encoded.db"),
+            (conversations.join("export.pb"), "encoded.pb"),
+            (root.join("brain/leftover"), "plans"),
+        ];
+        let point_to = |target: &Path, (link, name): &(PathBuf, &str)| {
+            let _ = fs::remove_file(link);
+            std::os::unix::fs::symlink(target.join(name), link).unwrap();
+        };
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        links.iter().for_each(|link| point_to(&targets[0], link));
+        assert_eq!(sync_and_count(&connections, &seen), (1, 3));
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        for link in &links {
+            let before = source_stamp(&link.0).unwrap();
+            point_to(&targets[1], link);
+            let after = source_stamp(&link.0).unwrap();
+            assert_ne!(before.target, after.target);
+            assert_eq!(
+                SourceStamp {
+                    target: None,
+                    ..before
+                },
+                SourceStamp {
+                    target: None,
+                    ..after
+                },
+                "only the target tells the two apart"
+            );
+            assert_eq!(sync_and_count(&connections, &seen), (1, 1), "{}", link.1);
+            assert_eq!(sync_and_count(&connections, &seen), (0, 0), "{}", link.1);
+        }
     }
 
     #[test]
@@ -10056,8 +10250,52 @@ mod tests {
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
         assert_eq!(sync_and_count(&connections, &seen), (0, 0));
         let upgraded = load_antigravity_manifest().unwrap();
-        assert!(upgraded.unreadable_since_ms.contains_key("locked"));
+        let key = manifest_key(&locked);
+        assert!(upgraded.unreadable_since_ms.contains_key(&key));
         assert_eq!(upgraded.rpc_sources, manifest.rpc_sources);
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+    }
+
+    #[test]
+    #[serial]
+    fn exports_from_earlier_versions_follow_nested_changes_without_an_rpc_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = TestEnvGuard::redirect_to(temp.path());
+        let logs = temp
+            .path()
+            .join(".gemini/antigravity/brain/upgraded/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript.jsonl");
+        fs::write(&transcript, b"{}\n").unwrap();
+        let (port, seen) = serve_rpc_requests(move |method, _| match method {
+            "GetAllCascadeTrajectories" => Some((200, r#"{"cascadeTrajectories":[]}"#.into())),
+            "GetCascadeTrajectoryGeneratorMetadata" => {
+                Some((200, timestamped_test_metadata(10, 5)))
+            }
+            _ => None,
+        });
+        let connections = [enrichment_test_connection(port)];
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
+        let manifest = load_antigravity_manifest().unwrap();
+        let path = get_antigravity_manifest_path().unwrap();
+        let mut earlier = serde_json::to_value(&manifest).unwrap();
+        earlier.as_object_mut().unwrap().remove("rpcSources");
+        earlier["sessions"][0]["historicalRpcReusable"] = true.into();
+        fs::write(&path, earlier.to_string()).unwrap();
+
+        // Nothing is locked and nothing needs RPC.
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        let upgraded = load_antigravity_manifest().unwrap();
+        assert_eq!(upgraded.rpc_sources, manifest.rpc_sources);
+        assert!(!upgraded.sessions[0].historical_rpc_reusable);
+        let saved = fs::read(&path).unwrap();
+        assert_eq!(sync_and_count(&connections, &seen), (0, 0));
+        assert_eq!(fs::read(&path).unwrap(), saved, "upgraded only once");
+
+        let mut file = fs::File::options().append(true).open(&transcript).unwrap();
+        file.write_all(b"{}\n").unwrap();
+        drop(file);
+        assert_eq!(sync_and_count(&connections, &seen), (1, 1));
         assert_eq!(sync_and_count(&connections, &seen), (0, 0));
     }
 
