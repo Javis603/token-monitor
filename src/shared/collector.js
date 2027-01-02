@@ -31,6 +31,7 @@ const {
   emptyPeriod,
   extractUsageBundleFromTokscale,
   mergeNormalizedPeriods,
+  mergeWslPeriod,
   mergePeriods,
   normalizeClientName,
   normalizePeriod,
@@ -1193,9 +1194,9 @@ async function collectUsageOnce(options) {
   const wslPending = Boolean(!wslResult && options.wslRefresh?.pending);
   // The host periods are already normalized. Re-normalizing them here walked
   // every retained session on each watch tick; only the WSL overlay is new.
-  today = mergeNormalizedPeriods(windowsPeriods.today, wslBundle.today);
-  month = mergeNormalizedPeriods(windowsPeriods.month, wslBundle.month);
-  allTime = mergeNormalizedPeriods(windowsPeriods.allTime, wslBundle.allTime);
+  today = mergeWslPeriod(windowsPeriods.today, wslBundle.today);
+  month = mergeWslPeriod(windowsPeriods.month, wslBundle.month);
+  allTime = mergeWslPeriod(windowsPeriods.allTime, wslBundle.allTime);
   throwIfAborted(options.signal);
 
   // The renderer intentionally uses the live today period while a day is in
