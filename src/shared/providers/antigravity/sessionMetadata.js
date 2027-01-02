@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { antigravityDataRoots } = require('./selfSync');
-const { discoverAntigravityAcpPaths } = require('./acpPaths');
+const { discoverAntigravityAcpPaths, inspectAntigravityAcpPaths } = require('./acpPaths');
 const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
 const { tokscaleScanClientIds } = require('../../tokscaleClientMapping');
@@ -728,14 +728,24 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       meta.turnEnded = turn.turnEnded;
       if (turn.inputAt) meta.lastUsedAt = new Date(turn.inputAt).toISOString();
     } else if (meta && deletedCatalogSession && t3OwnerAbsent && !hasCustomAntigravityRoots) {
-      const dbCheck = inspectConversationDbs(sessionId, home, env, context.deps?.antigravityAcpPaths);
-      if (!dbCheck.lookupFailed && dbCheck.files.length === 0) {
+      const acpCheck = inspectAntigravityAcpPaths({ homeDir: home, env });
+      const dbCheck = inspectConversationDbs(sessionId, home, env, context.deps?.antigravityAcpPaths ?? acpCheck.paths);
+      if (!acpCheck.lookupFailed && !dbCheck.lookupFailed && dbCheck.files.length === 0) {
         // A conversation previously backed by a native catalog store that is now
         // confirmed absent from every readable catalog, unowned by T3, and has no
         // local conversation DB copy has been deleted; do not leave it falling
         // back to the 10-minute running window.
         meta.turnEnded = true;
+        meta.turnEndedInferred = true;
+      } else if (previous?.turnEndedInferred) {
+        // Deletion evidence no longer holds (e.g. a conversation DB reappeared
+        // unreadable), so revoke the earlier inferred completion.
+        meta.turnEnded = null;
       }
+    } else if (previous?.turnEndedInferred) {
+      const target = meta || { catalogOnly: true };
+      target.turnEnded = null;
+      if (!meta) result.set(sessionId, target);
     }
     if (meta && previous && Object.prototype.hasOwnProperty.call(previous, 'titleFallback')) meta.titleFallback = previous.titleFallback;
     if (meta?.catalogTitle !== null) continue;

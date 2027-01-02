@@ -2610,3 +2610,51 @@ test('Antigravity requires native catalog provenance and confirmed T3 revocation
   });
   assert.equal(revokedResolved.get(nativeWithT3Id)?.turnEnded, true);
 });
+
+test('Antigravity skips deletion inference on ACP discovery errors and revokes inferred completion when a DB reappears', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const now = Date.now();
+  const recent = new Date(now - 30_000).toISOString();
+
+  // Case 1: ACP root lookup throws EACCES during discovery -> do not infer deletion.
+  const acpId = '97979797-9797-4979-8979-979797979797';
+  const acpKey = `antigravity:${acpId}`;
+  const acpConvDir = path.join(store.home, '.gemini', 'antigravity-acp', 'conversations');
+  fs.mkdirSync(acpConvDir, { recursive: true });
+  const originalStatSync = fs.statSync;
+  t.mock.method(fs, 'statSync', (target, ...args) => {
+    if (path.resolve(String(target)) === path.resolve(acpConvDir)) {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    return originalStatSync(target, ...args);
+  });
+  const withAcpEacces = resolveSessionMetadata(new Set([acpId]), {
+    home: store.home,
+    deps: { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
+    metadata: new Map([[acpKey, { catalogTitle: 'ACP session', catalogTitleSource: store.dbPath }]]),
+    now,
+    periods: sideQuestionPeriods(acpKey, acpId, recent)
+  });
+  assert.equal(withAcpEacces.get(acpId)?.turnEnded, undefined, 'EACCES during ACP discovery must not mark conversation as deleted');
+  t.mock.restoreAll();
+
+  // Case 2: Reused session gets inferred turnEnded: true, then an unreadable DB reappears -> revoked to running.
+  const id = '98989898-9898-4989-8989-989898989898';
+  const key = `antigravity:${id}`;
+  const session = { client: 'antigravity', sessionId: id, lastUsedAt: recent, totalTokens: 100 };
+  const periods = { today: { sessions: { [key]: session } } };
+  const metadataCache = new Map([[key, { catalogTitle: 'Gone session', catalogTitleSource: store.dbPath }]]);
+  const deps = { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map(), metadataCache, now };
+  applySessionMetadata(periods, store.home, deps);
+  assert.equal(session.turnEnded, true);
+  assert.equal(metadataCache.get(key)?.turnEndedInferred, true);
+  assert.equal(sessionActivityState(session, now), 'ended');
+
+  const convDir = path.join(store.home, '.gemini', 'antigravity', 'conversations');
+  fs.mkdirSync(convDir, { recursive: true });
+  fs.writeFileSync(path.join(convDir, `${id}.db`), 'not a sqlite db');
+  applySessionMetadata(periods, store.home, { ...deps, antigravityConversationTurnCache: new Map() });
+  assert.equal(session.turnEnded, undefined, 'reappearing unreadable DB must revoke inferred completion');
+  assert.equal(metadataCache.get(key)?.turnEndedInferred, undefined);
+  assert.equal(sessionActivityState(session, now), 'running');
+});

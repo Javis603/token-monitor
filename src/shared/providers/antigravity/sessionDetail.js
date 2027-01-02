@@ -7,7 +7,7 @@ const path = require('node:path');
 const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
 const { openDb, resolveSqlite } = require('../../sqliteReadOnly');
-const { discoverAntigravityAcpPaths } = require('./acpPaths');
+const { inspectAntigravityAcpPaths } = require('./acpPaths');
 const { antigravityDataRoots } = require('./selfSync');
 
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
@@ -39,7 +39,7 @@ function conversationRoots(home, env = {}, acpPaths) {
     antigravityCliDataDir({ homeDir: home, env }),
     ...antigravityDataRoots(home).map(root => path.join(root, 'conversations')),
     ...additionalAntigravityExtensionDirs({ homeDir: home, env }),
-    ...(acpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env }))
+    ...(acpPaths ?? inspectAntigravityAcpPaths({ homeDir: home, env }).paths)
   ])];
 }
 
@@ -53,13 +53,23 @@ function conversationRoots(home, env = {}, acpPaths) {
  * @param {string[]} [roots]
  * @returns {{ files: string[], lookupFailed: boolean }}
  */
-function inspectConversationDbs(sessionId, home, env, acpPaths, roots = conversationRoots(home, env, acpPaths)) {
+function inspectConversationDbs(sessionId, home, env, acpPaths, roots) {
   // Native conversation IDs are single UUID path segments.
   if (!SESSION_ID.test(sessionId)) return { files: [], lookupFailed: false };
+  let lookupFailed = false;
+  let searchRoots = roots;
+  if (!searchRoots) {
+    let resolvedAcpPaths = acpPaths;
+    if (!resolvedAcpPaths) {
+      const acpCheck = inspectAntigravityAcpPaths({ homeDir: home, env });
+      resolvedAcpPaths = acpCheck.paths;
+      lookupFailed = acpCheck.lookupFailed;
+    }
+    searchRoots = conversationRoots(home, env, resolvedAcpPaths);
+  }
   const filename = sessionId + '.db';
   const files = new Set();
-  let lookupFailed = false;
-  for (const root of roots) {
+  for (const root of searchRoots) {
     try {
       const canonicalRoot = fs.realpathSync(root);
       const file = fs.realpathSync(path.join(canonicalRoot, filename));
