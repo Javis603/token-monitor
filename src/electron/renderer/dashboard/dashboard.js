@@ -5758,6 +5758,7 @@ async function boot() {
   ]);
   state.platform = appInfo?.platform;
   state.osRelease = appInfo?.osRelease;
+  if (state.platform === 'darwin') document.documentElement.classList.add('system-window-buttons');
   const settings = { ...initialSettings, ...state.settings };
   state.locale = i18n.resolveLocale(settings.locale || settings.language, navigator.languages);
   state.settings = settings;
